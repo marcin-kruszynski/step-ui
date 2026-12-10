@@ -4,7 +4,7 @@
 
 Use **Issue Certificate** when Step UI should generate the keypair. Enter the names that clients use and select a lifetime allowed by the CA. **CA default** asks the CA to apply its normal lifetime.
 
-New requests start with **ECDSA P-384** and the CA lifetime. Administrators can set the initial key type and validity in whole days under **Settings → Certificate Issuance Defaults**. The validity also applies to the **Sign CSR** form. Leave it blank to use the CA lifetime. Both forms allow per-request overrides. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients. Renewal reuses the recorded key type.
+New requests start with **ECDSA P-384** and the CA lifetime. Administrators can set the initial key type and validity in whole days under **Settings → Certificate Issuance Defaults**. The validity also applies to the **Sign CSR** form. Leave it blank to use the CA lifetime. Both forms allow per-request overrides. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients. The renewal form starts with the recorded key type.
 
 For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA-87**. The bundled issuer supports all three. With an external CA, confirm that it accepts ML-DSA CSRs. The service and its clients must support the selected signature algorithm and certificate chain. A classical CA signing an ML-DSA leaf still uses a classical signature. TLS negotiates its key exchange independently of this choice.
 
@@ -24,7 +24,7 @@ For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA
 
 ## Renew, revoke or archive
 
-In **Inventory**, find the hostname and open its details to check the serial and expiry. Renewing a server-generated keypair creates a new inventory row and downloads a replacement PEM bundle. For a device-managed key, submit a fresh CSR. Install and test the replacement before revoking the old serial.
+In **Inventory**, find the hostname and open its details to check the serial and expiry. Choose **Renew** to review the existing hostname, SANs and key type. The lifetime starts at the last requested number of days, or 0 (CA default) for older records without a saved duration. Edit it, choose the key and download format, then submit. The replacement gets its own inventory row. Download its new private key from the result. For a device-managed key, submit a fresh CSR. Install and test the replacement before revoking the old serial.
 
 Step CA confirms revocation. With its default passive revocation policy, revoking a serial blocks future renewal. Immediate rejection by clients requires a revocation list and clients configured to consult it.
 

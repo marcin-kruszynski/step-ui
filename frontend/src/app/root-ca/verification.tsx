@@ -13,15 +13,15 @@ openssl verify -CAfile roots.pem -untrusted chain.pem cert.pem
 # Inspect the downloaded leaf certificate
 openssl x509 -in cert.pem -text -noout`
   return (
-    <div className="bg-white rounded-lg shadow">
-      <div className="px-6 py-4 border-b border-gray-200">
-        <h2 className="text-lg font-medium text-gray-900">Verification</h2>
+    <div className="panel">
+      <div className="px-4 py-2.5 border-b border-line">
+        <h2 className="text-base font-semibold text-ink">Verification</h2>
       </div>
-      <div className="p-6">
-        <div className="bg-gray-50 rounded-md p-4">
-          <h3 className="text-sm font-medium text-gray-900 mb-3">Test Certificate Trust</h3>
+      <div className="p-4">
+        <div className="bg-canvas rounded-md p-4">
+          <h3 className="text-sm font-medium text-ink mb-3">Test Certificate Trust</h3>
 
-          <label htmlFor="tls_test_host" className="block text-sm font-medium text-gray-700">
+          <label htmlFor="tls_test_host" className="block text-sm font-medium text-body">
             TLS Host to Test
           </label>
           <input
@@ -30,23 +30,23 @@ openssl x509 -in cert.pem -text -noout`
             value={testHost}
             onChange={(event) => setTestHost(event.target.value)}
             placeholder="service.example.com"
-            className="mt-1 block w-full bg-white border-2 border-gray-400 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+            className="mt-1 block w-full bg-surface border-2 border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
           />
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-subtle">
             Enter a hostname serving HTTPS on port 443 with a certificate issued by this CA. The command below updates automatically.
           </p>
 
           <div className="mt-5">
-            <h4 className="text-sm font-medium text-gray-900">Live TLS Endpoint</h4>
-            <p className="mt-1 text-sm text-gray-500">
+            <h4 className="text-sm font-medium text-ink">Live TLS Endpoint</h4>
+            <p className="mt-1 text-sm text-subtle">
               Shows the certificate chain presented by the server. Trust verification also depends on whether your local OpenSSL trusts the issuing root CA.
             </p>
-            <pre className="mt-2 text-sm text-gray-800 whitespace-pre-wrap break-all">
+            <pre className="mt-2 text-sm text-ink whitespace-pre-wrap break-all">
               {endpointCommand}
             </pre>
             <button
               onClick={() => copyToClipboard(endpointCommand)}
-              className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
+              className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-brand bg-tint hover:bg-tint"
             >
               <Copy className="h-4 w-4 mr-1" />
               Copy Command
@@ -54,16 +54,16 @@ openssl x509 -in cert.pem -text -noout`
           </div>
 
           <div className="mt-6">
-            <h4 className="text-sm font-medium text-gray-900">Downloaded PEM Bundle</h4>
-            <p className="mt-1 text-sm text-gray-500">
+            <h4 className="text-sm font-medium text-ink">Downloaded PEM Bundle</h4>
+            <p className="mt-1 text-sm text-subtle">
               Run these commands from the directory containing the extracted certificate bundle and roots.pem.
             </p>
-            <pre className="mt-2 text-sm text-gray-800 whitespace-pre-wrap break-all">
+            <pre className="mt-2 text-sm text-ink whitespace-pre-wrap break-all">
               {bundleCommands}
             </pre>
             <button
               onClick={() => copyToClipboard(bundleCommands)}
-              className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
+              className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-brand bg-tint hover:bg-tint"
             >
               <Copy className="h-4 w-4 mr-1" />
               Copy Commands

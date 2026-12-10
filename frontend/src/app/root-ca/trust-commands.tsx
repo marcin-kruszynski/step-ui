@@ -31,12 +31,12 @@ if ($hash -ne "${pin}") { throw "CA fingerprint mismatch" }
 Import-Certificate -FilePath step-ui-root.cer -CertStoreLocation Cert:\\LocalMachine\\Root
 }`],
   ]
-  return <div className="divide-y divide-gray-200">{commands.map(([name, command]) =>
+  return <div className="divide-y divide-line">{commands.map(([name, command]) =>
     <details key={name} className="py-1">
-      <summary className="cursor-pointer rounded py-3 font-medium text-gray-900">{name}</summary>
-      <div className="mb-3 rounded-md bg-gray-50 p-4">
-        <pre className="whitespace-pre-wrap break-all text-sm text-gray-800">{command}</pre>
-        <button type="button" onClick={() => onCopy(command)} className="mt-3 inline-flex items-center gap-2 rounded bg-blue-100 px-3 py-2 text-sm text-blue-700 hover:bg-blue-200">
+      <summary className="cursor-pointer rounded py-3 font-medium text-ink">{name}</summary>
+      <div className="mb-3 rounded-md bg-canvas p-4">
+        <pre className="whitespace-pre-wrap break-all text-sm text-ink">{command}</pre>
+        <button type="button" onClick={() => onCopy(command)} className="mt-3 inline-flex items-center gap-2 rounded bg-tint px-3 py-2 text-sm text-brand hover:bg-tint">
           <Copy aria-hidden="true" className="h-4 w-4" />Copy commands
         </button>
       </div>

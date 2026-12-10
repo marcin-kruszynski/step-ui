@@ -1,12 +1,14 @@
 'use client'
 
+import { PageTitle } from '@/app/navigation'
+
 // 2026-11-14: Add optional public PEM retention and authenticated historical downloads.
 // 2026-11-14: REV03 - Default public certificate retention from saved CA settings; preserve user overrides.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { certificateApi, type CASettings, SignCSRRequest } from '@/lib/api'
-import { FileText, Upload, AlertCircle } from 'lucide-react'
+import { FileText, Upload } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
 import IssuanceDefaults from '@/components/IssuanceDefaults'
@@ -33,6 +35,11 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
   } | null>(null)
 
   const [pending, setPending] = useState<string[]>([])
+  const resultHeading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (certData) resultHeading.current?.focus()
+  }, [certData])
+
   const warning = pending.length ? 'Download the signed files before leaving: ' + pending.join(', ') : null
   useRegisterNavigationGuard(warning)
 
@@ -109,82 +116,72 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-center">
-            <Link
-              href="/"
-              className="text-blue-600 hover:text-blue-500 text-sm font-medium"
-            >
-              ← Back to Dashboard
-            </Link>
-          </div>
-          <h1 className="mt-4 text-3xl font-bold text-gray-900">Sign Certificate Signing Request</h1>
-          <p className="mt-2 text-gray-600">Upload a CSR to get it signed by your CA</p>
-        </div>
+    <div className="bg-canvas">
+      <div className="page-shell max-w-3xl">
+        <header className="page-heading">
+          <PageTitle>Sign a CSR</PageTitle>
+        </header>
 
-        <div className="bg-white rounded-lg shadow">
-          <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-6">
+        <div className="panel">
+          <form onSubmit={handleSubmit(onSubmit)} className="p-4 space-y-3">
             {/* CSR Input */}
             <div>
-              <label htmlFor="csr_pem" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="csr_pem" className="block text-sm font-medium text-body">
                 Certificate Signing Request (CSR) *
               </label>
               <div className="mt-1">
                 <textarea id="csr_pem"
                   {...register('csr_pem', { required: 'CSR is required' })}
-                  rows={10}
-                  className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm font-mono"
+                  rows={6}
+                  className="block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm font-mono"
                   placeholder="-----BEGIN CERTIFICATE REQUEST-----
 MIIB...
 -----END CERTIFICATE REQUEST-----"
                 />
               </div>
-              <div className="mt-2 flex items-center space-x-4">
-                <label className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm leading-4 font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 cursor-pointer">
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm leading-4 font-medium rounded-md text-body bg-surface hover:bg-canvas cursor-pointer focus-within:ring-2 focus-within:ring-brand">
                   <Upload className="h-4 w-4 mr-2" />
                   Upload CSR File
                   <input
                     type="file"
                     accept=".pem,.csr,.txt"
                     onChange={handleFileUpload}
-                    className="hidden"
+                    className="sr-only"
                   />
                 </label>
-                <span className="text-sm text-gray-500">
+                <span className="text-sm text-subtle">
                   Or paste the CSR content directly
                 </span>
               </div>
               {errors.csr_pem && (
-                <p className="mt-1 text-sm text-red-600">{errors.csr_pem.message}</p>
+                <p className="mt-1 text-sm text-danger">{errors.csr_pem.message}</p>
               )}
             </div>
 
             {/* Validity Period */}
             <div>
-              <label htmlFor="not_after_days" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="not_after_days" className="block text-sm font-medium text-body">
                 Validity Period (Days){maxDays !== undefined && ` · CA maximum: ${maxDays} whole days`}
               </label>
               <select
                 id="not_after_days"
                 {...register('not_after_days', { valueAsNumber: true })}
-                className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
               >
                 <ValidityOptions maxDays={maxDays} defaultDays={defaultDays} />
               </select>
             </div>
 
             {/* Submit Button */}
-              <label className="flex items-start gap-2 text-sm text-gray-700 mb-4">
+              <label className="flex items-start gap-2 text-sm text-body mb-4">
                   <input type="checkbox" {...register('retain_certificate')} className="mt-1" />
                   <span>Retain signed public certificate and intermediate-chain PEM for later download. No private keys are stored.</span>
                 </label>
             <div className="flex justify-end space-x-3">
               <Link
                 href="/"
-                className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
+                className="px-4 py-2 border border-control rounded-md shadow-sm text-sm font-medium text-body bg-surface hover:bg-canvas"
               >
                 Cancel
               </Link>
@@ -192,7 +189,7 @@ MIIB...
                 <button
                 type="submit"
                 disabled={loading}
-                className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading ? 'Signing...' : 'Sign CSR'}
               </button>
@@ -202,53 +199,53 @@ MIIB...
 
         {/* Certificate Output */}
         {certData && (
-          <div className="mt-8 bg-green-50 border border-green-200 rounded-lg p-6">
+          <div className="mt-3 bg-success-soft border border-success-line rounded-lg p-4">
             <div className="flex items-center">
-              <FileText className="h-8 w-8 text-green-500" />
+              <FileText className="h-8 w-8 text-success" />
               <div className="ml-4">
-                <h3 className="text-lg font-medium text-green-800">CSR Signed Successfully!</h3>
-                <p className="text-sm text-green-600">
+                <h2 ref={resultHeading} tabIndex={-1} className="text-lg font-medium text-success">CSR Signed Successfully!</h2>
+                <p className="text-sm text-success">
                   {warning || 'Your signed certificate is ready.'}
                 </p>
               </div>
             </div>
             <div className="mt-4 space-y-4">
               <div>
-                <h4 className="text-sm font-medium text-green-800 mb-2">Certificate:</h4>
-                <div className="bg-white border border-green-200 rounded-md p-3">
-                  <pre className="text-xs text-gray-700 whitespace-pre-wrap break-all">
+                <h4 className="text-sm font-medium text-success mb-2">Certificate:</h4>
+                <div className="bg-surface border border-success-line rounded-md p-3">
+                  <pre className="text-xs text-body whitespace-pre-wrap break-all">
                     {certData.cert_pem}
                   </pre>
                 </div>
                 <button
                   onClick={() => downloadCert(certData.cert_pem, 'certificate.pem')}
-                  className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-green-700 bg-green-100 hover:bg-green-200"
+                  className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-success bg-success-soft hover:bg-success-soft"
                 >
                   Download Certificate
                 </button>
               </div>
               <div>
-                <h4 className="text-sm font-medium text-green-800 mb-2">Certificate Chain:</h4>
-                <div className="bg-white border border-green-200 rounded-md p-3">
-                  <pre className="text-xs text-gray-700 whitespace-pre-wrap break-all">
+                <h4 className="text-sm font-medium text-success mb-2">Certificate Chain:</h4>
+                <div className="bg-surface border border-success-line rounded-md p-3">
+                  <pre className="text-xs text-body whitespace-pre-wrap break-all">
                     {certData.chain_pem}
                   </pre>
                 </div>
                 <button
                   onClick={() => downloadCert(certData.chain_pem, 'chain.pem')}
-                  className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-green-700 bg-green-100 hover:bg-green-200"
+                  className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-success bg-success-soft hover:bg-success-soft"
                 >
                   Download Chain
                 </button>
               </div>
             </div>
-            <div className="mt-4 p-4 bg-green-100 rounded-md">
-              <h4 className="text-sm font-medium text-green-800 mb-2">Installation Instructions:</h4>
-              <ul className="text-sm text-green-700 space-y-1">
+            <div className="mt-4 p-4 bg-success-soft rounded-md">
+              <h4 className="text-sm font-medium text-success mb-2">Installation Instructions:</h4>
+              <ul className="text-sm text-success space-y-1">
                 <li>• Save the certificate and chain to your server</li>
                 <li>• Configure your web server to use the certificate</li>
                 <li>• The private key should remain on the system that generated the CSR</li>
-                <li>• Test the certificate with: <code className="bg-green-200 px-1 rounded">openssl x509 -in certificate.pem -text -noout</code></li>
+                <li>• Test the certificate with: <code className="bg-success-soft px-1 rounded">openssl x509 -in certificate.pem -text -noout</code></li>
               </ul>
             </div>
           </div>

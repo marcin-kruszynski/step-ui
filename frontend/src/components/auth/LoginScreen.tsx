@@ -1,6 +1,9 @@
 'use client'
 
 import { useEffect, useState, type FormEvent } from 'react'
+import Brand from '@/components/Brand'
+import ThemeToggle from '@/components/ThemeToggle'
+import { Fingerprint, ArrowRight } from 'lucide-react'
 import axios from 'axios'
 import { useAuth } from '@/contexts/AuthContext'
 
@@ -66,30 +69,20 @@ export function LoginScreen() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-      <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8 shadow-2xl">
-        <div className="mb-8 text-center">
-          <div className="mb-2 text-xs font-semibold uppercase tracking-[0.3em] text-sky-400">
-            Certificate Authority
-          </div>
-
-          <h1 className="text-3xl font-bold text-white">
-            Step UI
-          </h1>
-
-          <p className="mt-3 text-sm text-slate-400">
-            Sign in to your account
-          </p>
-        </div>
-
-        {sso?.oidc_enabled && loginURL && <a href={loginURL} className="mb-5 block rounded-lg bg-sky-700 p-3 text-center font-semibold text-white">
+    <main className="login-page">
+      <header className="login-header"><Brand /><ThemeToggle /></header>
+      <div className="login-card">
+        <div className="login-art" aria-hidden="true"><div className="print-ring"><Fingerprint /></div></div>
+        <div className="login-form">
+          <h1 className="mb-3">Sign in</h1>
+        {sso?.oidc_enabled && loginURL && <a href={loginURL} className="mb-3 block rounded-lg bg-action p-3 text-center font-semibold text-white">
           Sign in with {sso.oidc_provider_name || 'SSO'}
         </a>}
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label
               htmlFor="username"
-              className="mb-2 block text-sm font-medium text-slate-200"
+              className="mb-2 block text-sm font-medium text-ink"
             >
               Username
             </label>
@@ -106,14 +99,14 @@ export function LoginScreen() {
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               disabled={submitting}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-50"
+              className="w-full"
             />
           </div>
 
           <div>
             <label
               htmlFor="password"
-              className="mb-2 block text-sm font-medium text-slate-200"
+              className="mb-2 block text-sm font-medium text-ink"
             >
               Password
             </label>
@@ -127,14 +120,14 @@ export function LoginScreen() {
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               disabled={submitting}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-50"
+              className="w-full"
             />
           </div>
 
           {error && (
             <div
               role="alert"
-              className="rounded-lg border border-red-900 bg-red-950/50 px-4 py-3 text-sm text-red-300"
+              className="rounded-lg border border-danger-line bg-danger-soft px-4 py-3 text-sm text-danger"
             >
               {error}
             </div>
@@ -143,15 +136,13 @@ export function LoginScreen() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-sky-600 px-4 py-3 font-semibold text-white transition hover:bg-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-400 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex items-center justify-center gap-2 w-full rounded-md bg-action px-4 py-3 font-semibold text-white hover:bg-action-hover disabled:opacity-50"
           >
-            {submitting ? 'Signing in…' : 'Sign in'}
+            {submitting ? 'Signing in…' : 'Sign in'}<ArrowRight size={17} />
           </button>
         </form>
 
-        <p className="mt-8 text-center text-xs text-slate-500">
-          Authorized accounts only
-        </p>
+        </div>
       </div>
     </main>
   )

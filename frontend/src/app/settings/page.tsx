@@ -1,17 +1,19 @@
 // 2026-11-14: REV01 - Preserve existing production retention preferences during v1.1 download integration; no behavioral changes.
 'use client'
 
+import { PageTitle } from '@/app/navigation'
+
 import { useCallback, useEffect, useState } from 'react'
 import { certificateApi, CASettings } from '@/lib/api'
 import KeyTypeOptions from '@/components/KeyTypeOptions'
 import { Copy } from 'lucide-react'
 import { toast } from 'react-hot-toast'
-import Link from 'next/link'
 import { useAuth } from '@/contexts/AuthContext'
 import UserManagement from './user-management'
 import ChangePassword from './change-password'
 import SSOSettingsCard from './sso-settings'
 import SystemInfo from './system-info'
+import { saveTheme } from '@/lib/theme'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
 export default function Settings() {
@@ -66,48 +68,46 @@ export default function Settings() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-blue-500"></div>
+      <div className="loading-area">
+        <p role="status">Loading…</p>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Header */}
-        <div className="mb-8">
-          <div className="flex items-center">
-            <Link
-              href="/"
-              className="text-blue-600 hover:text-blue-500 text-sm font-medium"
-            >
-              ← Back to Dashboard
-            </Link>
-          </div>
-          <h1 className="mt-4 text-3xl font-bold text-gray-900">CA Settings</h1>
-          <p className="mt-2 text-gray-600">Certificate Authority configuration and system information</p>
-        </div>
+    <div className="bg-canvas">
+      <div className="page-shell max-w-4xl">
+        <header className="page-heading">
+          <PageTitle>CA settings</PageTitle>
+        </header>
+        <nav className="section-links" aria-label="Settings sections">
+          <a href="#authority">Authority</a>
+          <a href="#issuance">Issuance defaults</a>
+          {admin?.auth_source === 'local' && <a href="#account">My account</a>}
+          {canEdit && <><a href="#users">Users</a><a href="#sso">Single sign-on</a></>}
+          <a href="#appearance">Appearance</a>
+          <a href="#system">System</a>
+        </nav>
 
-        <div className="space-y-8">
+        <div className="space-y-3">
           {/* CA Information */}
-          <div className="bg-white rounded-lg shadow">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-medium text-gray-900">Certificate Authority Information</h2>
+          <div id="authority" className="panel">
+            <div className="px-4 py-2.5 border-b border-line">
+              <h2 className="text-base font-semibold text-ink">Certificate Authority Information</h2>
             </div>
-            <div className="p-6 space-y-4">
+            <div className="p-4 space-y-3">
               <div>
-                <label className="block text-sm font-medium text-gray-700">CA URL</label>
+                <label className="block text-sm font-medium text-body">CA URL</label>
                 <div className="mt-1 flex items-center">
                   <input
                     type="text"
-                    value={settings?.ca_url || ''}
+                    aria-label="CA URL" value={settings?.ca_url || ''}
                     readOnly
-                    className="flex-1 block w-full border-gray-300 rounded-md shadow-sm bg-gray-50 sm:text-sm"
+                    className="flex-1 block w-full border-control rounded-md shadow-sm bg-canvas sm:text-sm"
                   />
                   <button
-                    onClick={() => copyToClipboard(settings?.ca_url || '')}
-                    className="ml-2 inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm leading-4 font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                    aria-label="Copy CA URL" onClick={() => copyToClipboard(settings?.ca_url || '')}
+                    className="ml-2 inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm leading-4 font-medium rounded-md text-body bg-surface hover:bg-canvas"
                   >
                     <Copy className="h-4 w-4" />
                   </button>
@@ -115,17 +115,17 @@ export default function Settings() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700">Root Fingerprint</label>
+                <label className="block text-sm font-medium text-body">Root Fingerprint</label>
                 <div className="mt-1 flex items-center">
                   <input
                     type="text"
-                    value={settings?.root_fingerprint || 'Not available'}
+                    aria-label="Root fingerprint" value={settings?.root_fingerprint || 'Not available'}
                     readOnly
-                    className="flex-1 block w-full border-gray-300 rounded-md shadow-sm bg-gray-50 sm:text-sm font-mono"
+                    className="flex-1 block w-full border-control rounded-md shadow-sm bg-canvas sm:text-sm font-mono"
                   />
                   <button
-                    onClick={() => copyToClipboard(settings?.root_fingerprint || '')}
-                    className="ml-2 inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm leading-4 font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                    aria-label="Copy root fingerprint" onClick={() => copyToClipboard(settings?.root_fingerprint || '')}
+                    className="ml-2 inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm leading-4 font-medium rounded-md text-body bg-surface hover:bg-canvas"
                   >
                     <Copy className="h-4 w-4" />
                   </button>
@@ -133,19 +133,19 @@ export default function Settings() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700">ACME Directories</label>
+                <label className="block text-sm font-medium text-body">ACME Directories</label>
                 <div className="mt-1">
                   {settings?.acme_directories?.map((dir, index) => (
                     <div key={index} className="flex items-center mb-2">
                       <input
                         type="text"
-                        value={dir}
+                        aria-label="ACME directory" value={dir}
                         readOnly
-                        className="flex-1 block w-full border-gray-300 rounded-md shadow-sm bg-gray-50 sm:text-sm"
+                        className="flex-1 block w-full border-control rounded-md shadow-sm bg-canvas sm:text-sm"
                       />
                       <button
-                        onClick={() => copyToClipboard(dir)}
-                        className="ml-2 inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm leading-4 font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50"
+                        aria-label="Copy ACME directory" onClick={() => copyToClipboard(dir)}
+                        className="ml-2 inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm leading-4 font-medium rounded-md text-body bg-surface hover:bg-canvas"
                       >
                         <Copy className="h-4 w-4" />
                       </button>
@@ -156,42 +156,40 @@ export default function Settings() {
             </div>
           </div>
 
-          {admin?.auth_source === 'local' && <ChangePassword />}
-          {canEdit && <><UserManagement /><SSOSettingsCard /></>}
           {/* Certificate Issuance Defaults */}
-          <div className="bg-white rounded-lg shadow">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-medium text-gray-900">Certificate Issuance Defaults</h2>
-              <p className="mt-1 text-sm text-gray-500">
+          <div id="issuance" className="panel">
+            <div className="px-4 py-2.5 border-b border-line">
+              <h2 className="text-base font-semibold text-ink">Certificate Issuance Defaults</h2>
+              <p className="mt-1 text-sm text-subtle">
                 Optional conveniences for issuing certificates. These settings do not change the CA itself.
               </p>
             </div>
-            <form className="p-6 space-y-4" onSubmit={event => {
+            <form className="p-4 space-y-3" onSubmit={event => {
               event.preventDefault()
               if (canEdit && settings && !savingIssuanceDefaults) void saveIssuanceDefaults()
             }}>
               <div>
-                <label htmlFor="default_key_type" className="block text-sm font-medium text-gray-700">Default Key Type</label>
+                <label htmlFor="default_key_type" className="block text-sm font-medium text-body">Default Key Type</label>
                 <select id="default_key_type" disabled={!canEdit} value={defaultKeyType}
                   onChange={event => setDefaultKeyType(event.target.value as CASettings['default_key_type'])}
-                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                  className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm">
                   <KeyTypeOptions />
                 </select>
               </div>
 
               <div>
-                <label htmlFor="default_validity_days" className="block text-sm font-medium text-gray-700">Default Validity (Days)</label>
+                <label htmlFor="default_validity_days" className="block text-sm font-medium text-body">Default Validity (Days)</label>
                 <input id="default_validity_days" type="number" min={1} max={settings?.max_validity_days ?? 106751}
                   disabled={!canEdit || settings?.max_validity_days === 0} value={defaultDays} placeholder="CA default"
                   aria-describedby="validity-help" onChange={event => setDefaultDays(event.target.value)}
-                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm" />
-                <p id="validity-help" className="mt-1 text-sm text-gray-500">
+                  className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm" />
+                <p id="validity-help" className="mt-1 text-sm text-subtle">
                   Leave blank to use the CA default.{settings?.max_validity_days !== undefined && ` CA maximum: ${settings.max_validity_days} whole days.`}
                 </p>
               </div>
 
               <div>
-                <label htmlFor="default_dns_suffix" className="block text-sm font-medium text-gray-700">
+                <label htmlFor="default_dns_suffix" className="block text-sm font-medium text-body">
                   Default DNS Suffix
                 </label>
                 <input
@@ -199,10 +197,10 @@ export default function Settings() {
                   type="text"
                   value={defaultDNSSuffix}
                   onChange={(event) => setDefaultDNSSuffix(event.target.value)}
-                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                  className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
                   placeholder="example.com"
                 />
-                <p className="mt-1 text-sm text-gray-500">
+                <p className="mt-1 text-sm text-subtle">
                   Example: entering <span className="font-mono">server01</span> when the suffix is <span className="font-mono">example.com</span> will issue for <span className="font-mono">server01.example.com</span>.
                 </p>
               </div>
@@ -213,43 +211,43 @@ export default function Settings() {
                   type="checkbox"
                   checked={appendDNSSuffix}
                   onChange={(event) => setAppendDNSSuffix(event.target.checked)}
-                  className="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                  className="mt-1 h-4 w-4 text-brand border-control rounded focus:ring-brand"
                 />
                 <div className="ml-3">
-                  <label htmlFor="append_dns_suffix" className="text-sm font-medium text-gray-700">
+                  <label htmlFor="append_dns_suffix" className="text-sm font-medium text-body">
                     Append default DNS suffix when issuing certificates
                   </label>
-                  <p className="text-sm text-gray-500">
+                  <p className="text-sm text-subtle">
                     When disabled, the Common Name field remains unchanged and accepts a complete hostname as usual.
                   </p>
                 </div>
               </div>
 
               {/* Certificate retention settings */}
-              <div className="border-t border-gray-200 pt-5 space-y-4">
+              <div className="border-t border-line pt-5 space-y-4">
                 <div className="flex items-start">
                   <input
                     id="retain_certificates" disabled={!canEdit}
                     type="checkbox"
                     checked={retainCertificates}
                     onChange={(event) => setRetainCertificates(event.target.checked)}
-                    className="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                    className="mt-1 h-4 w-4 text-brand border-control rounded focus:ring-brand"
                   />
                   <div className="ml-3">
                     <label
                       htmlFor="retain_certificates"
-                      className="text-sm font-medium text-gray-700"
+                      className="text-sm font-medium text-body"
                     >
                       Retain issued certificates for future download
                     </label>
-                    <p className="text-sm text-gray-500">
+                    <p className="text-sm text-subtle">
                       Store newly issued certificates and CA chains so they
                       can be downloaded again later. Save the private key from the first bundle.
                     </p>
                   </div>
                 </div>
 
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-subtle">
                   These preferences apply only to newly issued certificates.
                   Disabling retention does not delete previously retained files.
                 </p>
@@ -259,7 +257,7 @@ export default function Settings() {
                 {canEdit && (<button
                   type="submit"
                   disabled={!settings || savingIssuanceDefaults}
-                  className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-action hover:bg-action-hover disabled:opacity-50"
                 >
                   {savingIssuanceDefaults ? 'Saving...' : 'Save Issuance Defaults'}
                 </button>)}
@@ -267,7 +265,17 @@ export default function Settings() {
             </form>
           </div>
 
-          <SystemInfo />
+          {admin?.auth_source === 'local' && <div id="account"><ChangePassword /></div>}
+          {canEdit && <><div id="users"><UserManagement /></div><div id="sso"><SSOSettingsCard /></div></>}
+          <section id="appearance" className="panel p-4">
+            <h2 className="text-lg font-medium">Appearance</h2>
+            <p className="mt-1 text-sm text-subtle">Use the theme button beside your account in the navigation to choose light or dark for this browser.</p>
+            <button type="button" className="mt-3 rounded-md border border-control px-3 py-2 text-sm font-medium hover:bg-soft"
+              onClick={() => { saveTheme(null); toast.success('Theme now follows your device') }}>
+              Use device theme
+            </button>
+          </section>
+          <div id="system"><SystemInfo /></div>
         </div>
       </div>
     </div>

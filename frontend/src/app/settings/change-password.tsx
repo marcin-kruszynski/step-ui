@@ -34,15 +34,15 @@ export default function ChangePassword() {
   }
 
   return (
-    <section className="rounded-lg bg-white p-6 shadow">
-      <h2 className="text-lg font-medium text-gray-900">My account</h2>
-      {!open && <button type="button" className="mt-3 text-sm font-medium text-blue-700" onClick={() => {
+    <section className="panel p-4">
+      <h2 className="text-base font-semibold text-ink">My account</h2>
+      {!open && <button type="button" className="mt-3 text-sm font-medium text-brand" onClick={() => {
         setError('')
         setNotice('')
         setOpen(true)
       }}>Change my password</button>}
       {open && <form className="mt-4 max-w-md space-y-4" onSubmit={submit}>
-        <p className="text-sm text-gray-600">Changing your password signs out your other sessions. You stay signed in here.</p>
+        <p className="text-sm text-body">Changing your password signs out your other sessions. You stay signed in here.</p>
         <label className="block text-sm font-medium">Current password
           <input name="current" type="password" autoComplete="current-password" required className="mt-1 block w-full rounded border p-2" />
         </label>
@@ -52,15 +52,15 @@ export default function ChangePassword() {
         <label className="block text-sm font-medium">Confirm new password
           <input name="confirmation" type="password" autoComplete="new-password" required className="mt-1 block w-full rounded border p-2" />
         </label>
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         <div className="flex items-center gap-4">
-          <button type="submit" disabled={saving} className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+          <button type="submit" disabled={saving} className="rounded bg-action-hover px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
             {saving ? 'Saving…' : 'Save new password'}
           </button>
-          <button type="button" disabled={saving} onClick={() => setOpen(false)} className="text-sm text-gray-700">Cancel</button>
+          <button type="button" disabled={saving} onClick={() => setOpen(false)} className="text-sm text-body">Cancel</button>
         </div>
       </form>}
-      <p role="status" className="text-sm text-green-700">{notice}</p>
+      <p role="status" className="text-sm text-success">{notice}</p>
     </section>
   )
 }
