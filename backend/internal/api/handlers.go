@@ -83,6 +83,11 @@ func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 }
 
 func signingFailure(c *gin.Context, err error, action string) {
+	var input step.CSRInputError
+	if errors.As(err, &input) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": input.Error()})
+		return
+	}
 	var denied *step.ValidityError
 	if errors.As(err, &denied) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": denied.Error()})

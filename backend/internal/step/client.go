@@ -191,23 +191,28 @@ func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, san
 	}, nil
 }
 
+// CSRInputError identifies a request the caller can correct before signing.
+type CSRInputError string
+
+func (e CSRInputError) Error() string { return string(e) }
+
 func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, error) {
 	block, _ := pem.Decode([]byte(csrPEM))
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
-		return nil, fmt.Errorf("failed to decode PEM certificate request")
+		return nil, CSRInputError("Upload or paste a PEM-encoded CSR beginning with -----BEGIN CERTIFICATE REQUEST-----.")
 	}
 
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse certificate request: %w", err)
+		return nil, CSRInputError("The CSR could not be parsed. Export the original request in PEM format and try again.")
 	}
 	if err := csr.CheckSignature(); err != nil {
-		return nil, fmt.Errorf("invalid certificate request signature: %w", err)
+		return nil, CSRInputError("The CSR signature could not be verified. Generate a new CSR with the corresponding private key.")
 	}
 
 	cn := strings.TrimSpace(csr.Subject.CommonName)
 	if cn == "" {
-		return nil, fmt.Errorf("certificate request CommonName is required")
+		return nil, CSRInputError("This signing method requires a Common Name (CN). Generate a new CSR with a CN and keep the required SANs.")
 	}
 
 	sans := make([]string, 0, len(csr.DNSNames)+len(csr.IPAddresses)+len(csr.EmailAddresses)+len(csr.URIs))
