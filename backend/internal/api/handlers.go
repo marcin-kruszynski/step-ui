@@ -1,3 +1,19 @@
+// 2026-11-14: REV05 - Merge public PEM downloads while preserving production CA retention settings and validation.
+// 2026-11-14: REV04 - Expose retained public PEM availability in inventory, detail, and archive responses.
+
+// 2026-11-13: REV03 - Invalidate retained public certificate
+// artifacts atomically when renewal replaces certificate metadata.
+// Preserve retained artifacts during revocation.
+
+// 2026-11-13: REV02 - Integrate optional public-certificate retention.
+// Store only leaf and chain PEM through atomic database transactions.
+// Preserve metadata-only issuance when retention is disabled.
+
+// 2026-11-13: REV01 - Add optional public-certificate retention
+// request fields to issuance and CSR signing.
+// Retention defaults to false for backward compatibility.
+// No private keys or PKCS#12 material may be retained.
+
 package api
 
 import (
@@ -13,6 +29,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"strings"
 )
 
 type Handlers struct {
@@ -28,28 +45,35 @@ func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
 }
 
 type IssueRequest struct {
-	CN           string   `json:"cn" binding:"required"`
-	SANs         []string `json:"sans"`
-	NotAfterDays int      `json:"not_after_days" binding:"gte=0,lte=106751"`
-	Format       string   `json:"format"` // pem, pfx
-	PFXPassword  string   `json:"pfx_password,omitempty"`
+	CN                string   `json:"cn" binding:"required"`
+	SANs              []string `json:"sans"`
+	NotAfterDays      int      `json:"not_after_days" binding:"gte=0,lte=106751"`
+	KeyType           string   `json:"key_type"` // rsa-2048, ec-p256
+	Format            string   `json:"format"`   // pem, pfx
+	PFXPassword       string   `json:"pfx_password,omitempty"`
+	RetainCertificate bool     `json:"retain_certificate"`
 }
 
 type SignCSRRequest struct {
-	CSRPEM       string `json:"csr_pem" binding:"required"`
-	NotAfterDays int    `json:"not_after_days" binding:"gte=0,lte=106751"`
+	CSRPEM            string `json:"csr_pem" binding:"required"`
+	NotAfterDays      int    `json:"not_after_days" binding:"gte=0,lte=106751"`
+	RetainCertificate bool   `json:"retain_certificate"`
 }
 
 type CertResponse struct {
-	Serial      string    `json:"serial"`
-	ID          string    `json:"id"`
-	CN          string    `json:"cn"`
-	SANs        []string  `json:"sans"`
-	NotAfter    time.Time `json:"not_after"`
-	Status      string    `json:"status"`
-	KeyStrategy string    `json:"key_strategy"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                     string     `json:"id"`
+	CN                     string     `json:"cn"`
+	SANs                   []string   `json:"sans"`
+	NotAfter               time.Time  `json:"not_after"`
+	Status                 string     `json:"status"`
+	KeyStrategy            string     `json:"key_strategy"`
+	KeyType                string     `json:"key_type"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	Serial                 string     `json:"serial"`
+	ArchivedAt             *time.Time `json:"archived_at"`
+	HasRetainedCertificate bool       `json:"has_retained_certificate"`
+	HasRetainedChain       bool       `json:"has_retained_chain"`
 }
 
 type DownloadResponse struct {
@@ -71,8 +95,13 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 
 func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string) {
 
+	// Default to RSA-2048 for backward compatibility with clients that omit key_type.
+	if req.KeyType == "" {
+		req.KeyType = "rsa-2048"
+	}
+
 	// Generate certificate using step CLI
-	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays)
+	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	if err != nil {
 		log.Printf("DEBUG [Handler]: IssueCertificate returned error: %v\n", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to issue certificate: %v", err)})
@@ -87,19 +116,29 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	cert := &db.Certificate{
 		ID:           certID,
 		CN:           req.CN,
+		SANs:         string(sansJSON),
 		Serial:       bundle.Serial,
 		SerialFormat: "decimal",
-		SANs:         string(sansJSON),
 		NotAfter:     bundle.NotAfter,
 		Status:       "active",
 		KeyStrategy:  "server",
+		KeyType:      req.KeyType,
 		StorageRef:   "ephemeral",
 		OwnerUser:    "system", // No auth for MVP
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
 	}
 
-	if err := h.db.CreateCertificate(cert); err != nil {
+	var artifact *db.CertificateArtifact
+	if req.RetainCertificate {
+		artifact = &db.CertificateArtifact{
+			CertificateID: certID,
+			CertPEM:       string(bundle.CertPEM),
+			ChainPEM:      string(bundle.ChainPEM),
+		}
+	}
+
+	if err := h.db.CreateCertificateWithArtifact(cert, artifact); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
 		return
 	}
@@ -135,6 +174,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		NotAfter:    bundle.NotAfter,
 		Status:      "active",
 		KeyStrategy: "server",
+		KeyType:     req.KeyType,
 		CreatedAt:   cert.CreatedAt,
 		UpdatedAt:   cert.UpdatedAt,
 	}
@@ -167,18 +207,18 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	// Generate unique ID for the certificate
 	certID := uuid.New().String()
 
-	// Parse CSR to extract CN and SANs (simplified - in real implementation, parse CSR)
-	cn := "unknown" // Would need to parse CSR properly
-	sans := []string{}
+	// Identity metadata is parsed and signature-validated from the CSR by StepClient.
+	cn := bundle.CN
+	sans := bundle.SANs
 
 	// Store certificate metadata in database
 	sansJSON, _ := json.Marshal(sans)
 	cert := &db.Certificate{
 		ID:           certID,
 		CN:           cn,
+		SANs:         string(sansJSON),
 		Serial:       bundle.Serial,
 		SerialFormat: "decimal",
-		SANs:         string(sansJSON),
 		NotAfter:     bundle.NotAfter,
 		Status:       "active",
 		KeyStrategy:  "csr",
@@ -188,7 +228,16 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		UpdatedAt:    time.Now(),
 	}
 
-	if err := h.db.CreateCertificate(cert); err != nil {
+	var artifact *db.CertificateArtifact
+	if req.RetainCertificate {
+		artifact = &db.CertificateArtifact{
+			CertificateID: certID,
+			CertPEM:       string(bundle.CertPEM),
+			ChainPEM:      string(bundle.ChainPEM),
+		}
+	}
+
+	if err := h.db.CreateCertificateWithArtifact(cert, artifact); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
 		return
 	}
@@ -247,6 +296,12 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 		return
 	}
 
+	availability, err := h.db.GetArtifactAvailability()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve certificate availability"})
+		return
+	}
+
 	// Convert to response format
 	var responses []CertResponse
 	for _, cert := range certs {
@@ -254,15 +309,19 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 		json.Unmarshal([]byte(cert.SANs), &sans)
 
 		responses = append(responses, CertResponse{
-			Serial:      cert.Serial,
-			ID:          cert.ID,
-			CN:          cert.CN,
-			SANs:        sans,
-			NotAfter:    cert.NotAfter,
-			Status:      cert.Status,
-			KeyStrategy: cert.KeyStrategy,
-			CreatedAt:   cert.CreatedAt,
-			UpdatedAt:   cert.UpdatedAt,
+			ID:                     cert.ID,
+			CN:                     cert.CN,
+			SANs:                   sans,
+			NotAfter:               cert.NotAfter,
+			Status:                 cert.Status,
+			KeyStrategy:            cert.KeyStrategy,
+			KeyType:                cert.KeyType,
+			CreatedAt:              cert.CreatedAt,
+			UpdatedAt:              cert.UpdatedAt,
+			Serial:                 cert.Serial,
+			ArchivedAt:             cert.ArchivedAt,
+			HasRetainedCertificate: availability[cert.ID].HasCertificate,
+			HasRetainedChain:       availability[cert.ID].HasChain,
 		})
 	}
 
@@ -279,19 +338,29 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 		return
 	}
 
+	availability, err := h.db.GetArtifactAvailability()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve certificate availability"})
+		return
+	}
+
 	var sans []string
 	json.Unmarshal([]byte(cert.SANs), &sans)
 
 	response := CertResponse{
-		Serial:      cert.Serial,
-		ID:          cert.ID,
-		CN:          cert.CN,
-		SANs:        sans,
-		NotAfter:    cert.NotAfter,
-		Status:      cert.Status,
-		KeyStrategy: cert.KeyStrategy,
-		CreatedAt:   cert.CreatedAt,
-		UpdatedAt:   cert.UpdatedAt,
+		ID:                     cert.ID,
+		CN:                     cert.CN,
+		SANs:                   sans,
+		NotAfter:               cert.NotAfter,
+		Status:                 cert.Status,
+		KeyStrategy:            cert.KeyStrategy,
+		KeyType:                cert.KeyType,
+		CreatedAt:              cert.CreatedAt,
+		UpdatedAt:              cert.UpdatedAt,
+		Serial:                 cert.Serial,
+		ArchivedAt:             cert.ArchivedAt,
+		HasRetainedCertificate: availability[cert.ID].HasCertificate,
+		HasRetainedChain:       availability[cert.ID].HasChain,
 	}
 
 	c.JSON(http.StatusOK, gin.H{"certificate": response})
@@ -308,8 +377,8 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		return
 	}
 
-	if cert.Status != "active" {
-		c.JSON(http.StatusConflict, gin.H{"error": "Only active certificate records may be renewed"})
+	if cert.ArchivedAt != nil || cert.Status != "active" {
+		c.JSON(http.StatusConflict, gin.H{"error": "Only active, unarchived certificates may be renewed"})
 		return
 	}
 	if cert.KeyStrategy != "server" {
@@ -321,7 +390,12 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid stored SANs"})
 		return
 	}
-	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem"}, cert.ID)
+	var retained int64
+	if err := h.db.DB.Model(&db.CertificateArtifact{}).Where("certificate_id = ?", cert.ID).Count(&retained).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read certificate retention status"})
+		return
+	}
+	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: cert.KeyType, RetainCertificate: retained > 0}, cert.ID)
 }
 
 // RevokeCertificate revokes a certificate
@@ -335,6 +409,10 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
+	if cert.ArchivedAt != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "Restore archived certificates before revoking them"})
+		return
+	}
 	// Certificates issued before serial numbers were recorded can't be revoked
 	// by serial; say so rather than silently marking them revoked.
 	if cert.Serial == "" {
@@ -359,18 +437,76 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Certificate revoked successfully"})
 }
 
-// GetCASettings returns CA configuration
+type UpdateCASettingsRequest struct {
+	DefaultDNSSuffix   string `json:"default_dns_suffix"`
+	AppendDNSSuffix    bool   `json:"append_dns_suffix"`
+	RetainCertificates bool   `json:"retain_certificates"`
+	RetainPrivateKeys  bool   `json:"retain_private_keys"`
+}
+
+// GetCASettings returns CA configuration and persisted UI preferences
 func (h *Handlers) GetCASettings(c *gin.Context) {
-	// This would typically read from configuration
+	preferences, err := h.db.GetCASettings()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load CA settings"})
+		return
+	}
+
 	settings := gin.H{
 		"ca_url":           h.stepClient.CAURL,
-		"root_fingerprint": "TODO: Calculate from CA root",
+		"root_fingerprint": h.stepClient.CARootFingerprint,
 		"acme_directories": []string{
 			h.stepClient.CAURL + "/acme/acme/directory",
 		},
+		"default_dns_suffix":  preferences.DefaultDNSSuffix,
+		"append_dns_suffix":   preferences.AppendDNSSuffix,
+		"retain_certificates": preferences.RetainCertificates,
+		"retain_private_keys": preferences.RetainPrivateKeys,
 	}
 
 	c.JSON(http.StatusOK, settings)
+}
+
+// UpdateCASettings persists UI preferences without changing CA configuration
+func (h *Handlers) UpdateCASettings(c *gin.Context) {
+	var request UpdateCASettingsRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid settings request"})
+		return
+	}
+
+	if request.RetainPrivateKeys && !request.RetainCertificates {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Private-key retention requires certificate retention"})
+		return
+	}
+
+	preferences, err := h.db.GetCASettings()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load CA settings"})
+		return
+	}
+
+	preferences.DefaultDNSSuffix = strings.Trim(strings.TrimSpace(request.DefaultDNSSuffix), ".")
+	preferences.AppendDNSSuffix = request.AppendDNSSuffix
+	preferences.RetainCertificates = request.RetainCertificates
+	preferences.RetainPrivateKeys = request.RetainPrivateKeys
+
+	if preferences.AppendDNSSuffix && preferences.DefaultDNSSuffix == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Default DNS suffix is required when automatic suffixing is enabled"})
+		return
+	}
+
+	if err := h.db.SaveCASettings(preferences); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save CA settings"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"default_dns_suffix":  preferences.DefaultDNSSuffix,
+		"append_dns_suffix":   preferences.AppendDNSSuffix,
+		"retain_certificates": preferences.RetainCertificates,
+		"retain_private_keys": preferences.RetainPrivateKeys,
+	})
 }
 
 // Health check endpoint
@@ -383,4 +519,107 @@ func (h *Handlers) Health(c *gin.Context) {
 		"fingerprint_length": len(h.stepClient.CARootFingerprint),
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// 2026-10-24: List certificates manually moved into the archive.
+func (h *Handlers) ListArchivedCertificates(c *gin.Context) {
+	limit, err := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	if err != nil || limit < 1 || limit > 500 {
+		limit = 50
+	}
+
+	offset, err := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if err != nil || offset < 0 {
+		offset = 0
+	}
+
+	certs, err := h.db.ListArchivedCertificates(limit, offset)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list archived certificates"})
+		return
+	}
+
+	availability, err := h.db.GetArtifactAvailability()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve certificate availability"})
+		return
+	}
+
+	responses := make([]CertResponse, 0, len(certs))
+
+	for _, cert := range certs {
+		var sans []string
+		_ = json.Unmarshal([]byte(cert.SANs), &sans)
+
+		responses = append(responses, CertResponse{
+			ID:                     cert.ID,
+			CN:                     cert.CN,
+			SANs:                   sans,
+			NotAfter:               cert.NotAfter,
+			Status:                 cert.Status,
+			KeyStrategy:            cert.KeyStrategy,
+			KeyType:                cert.KeyType,
+			CreatedAt:              cert.CreatedAt,
+			UpdatedAt:              cert.UpdatedAt,
+			Serial:                 cert.Serial,
+			ArchivedAt:             cert.ArchivedAt,
+			HasRetainedCertificate: availability[cert.ID].HasCertificate,
+			HasRetainedChain:       availability[cert.ID].HasChain,
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{"certificates": responses})
+}
+
+// 2026-10-24: Archive an expired or revoked certificate.
+// The database enforces eligibility and records the audit event.
+func (h *Handlers) ArchiveCertificate(c *gin.Context) {
+	id := c.Param("id")
+
+	cert, err := h.db.GetCertificate(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+		return
+	}
+
+	if cert.ArchivedAt != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "Certificate is already archived"})
+		return
+	}
+
+	if cert.Status != "revoked" && !cert.NotAfter.Before(time.Now()) {
+		c.JSON(http.StatusConflict, gin.H{"error": "Only revoked or expired certificates can be archived"})
+		return
+	}
+
+	if err := h.db.ArchiveCertificate(id); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Certificate archived", "id": id})
+}
+
+// 2026-10-24: Restore a certificate to the main inventory.
+// This does not change certificate validity or CA revocation state.
+func (h *Handlers) RestoreCertificate(c *gin.Context) {
+	id := c.Param("id")
+
+	cert, err := h.db.GetCertificate(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+		return
+	}
+
+	if cert.ArchivedAt == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "Certificate is not archived"})
+		return
+	}
+
+	if err := h.db.RestoreCertificate(id); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Certificate restored", "id": id})
 }
