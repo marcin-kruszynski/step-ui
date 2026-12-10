@@ -37,8 +37,8 @@ type IssueRequest struct {
 	CN                string   `json:"cn" binding:"required"`
 	SANs              []string `json:"sans"`
 	NotAfterDays      int      `json:"not_after_days" binding:"gte=0,lte=106751"`
-	KeyType           string   `json:"key_type"` // rsa-2048, ec-p256
-	Format            string   `json:"format"`   // pem, pfx
+	KeyType           string   `json:"key_type" binding:"omitempty,oneof=ec-p384 ec-p256 rsa-3072 rsa-2048 ml-dsa-44 ml-dsa-65 ml-dsa-87"`
+	Format            string   `json:"format"` // pem, pfx
 	PFXPassword       string   `json:"pfx_password,omitempty"`
 	RetainCertificate bool     `json:"retain_certificate"`
 }
@@ -118,9 +118,8 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		c.JSON(http.StatusBadRequest, gin.H{"error": "PFX requires a nonempty, single-line password"})
 		return
 	}
-	// Default to RSA-2048 for backward compatibility with clients that omit key_type.
 	if req.KeyType == "" {
-		req.KeyType = "rsa-2048"
+		req.KeyType = step.DefaultKeyType
 	}
 
 	if !h.validDuration(c, req.NotAfterDays) {
@@ -431,7 +430,12 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read certificate retention status"})
 		return
 	}
-	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: cert.KeyType, RetainCertificate: retained > 0}, cert.ID)
+	// Older records with no key type historically renewed as RSA-2048.
+	keyType := cert.KeyType
+	if keyType == "" {
+		keyType = "rsa-2048"
+	}
+	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: keyType, RetainCertificate: retained > 0}, cert.ID)
 }
 
 // RevokeCertificate revokes a certificate

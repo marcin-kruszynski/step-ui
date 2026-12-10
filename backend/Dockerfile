@@ -25,7 +25,7 @@ COPY --from=source /src/ .
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=1 go build -mod=readonly -trimpath -o /out/main ./cmd
 
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home appuser \

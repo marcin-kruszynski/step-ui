@@ -18,7 +18,7 @@ interface FormData {
   cn: string
   sans: string
   not_after_days: number
-  key_type: 'rsa-2048' | 'ec-p256'
+  key_type: IssueRequest['key_type']
   format: 'pem' | 'pfx'
   pfx_password?: string
   retain_certificate: boolean
@@ -56,7 +56,7 @@ export default function IssueCertificate() {
       cn: '',
       sans: '',
       not_after_days: 0,
-      key_type: 'rsa-2048',
+      key_type: 'ec-p384',
       format: 'pem',
       retain_certificate: false,
     },
@@ -202,14 +202,25 @@ export default function IssueCertificate() {
                 Key Type
               </label>
               <select
+                id="key_type"
+                aria-describedby="key-type-help"
                 {...register('key_type')}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <option value="rsa-2048">RSA 2048-bit (recommended for infrastructure)</option>
-                <option value="ec-p256">EC P-256</option>
+                <option value="ec-p384">ECDSA P-384 (recommended)</option>
+                <option value="rsa-3072">RSA-3072</option>
+                <optgroup label="Post-quantum signatures">
+                  <option value="ml-dsa-44">ML-DSA-44</option>
+                  <option value="ml-dsa-65">ML-DSA-65</option>
+                  <option value="ml-dsa-87">ML-DSA-87</option>
+                </optgroup>
+                <optgroup label="Compatibility">
+                  <option value="ec-p256">ECDSA P-256</option>
+                  <option value="rsa-2048">RSA-2048</option>
+                </optgroup>
               </select>
-              <p className="mt-1 text-sm text-gray-500">
-                RSA 2048 provides broad compatibility with appliances and management interfaces.
+              <p id="key-type-help" className="mt-1 text-sm text-gray-500">
+                Choose ML-DSA when your CA, service and clients support post-quantum signatures.
               </p>
             </div>
 

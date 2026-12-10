@@ -4,7 +4,7 @@ The Next.js frontend calls a Go API built with Gin. The backend uses the Smallst
 
 ## Backend
 
-Install Go, a C compiler and the Smallstep CLI. Configure an [existing Step CA](deployment.md#connect-an-existing-step-ca). The development server and
+Install Go 1.27 or newer, a C compiler and the Smallstep CLI. Configure an [existing Step CA](deployment.md#connect-an-existing-step-ca). The development server and
 admin CLI load CA and database settings from the environment or the project's
 `.env` file. Relative database paths are resolved from the working directory.
 

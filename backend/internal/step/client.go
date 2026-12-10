@@ -45,11 +45,33 @@ func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPasswor
 	}
 }
 
+const DefaultKeyType = "ec-p384"
+
+func keyArguments(keyType string) ([]string, error) {
+	switch keyType {
+	case "", DefaultKeyType:
+		return []string{"--kty", "EC", "--curve", "P-384"}, nil
+	case "ec-p256":
+		return []string{"--kty", "EC", "--curve", "P-256"}, nil
+	case "rsa-2048", "rsa-3072":
+		return []string{"--kty", "RSA", "--size", strings.TrimPrefix(keyType, "rsa-")}, nil
+	case "ml-dsa-44", "ml-dsa-65", "ml-dsa-87":
+		return []string{"--kty", strings.ToUpper(keyType)}, nil
+	default:
+		return nil, fmt.Errorf("unsupported certificate key type %q", keyType)
+	}
+}
+
 func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
 	return s.IssueCertificateContext(context.Background(), cn, sans, notAfterDays, keyType)
 }
 
 func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
+
+	keyArgs, err := keyArguments(keyType)
+	if err != nil {
+		return nil, err
+	}
 
 	// Create temporary directory for certificate files
 	tempDir, err := os.MkdirTemp("", "step-cert-*")
@@ -136,16 +158,7 @@ func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, san
 		certArgs = append(certArgs, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
 	}
 
-	// Explicit key algorithm. Default to RSA-2048 for broad appliance compatibility.
-	switch keyType {
-	case "ec-p256":
-		certArgs = append(certArgs, "--kty", "EC", "--curve", "P-256")
-	case "", "rsa-2048":
-		keyType = "rsa-2048"
-		certArgs = append(certArgs, "--kty", "RSA", "--size", "2048")
-	default:
-		return nil, fmt.Errorf("unsupported key type: %s", keyType)
-	}
+	certArgs = append(certArgs, keyArgs...)
 
 	// Execute certificate command
 	cmd := exec.CommandContext(ctx, "step", certArgs...)

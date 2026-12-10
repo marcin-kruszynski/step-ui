@@ -48,7 +48,7 @@ Managed HTTPS requires a backend image built from this version or later.
 For an older backend image, select `files` and supply its TLS pair.
 
 The following backup example is for the external-CA deployment. For the
-bundled CA, also keep its pinned Smallstep image, select its overlay and back
+bundled CA, also keep its built step-ca and init-ca images, select its overlay and back
 up its project volumes as
 described in [Storage and backups](#storage-and-backups).
 

@@ -219,3 +219,18 @@ services:
 The default local Compose command loads this override automatically. To save it
 with a guided HTTPS configuration, use
 `./setup.sh --https --override docker-compose.override.yml configure`.
+
+## Certificate algorithms
+
+The bundled CA image builds Smallstep's ML-DSA implementation from upstream revision `a4f00d0ba02bd40d05218b1a090c2711fb7eeab3` with Go 1.27. The source archive is checksum-pinned in [the CA Dockerfile](../ca/Dockerfile). This revision is newer than the tagged 0.30.2 server. Build the bundled services before using the launcher's offline `--no-build` option.
+
+New bundled installations create an ECDSA P-384 root and intermediate and an ES384 enrollment provisioner. Existing installations retain their CA identity and enrollment keys. Managed HTTPS issues a P-384 service key and rotates an older managed key after startup. The bundled step-ca server also generates a P-384 key for its own HTTPS listener. Caddy offers hybrid X25519MLKEM768 key exchange with TLS 1.3 and supports classical clients.
+
+For a new, private deployment whose clients support ML-DSA signatures in TLS, set the following in `.env` before first boot:
+
+```dotenv
+BUNDLED_CA_KEY_TYPE=ml-dsa-65
+STEP_UI_TLS_KEY_TYPE=ml-dsa-65
+```
+
+The first setting selects the root and intermediate only during initial CA creation. The second selects the managed Caddy certificate and also applies at renewal. Supplied TLS files retain their own algorithms. Clients need TLS signature support as well as X.509 parsing to connect to this panel. Test a new CA in a separate Compose project and distribute its verified public root before moving clients. Keep the existing CA volumes for services that still use the old chain.

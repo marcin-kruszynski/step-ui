@@ -81,7 +81,7 @@ func runCommand(args []string) error {
 			fmt.Printf("CA_ROOT_FINGERPRINT=%s\n", client.CARootFingerprint)
 			return nil
 		}
-		bundle, err := client.IssueCertificate("test.example.com", nil, 0, "ec-p256")
+		bundle, err := client.IssueCertificate("test.example.com", nil, 0, step.DefaultKeyType)
 		if err != nil {
 			return err
 		}
