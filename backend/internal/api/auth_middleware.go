@@ -47,3 +47,11 @@ func CurrentAdmin(c *gin.Context) (*db.AdminUser, bool) {
 	admin, ok := value.(*db.AdminUser)
 	return admin, ok && admin != nil
 }
+
+func administratorName(c *gin.Context) string {
+	admin, ok := CurrentAdmin(c)
+	if !ok {
+		return "unknown"
+	}
+	return admin.Username
+}

@@ -147,7 +147,7 @@ func (d *Database) ListArchivedCertificates(limit, offset int) ([]Certificate, e
 
 // 2026-10-24: Archive only revoked or expired certificates.
 // The certificate update and audit record share one transaction.
-func (d *Database) ArchiveCertificate(id string) error {
+func (d *Database) ArchiveCertificate(id, actor string) error {
 	return d.DB.Transaction(func(tx *gorm.DB) error {
 		var cert Certificate
 
@@ -178,7 +178,7 @@ func (d *Database) ArchiveCertificate(id string) error {
 
 		return tx.Create(&AuditEvent{
 			CertID:    id,
-			Who:       "system",
+			Who:       actor,
 			Action:    "archived",
 			Details:   fmt.Sprintf("Certificate archived; status=%s; serial=%s", cert.Status, cert.Serial),
 			Timestamp: now,
@@ -188,7 +188,7 @@ func (d *Database) ArchiveCertificate(id string) error {
 
 // 2026-10-24: Restore inventory visibility without contacting step-ca.
 // Restoration never changes certificate validity or revocation status.
-func (d *Database) RestoreCertificate(id string) error {
+func (d *Database) RestoreCertificate(id, actor string) error {
 	return d.DB.Transaction(func(tx *gorm.DB) error {
 		var cert Certificate
 
@@ -215,7 +215,7 @@ func (d *Database) RestoreCertificate(id string) error {
 
 		return tx.Create(&AuditEvent{
 			CertID:    id,
-			Who:       "system",
+			Who:       actor,
 			Action:    "restored",
 			Details:   fmt.Sprintf("Certificate restored to inventory; serial=%s", cert.Serial),
 			Timestamp: now,

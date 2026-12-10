@@ -1,6 +1,4 @@
-# 2026-11-14: REV01 - Resolve the host-based step-ca service from Docker.
-# Preserves the existing CA hostname for TLS certificate validation.
 services:
   backend:
     extra_hosts:
-      - "ca.mjm.internal:192.168.0.3"
+      - "${STEP_CA_HOST:?Set the CA hostname}:${STEP_CA_IP:?Set the CA address}"

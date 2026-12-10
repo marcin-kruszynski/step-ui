@@ -16,6 +16,11 @@ import (
 )
 
 func main() {
+	// Compose supplies variables directly. Native development may run from backend/.
+	if err := godotenv.Load(); os.IsNotExist(err) {
+		_ = godotenv.Load("../.env")
+	}
+
 	// Administrator CLI commands run independently of the HTTP server
 	// and do not require a connection to Step CA.
 	if len(os.Args) > 1 {
@@ -26,11 +31,6 @@ func main() {
 			log.Fatalf("Administrator command failed: %v", err)
 		}
 		return
-	}
-
-	// Load environment variables
-	if err := godotenv.Load(); err != nil {
-		log.Println("No .env file found, using environment variables")
 	}
 
 	// Load configuration
@@ -88,7 +88,7 @@ func main() {
 	// Setup routes
 	trustedOrigin := os.Getenv("STEP_UI_ORIGIN")
 	if trustedOrigin == "" {
-		trustedOrigin = "https://step-ui.mjm.internal"
+		trustedOrigin = "http://localhost:3000"
 	}
 	api.SetupRoutes(r, handlers, trustedOrigin)
 

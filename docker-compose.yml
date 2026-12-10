@@ -1,6 +1,29 @@
+x-db-volume: &db-volume
+  - ./data:/app/data:z
+
 services:
+  init-data:
+    image: busybox:1.37
+    network_mode: none
+    read_only: true
+    volumes: *db-volume
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -z "$$(ls -A /app/data)" ]; then
+          chown "$$1" /app/data
+          chmod 0700 /app/data
+        fi
+      - init-data
+      - "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
+
   backend:
     build: ./backend
+    user: "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:8080:8080"
     environment:
@@ -10,9 +33,9 @@ services:
       - PROVISIONER_PASSWORD=${PROVISIONER_PASSWORD}
       - DB_PATH=/app/data/certs.db
       - PORT=8080
-      - STEPPATH=/tmp/step-nonexistent
-    volumes:
-      - ./data:/app/data
+      - STEPPATH=/tmp/step
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-http://localhost:3000}
+    volumes: *db-volume
     restart: unless-stopped
 
   frontend:
@@ -24,7 +47,3 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
-
-volumes:
-  data:
-    driver: local

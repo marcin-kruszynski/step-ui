@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 
@@ -8,20 +9,22 @@ import (
 )
 
 // RequireSameOrigin rejects state-changing browser requests unless
-// Origin or Referer matches the explicitly configured HTTPS origin.
+// Origin or Referer matches the configured browser origin. Plain HTTP is limited to loopback development.
 //
 // This middleware must be applied to all state-changing API routes,
 // including login and logout.
 func RequireSameOrigin(trustedOrigin string) gin.HandlerFunc {
 	expected, err := url.Parse(trustedOrigin)
 	if err != nil ||
-		expected.Scheme != "https" ||
+		!(expected.Scheme == "https" || expected.Scheme == "http" &&
+			(expected.Hostname() == "localhost" || net.ParseIP(expected.Hostname()).IsLoopback())) ||
 		expected.Host == "" ||
 		expected.User != nil ||
 		expected.Path != "" ||
+		expected.ForceQuery ||
 		expected.RawQuery != "" ||
 		expected.Fragment != "" {
-		panic("CSRF protection requires a valid HTTPS origin")
+		panic("STEP_UI_ORIGIN must be an HTTPS origin or an HTTP loopback origin")
 	}
 
 	matches := func(raw string, isOrigin bool) bool {

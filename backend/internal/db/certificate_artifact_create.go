@@ -21,9 +21,14 @@ import (
 func (d *Database) CreateCertificateWithArtifact(
 	cert *Certificate,
 	artifact *CertificateArtifact,
+	event *AuditEvent,
 ) error {
 	if cert == nil || cert.ID == "" {
 		return errors.New("certificate requires a nonempty ID")
+	}
+
+	if event == nil || event.CertID != cert.ID {
+		return errors.New("certificate requires a matching audit event")
 	}
 
 	if artifact != nil {
@@ -51,6 +56,6 @@ func (d *Database) CreateCertificateWithArtifact(
 			}
 		}
 
-		return nil
+		return tx.Create(event).Error
 	})
 }

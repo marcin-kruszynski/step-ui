@@ -1,6 +1,8 @@
 package db
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"strings"
@@ -52,4 +54,35 @@ func (d *Database) ConfirmRevocation(cert *Certificate, who string) error {
 			Timestamp: time.Now().UTC(),
 		}).Error
 	})
+}
+
+// RevocationSerial uses a retained public leaf to disambiguate older records.
+func (d *Database) RevocationSerial(cert *Certificate) (string, error) {
+	serial, err := cert.RevocationSerial()
+	if err == nil || cert.SerialFormat != "" || cert.Serial == "" {
+		return serial, err
+	}
+	var artifact CertificateArtifact
+	queryErr := d.DB.Select("cert_pem").Where("certificate_id = ?", cert.ID).First(&artifact).Error
+	if errors.Is(queryErr, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	if queryErr != nil {
+		return "", queryErr
+	}
+	block, _ := pem.Decode([]byte(artifact.CertPEM))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", err
+	}
+	leaf, parseErr := x509.ParseCertificate(block.Bytes)
+	if parseErr != nil {
+		return "", err
+	}
+	for _, base := range []int{10, 16} {
+		n, ok := new(big.Int).SetString(cert.Serial, base)
+		if ok && n.Sign() > 0 && n.Cmp(leaf.SerialNumber) == 0 {
+			return leaf.SerialNumber.String(), nil
+		}
+	}
+	return "", err
 }

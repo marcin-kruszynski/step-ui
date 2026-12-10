@@ -387,7 +387,7 @@ func (s *StepClient) RevokeCertificate(serial string) error {
 	}
 	tokenOutput, err := exec.Command("step", tokenArgs...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("step token command failed: %s, error: %w", string(tokenOutput), err)
+		return fmt.Errorf("step token command failed: %w", err)
 	}
 
 	// The step CLI may print formatted text before the token; the JWT is the
@@ -444,9 +444,6 @@ func (s *StepClient) CreatePFX(certPEM, keyPEM, chainPEM, password string) ([]by
 	if err := os.WriteFile(keyPath, []byte(keyPEM), 0600); err != nil {
 		return nil, fmt.Errorf("failed to write key file: %w", err)
 	}
-	if err := os.WriteFile(chainPath, []byte(chainPEM), 0644); err != nil {
-		return nil, fmt.Errorf("failed to write chain file: %w", err)
-	}
 	if err := os.WriteFile(passwordPath, []byte(password), 0600); err != nil {
 		return nil, fmt.Errorf("failed to write password file: %w", err)
 	}
@@ -457,8 +454,14 @@ func (s *StepClient) CreatePFX(certPEM, keyPEM, chainPEM, password string) ([]by
 		pfxPath,
 		certPath,
 		keyPath,
-		"--ca", chainPath,
 		"--password-file", passwordPath,
+	}
+
+	if chainPEM != "" {
+		if err := os.WriteFile(chainPath, []byte(chainPEM), 0644); err != nil {
+			return nil, fmt.Errorf("failed to write chain file: %w", err)
+		}
+		args = append(args, "--ca", chainPath)
 	}
 
 	// Execute step command
@@ -506,10 +509,6 @@ func splitCertificateChain(certPEM []byte) ([]byte, []byte, error) {
 		chainPEM = append(chainPEM, cert...)
 	}
 
-	if len(chainPEM) == 0 {
-		return nil, nil, fmt.Errorf("certificate bundle contains no intermediate certificates")
-	}
-
 	return leafPEM, chainPEM, nil
 }
 
@@ -543,7 +542,7 @@ func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfx
 	}
 
 	// Add private key if available
-	if len(bundle.KeyPEM) > 0 {
+	if format != "pfx" && len(bundle.KeyPEM) > 0 {
 		if err := s.addFileToZip(zipWriter, "privkey.pem", bundle.KeyPEM); err != nil {
 			return nil, err
 		}
@@ -561,7 +560,7 @@ func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfx
 	}
 
 	// Add README with installation instructions
-	readme := s.generateReadme(format, pfxPassword)
+	readme := bundleInstructions(format)
 	if err := s.addFileToZip(zipWriter, "README.txt", []byte(readme)); err != nil {
 		return nil, err
 	}
@@ -582,57 +581,12 @@ func (s *StepClient) addFileToZip(zipWriter *zip.Writer, filename string, data [
 	return err
 }
 
-func (s *StepClient) generateReadme(format, pfxPassword string) string {
-	readme := "# Certificate Installation Instructions\n\n"
-	readme += "## Files in this bundle:\n"
-	readme += "- cert.pem: Your certificate\n"
-	readme += "- chain.pem: Certificate chain (intermediate CAs)\n"
-	readme += "- fullchain.pem: Certificate + chain (use this for most applications)\n"
-	readme += "- privkey.pem: Private key (keep this secure!)\n"
-
+func bundleInstructions(format string) string {
+	instructions := "cert.pem contains the leaf certificate. chain.pem contains its intermediate certificates. fullchain.pem contains both.\n\n"
 	if format == "pfx" {
-		readme += "- cert.p12: PFX/PKCS#12 bundle (password: " + pfxPassword + ")\n"
+		instructions += "Import cert.p12 into the certificate store using the password you supplied. The private key is inside the PKCS#12 file.\n"
+	} else {
+		instructions += "Configure your TLS service with fullchain.pem and privkey.pem. Restrict access to privkey.pem to the service account.\n"
 	}
-
-	readme += "\n## Installation Instructions\n\n"
-	readme += "### Linux/Ubuntu (Nginx, Apache, etc.)\n"
-	readme += "```bash\n"
-	readme += "# Copy files to appropriate locations\n"
-	readme += "sudo cp fullchain.pem /etc/ssl/certs/your-domain.crt\n"
-	readme += "sudo cp privkey.pem /etc/ssl/private/your-domain.key\n\n"
-	readme += "# For Nginx, update your server block:\n"
-	readme += "# ssl_certificate /etc/ssl/certs/your-domain.crt;\n"
-	readme += "# ssl_certificate_key /etc/ssl/private/your-domain.key;\n\n"
-	readme += "# Reload nginx\n"
-	readme += "sudo nginx -s reload\n"
-	readme += "```\n\n"
-
-	readme += "### Windows (IIS)\n"
-	readme += "1. Import cert.p12 into Certificate Store\n"
-	readme += "2. Use IIS Manager to bind the certificate to your site\n\n"
-
-	readme += "### Trust the CA Root\n"
-	readme += "To trust this CA on client systems:\n\n"
-	readme += "**Linux/Ubuntu:**\n"
-	readme += "```bash\n"
-	readme += "sudo cp chain.pem /usr/local/share/ca-certificates/my-ca.crt\n"
-	readme += "sudo update-ca-certificates\n"
-	readme += "```\n\n"
-
-	readme += "**Windows PowerShell:**\n"
-	readme += "```powershell\n"
-	readme += "Import-Certificate -FilePath chain.pem -CertStoreLocation Cert:\\LocalMachine\\Root\n"
-	readme += "```\n\n"
-
-	readme += "## Verification\n"
-	readme += "```bash\n"
-	readme += "# Verify certificate chain\n"
-	readme += "openssl verify -CAfile chain.pem cert.pem\n\n"
-	readme += "# Check certificate details\n"
-	readme += "openssl x509 -in cert.pem -text -noout\n\n"
-	readme += "# Test SSL connection\n"
-	readme += "openssl s_client -connect your-domain:443 -showcerts\n"
-	readme += "```\n"
-
-	return readme
+	return instructions + "\nObtain the root certificate through a trusted channel and verify its fingerprint with your CA administrator. With that root saved as root.pem, verify the leaf and its intermediates using:\nopenssl verify -CAfile root.pem -untrusted chain.pem cert.pem\nFor a leaf signed directly by the root, omit -untrusted chain.pem.\n"
 }

@@ -29,6 +29,7 @@ export default function IssueCertificate() {
     data: string
     filename: string
     mime_type: string
+    format: 'pem' | 'pfx'
   } | null>(null)
 
   const {
@@ -92,7 +93,7 @@ export default function IssueCertificate() {
       }
 
       const response = await certificateApi.issueCertificate(request)
-      setDownloadData(response.download)
+      setDownloadData({ ...response.download, format: request.format })
       toast.success('Certificate issued successfully!')
     } catch (error: any) {
       console.error('Failed to issue certificate:', error)
@@ -305,7 +306,9 @@ export default function IssueCertificate() {
               <ul className="text-sm text-green-700 space-y-1">
                 <li>• Extract the downloaded ZIP file</li>
                 <li>• Use <code className="bg-green-200 px-1 rounded">fullchain.pem</code> as your certificate</li>
-                <li>• Use <code className="bg-green-200 px-1 rounded">privkey.pem</code> as your private key</li>
+                <li>{downloadData.format === 'pfx'
+                  ? 'Import cert.p12 with the password you entered.'
+                  : 'Store privkey.pem securely. This is your copy of the private key.'}</li>
                 <li>• See README.txt for detailed installation instructions</li>
               </ul>
             </div>

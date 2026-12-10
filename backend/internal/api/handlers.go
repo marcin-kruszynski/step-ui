@@ -1,19 +1,3 @@
-// 2026-11-14: REV05 - Merge public PEM downloads while preserving production CA retention settings and validation.
-// 2026-11-14: REV04 - Expose retained public PEM availability in inventory, detail, and archive responses.
-
-// 2026-11-13: REV03 - Invalidate retained public certificate
-// artifacts atomically when renewal replaces certificate metadata.
-// Preserve retained artifacts during revocation.
-
-// 2026-11-13: REV02 - Integrate optional public-certificate retention.
-// Store only leaf and chain PEM through atomic database transactions.
-// Preserve metadata-only issuance when retention is disabled.
-
-// 2026-11-13: REV01 - Add optional public-certificate retention
-// request fields to issuance and CSR signing.
-// Retention defaults to false for backward compatibility.
-// No private keys or PKCS#12 material may be retained.
-
 package api
 
 import (
@@ -95,6 +79,14 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 
 func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string) {
 
+	if req.Format != "" && req.Format != "pem" && req.Format != "pfx" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose PEM or PFX"})
+		return
+	}
+	if req.Format == "pfx" && (strings.TrimSpace(req.PFXPassword) == "" || strings.ContainsAny(req.PFXPassword, "\r\n\x00")) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "PFX requires a nonempty, single-line password"})
+		return
+	}
 	// Default to RSA-2048 for backward compatibility with clients that omit key_type.
 	if req.KeyType == "" {
 		req.KeyType = "rsa-2048"
@@ -124,7 +116,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		KeyStrategy:  "server",
 		KeyType:      req.KeyType,
 		StorageRef:   "ephemeral",
-		OwnerUser:    "system", // No auth for MVP
+		OwnerUser:    administratorName(c),
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
 	}
@@ -138,11 +130,6 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		}
 	}
 
-	if err := h.db.CreateCertificateWithArtifact(cert, artifact); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
-		return
-	}
-
 	action := "issued"
 	details := fmt.Sprintf("CN: %s, SANs: %v", req.CN, req.SANs)
 	if renewedFrom != "" {
@@ -151,12 +138,15 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	}
 	auditEvent := &db.AuditEvent{
 		CertID:    certID,
-		Who:       "system",
+		Who:       cert.OwnerUser,
 		Action:    action,
 		Details:   details,
 		Timestamp: time.Now(),
 	}
-	h.db.LogAuditEvent(auditEvent)
+	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
+		return
+	}
 
 	// Create download bundle
 	downloadData, err := h.stepClient.CreateDownloadBundle(bundle, req.Format, req.PFXPassword)
@@ -165,6 +155,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		return
 	}
 
+	c.Header("Cache-Control", "no-store")
 	// Return certificate info and download data
 	response := CertResponse{
 		Serial:      cert.Serial,
@@ -223,7 +214,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		Status:       "active",
 		KeyStrategy:  "csr",
 		StorageRef:   "ephemeral",
-		OwnerUser:    "system",
+		OwnerUser:    administratorName(c),
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
 	}
@@ -237,20 +228,18 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		}
 	}
 
-	if err := h.db.CreateCertificateWithArtifact(cert, artifact); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
-		return
-	}
-
 	// Log audit event
 	auditEvent := &db.AuditEvent{
 		CertID:    certID,
-		Who:       "system",
+		Who:       cert.OwnerUser,
 		Action:    "signed_csr",
 		Details:   fmt.Sprintf("CN: %s", cn),
 		Timestamp: time.Now(),
 	}
-	h.db.LogAuditEvent(auditEvent)
+	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
+		return
+	}
 
 	// Return certificate info
 	response := CertResponse{
@@ -420,7 +409,7 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
-	serial, err := cert.RevocationSerial()
+	serial, err := h.db.RevocationSerial(cert)
 	if err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
@@ -429,7 +418,7 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("CA revocation failed: %v", err)})
 		return
 	}
-	if err := h.db.ConfirmRevocation(cert, "system"); err != nil {
+	if err := h.db.ConfirmRevocation(cert, administratorName(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "CA confirmed revocation. Retry to update the inventory."})
 		return
 	}
@@ -461,7 +450,7 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 		"default_dns_suffix":  preferences.DefaultDNSSuffix,
 		"append_dns_suffix":   preferences.AppendDNSSuffix,
 		"retain_certificates": preferences.RetainCertificates,
-		"retain_private_keys": preferences.RetainPrivateKeys,
+		"retain_private_keys": false,
 	}
 
 	c.JSON(http.StatusOK, settings)
@@ -475,8 +464,8 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 		return
 	}
 
-	if request.RetainPrivateKeys && !request.RetainCertificates {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Private-key retention requires certificate retention"})
+	if request.RetainPrivateKeys {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Only public certificates and intermediate chains can be retained"})
 		return
 	}
 
@@ -489,7 +478,7 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 	preferences.DefaultDNSSuffix = strings.Trim(strings.TrimSpace(request.DefaultDNSSuffix), ".")
 	preferences.AppendDNSSuffix = request.AppendDNSSuffix
 	preferences.RetainCertificates = request.RetainCertificates
-	preferences.RetainPrivateKeys = request.RetainPrivateKeys
+	preferences.RetainPrivateKeys = false
 
 	if preferences.AppendDNSSuffix && preferences.DefaultDNSSuffix == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Default DNS suffix is required when automatic suffixing is enabled"})
@@ -505,7 +494,7 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 		"default_dns_suffix":  preferences.DefaultDNSSuffix,
 		"append_dns_suffix":   preferences.AppendDNSSuffix,
 		"retain_certificates": preferences.RetainCertificates,
-		"retain_private_keys": preferences.RetainPrivateKeys,
+		"retain_private_keys": false,
 	})
 }
 
@@ -592,7 +581,7 @@ func (h *Handlers) ArchiveCertificate(c *gin.Context) {
 		return
 	}
 
-	if err := h.db.ArchiveCertificate(id); err != nil {
+	if err := h.db.ArchiveCertificate(id, administratorName(c)); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -616,7 +605,7 @@ func (h *Handlers) RestoreCertificate(c *gin.Context) {
 		return
 	}
 
-	if err := h.db.RestoreCertificate(id); err != nil {
+	if err := h.db.RestoreCertificate(id, administratorName(c)); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
