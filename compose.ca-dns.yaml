@@ -1,4 +1,0 @@
-services:
-  backend:
-    extra_hosts:
-      - "${STEP_CA_HOST:?Set the CA hostname}:${STEP_CA_IP:?Set the CA address}"

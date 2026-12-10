@@ -1,7 +1,0 @@
-services:
-  backend:
-    image: "${STEP_UI_ROLLBACK_BACKEND_IMAGE:?Set the backend image reference}"
-  frontend:
-    image: "${STEP_UI_ROLLBACK_FRONTEND_IMAGE:?Set the frontend image reference}"
-  caddy:
-    image: "${STEP_UI_ROLLBACK_CADDY_IMAGE:?Set the caddy image reference}"

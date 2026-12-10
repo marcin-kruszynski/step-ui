@@ -1,5 +1,0 @@
-services:
-  backend:
-    image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
-  frontend:
-    image: "${STEP_UI_FRONTEND_IMAGE:-step-ui-frontend:latest}"

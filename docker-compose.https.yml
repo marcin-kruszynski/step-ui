@@ -1,28 +1,53 @@
 services:
   frontend:
+    image: "${STEP_UI_FRONTEND_IMAGE:-step-ui-frontend:latest}"
     ports: !reset []
     environment:
-      - API_URL=/
+      API_URL: /
     expose:
       - "3000"
+    networks:
+      - frontend_net
 
   backend:
+    image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
     environment:
       STEP_UI_ORIGIN: "${STEP_UI_ORIGIN:-https://${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}}"
+      STEP_UI_TRUSTED_PROXY: &caddy_ip "${STEP_UI_PROXY_PREFIX:-10.241.10}.2"
     ports: !reset []
     expose:
       - "8080"
+    networks:
+      - proxy_net
+      - ca_egress
 
   caddy:
-    image: caddy:2-alpine
+    image: "${STEP_UI_CADDY_IMAGE:-caddy:2-alpine}"
     ports:
       - "${STEP_UI_HTTPS_BIND:-443}:443"
     environment:
-      - STEP_UI_HOST=${STEP_UI_HOST}
+      STEP_UI_HOST: "${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./tls:/etc/caddy/tls:ro
     depends_on:
       - frontend
       - backend
+    networks:
+      frontend_net:
+      proxy_net:
+        ipv4_address: *caddy_ip
     restart: unless-stopped
+
+networks:
+  frontend_net:
+    driver: bridge
+  proxy_net:
+    driver: bridge
+    ipam:
+      config:
+        # Keep Caddy's trusted address outside the pool allocated to other containers.
+        - subnet: "${STEP_UI_PROXY_PREFIX:-10.241.10}.0/29"
+          ip_range: "${STEP_UI_PROXY_PREFIX:-10.241.10}.4/30"
+  ca_egress:
+    driver: bridge

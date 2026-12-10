@@ -13,7 +13,8 @@ A modern web interface for managing certificates with Smallstep Step-CA.
 
 ## Prerequisites
 
-- Docker and Docker Compose
+- Docker with the Compose plugin (`docker compose`). The HTTPS file uses
+  `!reset` to remove the local port mappings.
 - A running Step-CA instance
 - Step-CA provisioner credentials
 
@@ -106,46 +107,120 @@ directory for the backend's UID and GID (1000 by default). For an existing
 directory owned by another user, set `STEP_UI_UID` and `STEP_UI_GID` to
 the IDs that have write access. Back up the database before upgrading.
 
-### Optional HTTPS
+### HTTPS with Caddy
 
-For production or trusted internal deployments, Step UI can be served over HTTPS using the included Caddy reverse-proxy configuration. The default Docker Compose configuration remains HTTP-only for simple local deployments.
+The local stack uses `docker-compose.yml`. Adding `docker-compose.https.yml`
+publishes only Caddy's HTTPS port. Caddy routes `/api/*` and `/health` to the
+backend and everything else to the frontend. The backend trusts Caddy's
+reserved address when applying the per-client login limit.
 
-1. Create a DNS record for the hostname that will serve Step UI. Replace `step-ui.example.com` below with the actual DNS hostname for your Step UI installation.
+1. Point the UI hostname at the host running Docker. Set `STEP_UI_HOST` in
+   `.env`, for example `STEP_UI_HOST=step-ui.example.com`.
+2. Put the server certificate followed by its intermediates in `tls/cert.pem`
+   and its private key in `tls/privkey.pem`. Restrict access to the private key
+   (for example, `chmod 600 tls/privkey.pem` on Linux).
+3. Start the stack. For a new database, create the first administrator after startup.
 
-2. Create a `tls` directory and provide the server certificate chain and private key:
+   ```bash
+   ./step-ui-compose.sh up -d --build
+   ./step-ui-compose.sh exec backend ./main admin create
+   ```
 
-       mkdir -p tls
-       cp /path/to/fullchain.pem tls/cert.pem
-       cp /path/to/privkey.pem tls/privkey.pem
-       chmod 600 tls/privkey.pem
+Open `https://step-ui.example.com` using your configured hostname. The wrapper
+is a shortcut for `docker compose -f docker-compose.yml -f docker-compose.https.yml`
+and accepts the same arguments. Both commands use the same SQLite directory
+and Compose services.
 
-   `tls/cert.pem` should contain the server certificate followed by any intermediate certificates required by clients.
+| HTTPS setting | Default | When to change it |
+| --- | --- | --- |
+| `STEP_UI_HTTPS_BIND` | `443` | Change the published port or interface, e.g. `127.0.0.1:8443`. |
+| `STEP_UI_ORIGIN` | `https://${STEP_UI_HOST}` | Set the exact browser origin when the public HTTPS port differs from 443. |
+| `STEP_UI_PROXY_PREFIX` | `10.241.10` | Choose the first three octets of an unused private IPv4 range if subnets overlap. Existing installations can retain their previous prefix. The stack reserves its first /29 and assigns .2 to Caddy. |
 
-3. Set the public hostname and start Step UI with the HTTPS overlay:
+#### Private CA hostname
 
-       export STEP_UI_HOST=step-ui.example.com
-       ./step-ui-compose.sh up -d --build
-       ./step-ui-compose.sh exec backend ./main admin create
+If the backend needs a static address for the CA, keep the hostname from its
+TLS certificate in `CA_URL`. Create a local `docker-compose.override.yml`
+(ignored by Git) with the following content and set `STEP_CA_HOST` and
+`STEP_CA_IP` in `.env`.
 
-4. Open `https://step-ui.example.com` and sign in. For existing accounts, skip
-   administrator creation. The wrapper uses the HTTPS, private-network and image
-   tag overlays. The allowed browser origin defaults to `https://${STEP_UI_HOST}`.
-   Set `STEP_UI_ORIGIN` explicitly when exposing a nonstandard HTTPS port.
+```yaml
+services:
+  backend:
+    extra_hosts:
+      - "${STEP_CA_HOST:?Set the CA hostname}:${STEP_CA_IP:?Set the CA address}"
+```
 
-   If Docker reports a subnet overlap, set `STEP_UI_PROXY_PREFIX` to the first three
-   octets of an unused private IPv4 range (default `10.241.10`). Existing fork
-   deployments can keep their previous network with `STEP_UI_PROXY_PREFIX=172.30.50`. The stack
-   reserves the first /29 and assigns its .2 address exclusively to Caddy.
-   `STEP_UI_HTTPS_BIND` selects the published address and port (default `443`).
+The default local Compose command loads this override automatically. For HTTPS,
+include it after the two deployment files each time, for example
+`./step-ui-compose.sh -f docker-compose.override.yml up -d --build`.
 
-   The optional `compose.ca-dns.yaml` accepts `STEP_CA_HOST` and `STEP_CA_IP` if
-   Docker needs an explicit CA DNS entry. The release and rollback overlays
-   accept operator-provided image references. For rollback, restore a matching
-   database backup as well as the previous images.
+#### Prebuilt releases and rollback
 
-In HTTPS mode, Caddy is the only browser-facing service. It listens on port 443 and proxies `/api/*` and `/health` to the backend while sending all other requests to the frontend. The frontend and backend are not published directly to the host.
+For a registry release, set `STEP_UI_BACKEND_IMAGE`, `STEP_UI_FRONTEND_IMAGE`
+and `STEP_UI_CADDY_IMAGE` in `.env` to the desired image references. Prefer
+immutable digests for releases. The HTTPS defaults are `step-ui-backend:latest`,
+`step-ui-frontend:latest` and `caddy:2-alpine`. Pull the images before starting
+the release.
 
-HTTPS also provides the secure browser context required for features such as clipboard access and secure certificate-bundle downloads.
+```bash
+./step-ui-compose.sh pull
+./step-ui-compose.sh up -d --no-build --pull never
+```
+
+Before upgrading a local build, save the **running** image IDs under unique
+tags while the old containers are still up. In a maintenance window, stop
+the services and copy the entire SQLite directory, including any journal
+files. Run the backup from the project directory with access to `data`. Store
+the backup alongside a protected copy of the matching configuration and TLS files.
+
+```bash
+snapshot=$(mktemp -d ../step-ui-backup.XXXXXXXX)
+(
+  set -eu
+  tag=$(basename "$snapshot")
+  for service in backend frontend caddy; do
+    container=$(./step-ui-compose.sh ps -q "$service")
+    image=$(docker inspect --format '{{.Image}}' "$container")
+    docker image tag "$image" "step-ui-rollback/$service:$tag"
+  done
+  ./step-ui-compose.sh stop
+  cp -a data "$snapshot/data"
+)
+```
+
+Keep the tagged images and the `busybox:1.37` init image on the host or save
+them to a registry or image archive.
+To roll back, select the saved tags (or previous digests) using the three
+image variables. For a Compose-only change, keep the live database. If the
+old release requires the matching database snapshot, stop the stack, move
+the current `data` directory aside and restore the saved directory with its
+ownership and permissions. With `snapshot` set to the saved directory, start
+the selected images.
+
+```bash
+tag=$(basename "$snapshot")
+export STEP_UI_BACKEND_IMAGE="step-ui-rollback/backend:$tag"
+export STEP_UI_FRONTEND_IMAGE="step-ui-rollback/frontend:$tag"
+export STEP_UI_CADDY_IMAGE="step-ui-rollback/caddy:$tag"
+./step-ui-compose.sh up -d --no-build --pull never
+```
+
+Restoring SQLite rewinds the UI inventory and audit history. Reconcile any
+certificates issued or revoked by the external CA after the backup.
+
+**Migrating an existing deployment.** Keep the same Compose project name and
+`./data` directory. The old network and image-tag settings now live in the
+HTTPS file, so remove those extra `-f` arguments or `COMPOSE_FILE` entries.
+Deployments that used only the old HTTPS file now use the reserved proxy
+subnet as well. Replace the old
+`compose.ca-dns.yaml` with the local override above if needed. If you used
+`docker-compose.auth-release.yml` or `docker-compose.rollback.yml`, copy the
+image references for the chosen release from `STEP_UI_RELEASE_*_IMAGE` or
+`STEP_UI_ROLLBACK_*_IMAGE` into the corresponding `STEP_UI_*_IMAGE` variables.
+For an HTTP-only deployment that previously used prebuilt images, set the
+backend and frontend `image` fields in your local `docker-compose.override.yml`
+and use `docker compose pull` followed by `docker compose up -d --no-build --pull never`.
 
 ## Usage
 
@@ -215,6 +290,9 @@ This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env
 - Check the provisioner hasn't been disabled
 
 ## Development
+
+Run `python3 tests/test_compose.py` to check the HTTP and HTTPS configurations,
+port bindings and proxy network with Docker Compose.
 
 ### Backend
 
