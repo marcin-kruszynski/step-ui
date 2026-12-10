@@ -25,7 +25,7 @@ services:
       init-data:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:8080:8080"
+      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
       - CA_URL=${CA_URL}
       - CA_ROOT_FINGERPRINT=${CA_ROOT_FINGERPRINT:-}
@@ -34,16 +34,35 @@ services:
       - DB_PATH=/app/data/certs.db
       - PORT=8080
       - STEPPATH=/tmp/step
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-http://localhost:3000}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:3000}}
+      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
+      - INITIAL_ADMIN_USERNAME=${INITIAL_ADMIN_USERNAME:-}
+      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
+      - SETTINGS_KEY_FILE=${SETTINGS_KEY_FILE:-}
+      - STEP_UI_MIGRATE_FROM=${STEP_UI_MIGRATE_FROM:-}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_REDIRECT_URL=${OIDC_REDIRECT_URL:-}
+      - OIDC_ADMIN_GROUP=${OIDC_ADMIN_GROUP:-}
+      - OIDC_VIEWER_GROUP=${OIDC_VIEWER_GROUP:-}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-}
+      - OIDC_USERNAME_CLAIM=${OIDC_USERNAME_CLAIM:-}
+      - OIDC_SCOPES=${OIDC_SCOPES:-}
+      - OIDC_PROVIDER_NAME=${OIDC_PROVIDER_NAME:-}
+      - OIDC_CA_FILE=${OIDC_CA_FILE:-}
     volumes: *db-volume
     restart: unless-stopped
 
   frontend:
     build: ./frontend
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:3000:3000"
     environment:
       - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:8080}}
+      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:3000}}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped

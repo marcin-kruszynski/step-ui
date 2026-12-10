@@ -10,6 +10,9 @@ A modern web interface for managing certificates with Smallstep Step-CA.
 - Download certificates in various formats (PEM, PFX)
 - Audit logging
 - Modern, responsive UI
+- Local admin and read-only viewer accounts, with optional OpenID Connect single sign-on
+- Expiry notifications through SMTP, webhooks (JSON, ntfy, Discord), Pushover and MQTT
+- Runtime configuration, container health checks and build information in Settings
 
 ## Prerequisites
 
@@ -92,7 +95,7 @@ docker compose exec backend ./main admin create
 
 The second command prompts in the terminal for the first administrator's name
 and password. Open `http://localhost:3000` and sign in. To recover access to
-an existing account, run `docker compose exec backend ./main admin reset-password`.
+a local administrator account, run `docker compose exec backend ./main admin reset-password`. If there are multiple local administrators, append the username.
 Resetting the password invalidates the account's existing sessions.
 
 `./setup.sh` (or `setup.bat` on Windows) also starts the local stack.
@@ -110,7 +113,7 @@ the IDs that have write access. Back up the database before upgrading.
 ### HTTPS with Caddy
 
 The local stack uses `docker-compose.yml`. Adding `docker-compose.https.yml`
-publishes only Caddy's HTTPS port. Caddy routes `/api/*` and `/health` to the
+publishes only Caddy's HTTPS port. Caddy routes the application API and `/health` to the
 backend and everything else to the frontend. The backend trusts Caddy's
 reserved address when applying the per-client login limit.
 
@@ -222,6 +225,97 @@ For an HTTP-only deployment that previously used prebuilt images, set the
 backend and frontend `image` fields in your local `docker-compose.override.yml`
 and use `docker compose pull` followed by `docker compose up -d --no-build --pull never`.
 
+## Moving from KyleMercer's fork
+
+This integration includes the fork's v2.0.0 accounts and its later expiry alerts,
+certificate status and OIDC settings branches. The default data location is the
+same in both projects. You can try the upgrade on a copy before switching your
+existing deployment. Kyle's contribution is described in [issue #4](https://github.com/marcin-kruszynski/step-ui/issues/4).
+
+1. Stop the old backend so it finishes its SQLite writes. Keep the old image
+   references, Compose project name, proxy configuration and a copy of the
+   **entire data directory**, including `settings.key` and any SQLite WAL files.
+   If `SETTINGS_KEY_FILE` or `OIDC_CA_FILE` points to a separate mount, keep that
+   file and mount it at the same path. For a rehearsal use separate storage and
+   disable outbound notification delivery in that environment.
+2. Keep the original data bind mount (or point the new deployment at its copy)
+   and the existing `.env`. With Compose, keep the same project using `-p`
+   or `COMPOSE_PROJECT_NAME` if necessary. The fork's build project was named
+   `step-ui-build`. Existing Dockhand or Portainer stacks can also reuse their
+   images' existing configuration with the new images.
+3. Keep the browser's HTTPS origin and its registered OIDC redirect URI. Existing
+   `CORS_ALLOWED_ORIGIN`, `NEXT_PUBLIC_API_URL` and `API_AUTH_TOKEN` values are
+   supported. `STEP_UI_ORIGIN` and `API_URL` take precedence. A reverse proxy on
+   the same host can reach the default loopback ports. If the proxy connects over
+   a private interface, set `STEP_UI_BIND_ADDRESS` to the address it reaches.
+   For a LAN installation previously using plain HTTP, use the HTTPS setup above
+   before signing in. HTTP loopback remains available for local use.
+4. Start the new images. A v2 or feature-branch database is detected
+   automatically. On first upgrade Step UI writes
+   `certs.db.before-kyle-upgrade.bak` beside the database before migrating it.
+   Users keep their passwords, roles and OIDC identities. Sign in once for a
+   fresh session. Migrated multi-user installations keep their 72-hour session lifetime. Upstream and fresh installations use 12 hours. The first successful local login upgrades the stored bcrypt
+   hash to Argon2id. Existing upstream sessions continue to use their original
+   hashed session records.
+5. Check Inventory, Settings and Alerts. Certificates, owners, audit events,
+   encrypted settings and alert history stay in the database. A previously
+   delivered alert resumes at its next threshold. Complete legacy `OIDC_*`
+   environment settings are imported once when there is no saved SSO configuration.
+   Renewal creates a separately downloadable keypair and a new inventory row.
+   Some older fork releases overwrote the prior serial on renewal. Only serials
+   present in the source database can be migrated.
+
+For **Kyle's v1.0.0** (before accounts), set `STEP_UI_MIGRATE_FROM=kyle` on
+the first start to identify its decimal certificate serials. That release has
+no account table to distinguish it from other historic databases that stored
+hexadecimal values. Create the first administrator as described in Quick Start.
+A deliberately combined database with conflicting upstream and fork usernames
+stops the migration and rolls back the transaction. Resolve the names on a copy
+before trying again.
+
+To roll back, stop the new backend and restore the old images, an untouched
+pre-upgrade database or the automatic SQLite snapshot, and the matching
+settings key. Restore into a clean data directory to avoid mixing older
+database files with newer WAL files. A database rollback restores inventory
+only. Certificates actually issued or revoked by the CA remain so.
+
+## Accounts, alerts and system information
+
+Administrators can add users, change roles, reset passwords and delete accounts
+from Settings. Viewers can inspect inventory, archived certificates, retained
+public PEM and alert status. Writes require an administrator. The last local
+administrator is protected so recovery remains available when the identity
+provider is offline. For automated first installation, set
+`INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` (at least 12 characters)
+before startup. The values are used only while the account table is empty.
+
+To enable OIDC, open **Settings → Single sign-on**. Register the displayed callback
+at the identity provider, enter its issuer URL, client ID and secret, then map
+your administrator and viewer groups. Test discovery and enable sign-in. Existing
+Authentik installations can keep their group and username claims, scopes and
+custom CA trust. The password login stays available. Provider identities use
+the issuer and subject together.
+
+Open **Alerts** to enable hourly checks on the local, unarchived inventory.
+The default thresholds are 30, 7 and 1 day before expiry, plus expiry itself.
+Choose a time zone and add SMTP, a generic/ntfy/Discord webhook, Pushover or
+an MQTT broker. Administrators can test a destination or run a check immediately.
+Successful channels and historical deliveries are remembered across restarts.
+A failed channel can retry without resending to channels that already accepted
+the alert. SMTP and MQTT support private CA trust when configured. Back up
+`settings.key` together with the database to preserve encrypted credentials.
+
+Both images provide a Docker health check. `./build.sh` builds using `VERSION`,
+the Git revision and the UTC build date as OCI labels and saves the build log
+under `logs/`. Its default build project is `step-ui-build`, preserving its original image names. Set `COMPOSE_PROJECT_NAME` to build for a different project. It accepts Compose build arguments and individual service names.
+Settings shows the two running image identities and their Go, Node and Next.js
+versions. Builds without metadata report `unknown` for unspecified values.
+
+An existing optional `API_AUTH_TOKEN` adds a bearer check to the API while
+keeping session and browser-origin checks. Configure the token on the backend
+and frontend server. The browser receives a short-lived signed value from
+`/config`. Deploy both images together when this option is enabled.
+
 ## Usage
 
 ### Issue a Certificate
@@ -327,7 +421,7 @@ npm run dev
 - The provisioner password is sensitive - protect it appropriately
 - Consider using Docker secrets for production deployments
 - Use the optional HTTPS reverse proxy for production or trusted internal deployments
-- Create the administrator account using the local CLI. The API requires a session and checks the origin of browser writes.
+- Create the first administrator using the local CLI or the first-start bootstrap settings. Protected API routes require a session and check the origin of browser writes.
 
 ## License
 

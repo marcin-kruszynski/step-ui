@@ -4,6 +4,7 @@ services:
     ports: !reset []
     environment:
       API_URL: /
+      STEP_UI_ORIGIN: &browser_origin "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}}}"
     expose:
       - "3000"
     networks:
@@ -12,7 +13,7 @@ services:
   backend:
     image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
     environment:
-      STEP_UI_ORIGIN: "${STEP_UI_ORIGIN:-https://${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}}"
+      STEP_UI_ORIGIN: *browser_origin
       STEP_UI_TRUSTED_PROXY: &caddy_ip "${STEP_UI_PROXY_PREFIX:-10.241.10}.2"
     ports: !reset []
     expose:
