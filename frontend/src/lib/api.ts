@@ -21,6 +21,7 @@ function getApiUrl(): Promise<string> {
 }
 
 const api = axios.create({
+  withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
 })
 
@@ -74,31 +75,12 @@ export interface CASettings {
   default_dns_suffix: string
   append_dns_suffix: boolean
   retain_certificates: boolean
-  retain_private_keys: boolean
 }
 
 export interface UpdateCASettingsRequest {
   default_dns_suffix: string
   append_dns_suffix: boolean
   retain_certificates: boolean
-  retain_private_keys: boolean
-}
-
-export interface AuthenticationSettings {
-  method: 'forms'
-  requirement: 'always'
-  session_duration_hours: number
-}
-
-export type UpdateAuthenticationSettingsRequest = AuthenticationSettings
-
-export interface ChangePasswordRequest {
-  current_password: string
-  new_password: string
-}
-
-export interface ChangePasswordResponse {
-  message: string
 }
 
 // Download only authenticated public PEM artifacts; no private keys are retained.
@@ -192,36 +174,6 @@ export const certificateApi = {
   // Update CA UI preferences
   updateCASettings: async (data: UpdateCASettingsRequest) => {
     const response = await api.put('/api/settings/ca', data)
-    return response.data
-  },
-
-  // Get administrator authentication settings
-  getAuthenticationSettings: async (): Promise<AuthenticationSettings> => {
-    const response = await api.get<AuthenticationSettings>(
-      '/api/settings/authentication'
-    )
-    return response.data
-  },
-
-  // Update administrator authentication settings
-  updateAuthenticationSettings: async (
-    data: UpdateAuthenticationSettingsRequest
-  ): Promise<AuthenticationSettings> => {
-    const response = await api.put<AuthenticationSettings>(
-      '/api/settings/authentication',
-      data
-    )
-    return response.data
-  },
-
-  // Change the authenticated administrator's password
-  changePassword: async (
-    data: ChangePasswordRequest
-  ): Promise<ChangePasswordResponse> => {
-    const response = await api.post<ChangePasswordResponse>(
-      '/api/auth/change-password',
-      data
-    )
     return response.data
   },
 

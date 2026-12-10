@@ -7,6 +7,8 @@ services:
       - "3000"
 
   backend:
+    environment:
+      STEP_UI_ORIGIN: "${STEP_UI_ORIGIN:-https://${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}}"
     ports: !reset []
     expose:
       - "8080"
@@ -14,7 +16,7 @@ services:
   caddy:
     image: caddy:2-alpine
     ports:
-      - "443:443"
+      - "${STEP_UI_HTTPS_BIND:-443}:443"
     environment:
       - STEP_UI_HOST=${STEP_UI_HOST}
     volumes:

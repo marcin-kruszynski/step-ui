@@ -3,10 +3,31 @@
 package api
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
 func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string) {
+	// The separate-port development UI and explicit API URL use credentialed CORS.
+	// The CSRF middleware independently verifies the same origin on writes.
+	r.Use(func(c *gin.Context) {
+		c.Writer.Header().Add("Vary", "Origin")
+		if c.GetHeader("Origin") == trustedOrigin {
+			c.Header("Access-Control-Allow-Origin", trustedOrigin)
+			c.Header("Access-Control-Allow-Credentials", "true")
+		}
+		c.Next()
+	})
+	r.OPTIONS("/api/*path", func(c *gin.Context) {
+		if c.GetHeader("Origin") != trustedOrigin {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type")
+		c.Status(http.StatusNoContent)
+	})
 	// Health check
 	r.GET("/health", handlers.Health)
 

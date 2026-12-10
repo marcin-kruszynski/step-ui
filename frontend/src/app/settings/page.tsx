@@ -14,7 +14,6 @@ export default function Settings() {
   const [defaultDNSSuffix, setDefaultDNSSuffix] = useState('')
   const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
   const [retainCertificates, setRetainCertificates] = useState(false)
-  const [retainPrivateKeys, setRetainPrivateKeys] = useState(false)
   const [savingIssuanceDefaults, setSavingIssuanceDefaults] = useState(false)
 
   useEffect(() => {
@@ -28,7 +27,6 @@ export default function Settings() {
       setDefaultDNSSuffix(response.default_dns_suffix || '')
       setAppendDNSSuffix(response.append_dns_suffix || false)
       setRetainCertificates(response.retain_certificates || false)
-      setRetainPrivateKeys(response.retain_certificates && response.retain_private_keys || false)
       setTestHost('')
     } catch (error) {
       console.error('Failed to load CA settings:', error)
@@ -45,19 +43,16 @@ export default function Settings() {
         default_dns_suffix: defaultDNSSuffix,
         append_dns_suffix: appendDNSSuffix,
         retain_certificates: retainCertificates,
-        retain_private_keys: retainCertificates && retainPrivateKeys,
       })
 
       setDefaultDNSSuffix(response.default_dns_suffix)
       setAppendDNSSuffix(response.append_dns_suffix)
       setRetainCertificates(response.retain_certificates)
-      setRetainPrivateKeys(response.retain_private_keys)
       setSettings(current => current ? {
         ...current,
         default_dns_suffix: response.default_dns_suffix,
         append_dns_suffix: response.append_dns_suffix,
         retain_certificates: response.retain_certificates,
-        retain_private_keys: response.retain_private_keys,
       } : current)
 
       toast.success('Certificate issuance defaults saved!')
@@ -244,13 +239,7 @@ export default function Settings() {
                     id="retain_certificates"
                     type="checkbox"
                     checked={retainCertificates}
-                    onChange={(event) => {
-                      const enabled = event.target.checked
-                      setRetainCertificates(enabled)
-                      if (!enabled) {
-                        setRetainPrivateKeys(false)
-                      }
-                    }}
+                    onChange={(event) => setRetainCertificates(event.target.checked)}
                     className="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
                   />
                   <div className="ml-3">
@@ -262,37 +251,8 @@ export default function Settings() {
                     </label>
                     <p className="text-sm text-gray-500">
                       Store newly issued certificates and CA chains so they
-                      can be downloaded again later.
+                      can be downloaded again later. Save the private key from the first bundle.
                     </p>
-                  </div>
-                </div>
-
-                <div className={`ml-7 flex items-start ${!retainCertificates ? 'opacity-50' : ''}`}>
-                  <input
-                    id="retain_private_keys"
-                    type="checkbox"
-                    checked={retainCertificates && retainPrivateKeys}
-                    disabled={!retainCertificates}
-                    onChange={(event) => setRetainPrivateKeys(event.target.checked)}
-                    className="mt-1 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 disabled:cursor-not-allowed"
-                  />
-                  <div className="ml-3">
-                    <label
-                      htmlFor="retain_private_keys"
-                      className={`text-sm font-medium ${retainCertificates ? 'text-gray-700' : 'text-gray-400'}`}
-                    >
-                      Retain private keys with certificate bundles
-                    </label>
-                    <p className="text-sm text-gray-500">
-                      Securely retain Step UI-generated private keys for
-                      future downloads. Private keys supplied through
-                      certificate signing requests are never retained.
-                    </p>
-                    {!retainCertificates && (
-                      <p className="mt-1 text-xs text-gray-500">
-                        Enable certificate retention to select this option.
-                      </p>
-                    )}
                   </div>
                 </div>
 
