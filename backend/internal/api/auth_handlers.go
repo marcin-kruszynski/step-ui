@@ -132,3 +132,35 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 		"authenticated": false,
 	})
 }
+
+func (h *Handlers) ChangeOwnPassword(c *gin.Context) {
+	user, ok := CurrentAdmin(c)
+	token, err := c.Cookie(sessionCookieName)
+	if !ok || err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in again to change your password."})
+		return
+	}
+	var request struct {
+		Current string `json:"current_password" binding:"required"`
+		New     string `json:"new_password" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Enter your current and new passwords."})
+		return
+	}
+	err = auth.ChangeOwnPassword(h.db.DB, user, token, request.Current, request.New)
+	switch {
+	case err == nil:
+		c.Status(http.StatusNoContent)
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Your current password is incorrect."})
+	case errors.Is(err, auth.ErrPasswordTooShort), errors.Is(err, auth.ErrPasswordReuse):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, auth.ErrExternalAccount):
+		c.JSON(http.StatusForbidden, gin.H{"error": "Manage your password with your identity provider."})
+	case errors.Is(err, auth.ErrInvalidSession):
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in again to change your password."})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not change your password."})
+	}
+}
