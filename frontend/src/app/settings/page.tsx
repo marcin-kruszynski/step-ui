@@ -6,8 +6,14 @@ import { certificateApi, CASettings } from '@/lib/api'
 import { Copy, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
+import { useAuth } from '@/contexts/AuthContext'
+import UserManagement from './user-management'
+import SSOSettingsCard from './sso-settings'
+import SystemInfo from './system-info'
 
 export default function Settings() {
+  const { admin } = useAuth()
+  const canEdit = admin?.role === 'admin'
   const [settings, setSettings] = useState<CASettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [testHost, setTestHost] = useState('')
@@ -15,10 +21,6 @@ export default function Settings() {
   const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
   const [retainCertificates, setRetainCertificates] = useState(false)
   const [savingIssuanceDefaults, setSavingIssuanceDefaults] = useState(false)
-
-  useEffect(() => {
-    loadSettings()
-  }, [])
 
   const loadSettings = async () => {
     try {
@@ -35,6 +37,10 @@ export default function Settings() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    loadSettings()
+  }, [])
 
   const saveIssuanceDefaults = async () => {
     setSavingIssuanceDefaults(true)
@@ -188,6 +194,7 @@ export default function Settings() {
             </div>
           </div>
 
+          {canEdit && <><UserManagement /><SSOSettingsCard /></>}
           {/* Certificate Issuance Defaults */}
           <div className="bg-white rounded-lg shadow">
             <div className="px-6 py-4 border-b border-gray-200">
@@ -202,7 +209,7 @@ export default function Settings() {
                   Default DNS Suffix
                 </label>
                 <input
-                  id="default_dns_suffix"
+                  id="default_dns_suffix" disabled={!canEdit}
                   type="text"
                   value={defaultDNSSuffix}
                   onChange={(event) => setDefaultDNSSuffix(event.target.value)}
@@ -216,7 +223,7 @@ export default function Settings() {
 
               <div className="flex items-start">
                 <input
-                  id="append_dns_suffix"
+                  id="append_dns_suffix" disabled={!canEdit}
                   type="checkbox"
                   checked={appendDNSSuffix}
                   onChange={(event) => setAppendDNSSuffix(event.target.checked)}
@@ -236,7 +243,7 @@ export default function Settings() {
               <div className="border-t border-gray-200 pt-5 space-y-4">
                 <div className="flex items-start">
                   <input
-                    id="retain_certificates"
+                    id="retain_certificates" disabled={!canEdit}
                     type="checkbox"
                     checked={retainCertificates}
                     onChange={(event) => setRetainCertificates(event.target.checked)}
@@ -263,18 +270,19 @@ export default function Settings() {
               </div>
 
               <div>
-                <button
+                {canEdit && (<button
                   type="button"
                   onClick={saveIssuanceDefaults}
                   disabled={savingIssuanceDefaults}
                   className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50"
                 >
                   {savingIssuanceDefaults ? 'Saving...' : 'Save Issuance Defaults'}
-                </button>
+                </button>)}
               </div>
             </div>
           </div>
 
+          <SystemInfo />
           {/* Trust Installation */}
           <div className="bg-white rounded-lg shadow">
             <div className="px-6 py-4 border-b border-gray-200">
@@ -379,7 +387,7 @@ security find-certificate -a -c "Your CA Name" /Library/Keychains/System.keychai
                     <li>1. Download the root CA certificate from <span className="font-mono">{settings?.ca_url}/roots.pem</span></li>
                     <li>2. Open Settings and install the downloaded certificate profile when prompted</li>
                     <li>3. Go to Settings → General → About → Certificate Trust Settings</li>
-                    <li>4. Under "Enable Full Trust for Root Certificates", enable trust for the installed root CA</li>
+                    <li>4. Under &quot;Enable Full Trust for Root Certificates&quot;, enable trust for the installed root CA</li>
                     <li>5. Confirm the warning to enable full trust</li>
                     <li>6. Return to Safari or the application using the CA-issued certificate and verify that it is trusted</li>
                   </ol>
@@ -396,9 +404,9 @@ security find-certificate -a -c "Your CA Name" /Library/Keychains/System.keychai
                   <ol className="text-sm text-gray-800 space-y-2">
                     <li>1. Download the root CA certificate to your device</li>
                     <li>2. Go to Settings → Security → Encryption & credentials</li>
-                    <li>3. Tap "Install a certificate" → "CA certificate"</li>
+                    <li>3. Tap &quot;Install a certificate&quot; → &quot;CA certificate&quot;</li>
                     <li>4. Select the downloaded .pem file</li>
-                    <li>5. Give the certificate a name and tap "OK"</li>
+                    <li>5. Give the certificate a name and tap &quot;OK&quot;</li>
                     <li>6. The certificate is now trusted for all apps</li>
                   </ol>
                 </div>

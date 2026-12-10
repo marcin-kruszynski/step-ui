@@ -2,11 +2,14 @@
 
 import { useEffect, useState } from 'react'
 import { certificateApi, Certificate } from '@/lib/api'
-import { formatDate, getDaysUntilExpiry, getExpiryStatus } from '@/lib/utils'
+import { formatDate, formatDaysLeft, getExpiryStatus } from '@/lib/utils'
 import { Shield, AlertTriangle, CheckCircle, Clock } from 'lucide-react'
 import Link from 'next/link'
+import { useAuth } from '@/contexts/AuthContext'
 
 export default function Dashboard() {
+  const { admin: user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [loading, setLoading] = useState(true)
   const [stats, setStats] = useState({
@@ -16,42 +19,23 @@ export default function Dashboard() {
     active: 0,
   })
 
-  useEffect(() => {
-    loadCertificates()
-  }, [])
-
   const loadCertificates = async () => {
     try {
-      const response = await certificateApi.listCertificates({ limit: 100 })
-      const certs = response.certificates || []
-      setCertificates(certs)
-
-      // Calculate stats
-      const now = new Date()
-      const expiring = certs.filter((cert: Certificate) => {
-        const days = getDaysUntilExpiry(cert.not_after)
-        return days > 0 && days <= 30
-      }).length
-
-      const expired = certs.filter((cert: Certificate) => {
-        const days = getDaysUntilExpiry(cert.not_after)
-        return days <= 0
-      }).length
-
-      const active = certs.filter((cert: Certificate) => cert.status === 'active').length
-
-      setStats({
-        total: certs.length,
-        expiring,
-        expired,
-        active,
-      })
+      const [recent, totals] = await Promise.all([
+        certificateApi.listCertificates({ limit: 10 }), certificateApi.summary(),
+      ])
+      setCertificates(recent.certificates || [])
+      setStats(totals)
     } catch (error) {
       console.error('Failed to load certificates:', error)
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    loadCertificates()
+  }, [])
 
   const getStatusIcon = (status: string) => {
     switch (status) {
@@ -74,7 +58,7 @@ export default function Dashboard() {
       case 'warning':
         return 'text-yellow-600'
       case 'expired':
-        return 'text-gray-500'
+        return 'text-red-700 font-semibold'
       default:
         return 'text-green-600'
     }
@@ -146,21 +130,29 @@ export default function Dashboard() {
             <h2 className="text-lg font-medium text-gray-900">Quick Actions</h2>
           </div>
           <div className="p-6">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <Link
-                href="/issue"
-                className="flex items-center justify-center px-4 py-3 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
-              >
-                <Shield className="h-5 w-5 mr-2" />
-                Issue New Certificate
-              </Link>
-              <Link
-                href="/sign-csr"
-                className="flex items-center justify-center px-4 py-3 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
-              >
-                <AlertTriangle className="h-5 w-5 mr-2" />
-                Sign CSR
-              </Link>
+            {/* Same admin gate as the nav bar and the Issue/Sign CSR pages
+                themselves -- the backend independently 403s these for a
+                viewer, this is just keeping the dashboard's own shortcuts
+                consistent with what the rest of the UI already hides. */}
+            <div className={`grid grid-cols-1 gap-4 ${isAdmin ? 'md:grid-cols-3' : ''}`}>
+              {isAdmin && (
+                <Link
+                  href="/issue"
+                  className="flex items-center justify-center px-4 py-3 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
+                >
+                  <Shield className="h-5 w-5 mr-2" />
+                  Issue New Certificate
+                </Link>
+              )}
+              {isAdmin && (
+                <Link
+                  href="/sign-csr"
+                  className="flex items-center justify-center px-4 py-3 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
+                >
+                  <AlertTriangle className="h-5 w-5 mr-2" />
+                  Sign CSR
+                </Link>
+              )}
               <Link
                 href="/inventory"
                 className="flex items-center justify-center px-4 py-3 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
@@ -223,7 +215,7 @@ export default function Dashboard() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`text-sm font-medium ${getExpiryColor(cert.not_after)}`}>
-                        {getDaysUntilExpiry(cert.not_after)} days
+                        {formatDaysLeft(cert.not_after)}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
@@ -234,7 +226,7 @@ export default function Dashboard() {
               </tbody>
             </table>
           </div>
-          {certificates.length > 10 && (
+          {stats.total > 10 && (
             <div className="px-6 py-3 bg-gray-50 border-t border-gray-200">
               <Link
                 href="/inventory"

@@ -1,12 +1,12 @@
 import type { Metadata } from 'next'
-import { Inter } from 'next/font/google'
+import Footer from './footer'
+import { NavigationGuardProvider } from '@/lib/navigation-guard'
 import './globals.css'
 import { Toaster } from 'react-hot-toast'
 import Navigation from './navigation'
 import { AuthProvider } from '@/contexts/AuthContext'
 import { AuthGate } from '@/components/auth/AuthGate'
 
-const inter = Inter({ subsets: ['latin'] })
 
 export const metadata: Metadata = {
   title: 'Step-CA Web UI',
@@ -20,14 +20,17 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className={inter.className}>
+      <body className="font-sans flex min-h-screen flex-col">
+        <NavigationGuardProvider>
         <AuthProvider>
           <AuthGate>
             <Navigation />
             {children}
+            <Footer />
             <Toaster position="top-right" />
           </AuthGate>
         </AuthProvider>
+        </NavigationGuardProvider>
       </body>
     </html>
   )

@@ -1,6 +1,8 @@
-import api from './api'
+import api, { type AuthSource, type Role } from './api'
 
 export interface AdminUser {
+  role: Role
+  auth_source: AuthSource
   id: number
   username: string
 }

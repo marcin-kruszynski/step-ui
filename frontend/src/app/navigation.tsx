@@ -2,9 +2,10 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Shield, FileText, List, Settings, Home, Archive, LogOut } from 'lucide-react'
+import { Shield, FileText, List, Settings, Home, Bell, Archive, LogOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/contexts/AuthContext'
+import { useNavigationGuardMessage } from '@/lib/navigation-guard'
 import { useState } from 'react'
 
 const navigation = [
@@ -14,17 +15,20 @@ const navigation = [
   { name: 'Inventory', href: '/inventory', icon: List },
   // 2026-10-24: Dedicated certificate archive.
   { name: 'Archive', href: '/archive', icon: Archive },
+  { name: 'Alerts', href: '/alerts', icon: Bell },
   { name: 'Settings', href: '/settings', icon: Settings },
 ]
 
 export default function Navigation() {
   const pathname = usePathname()
   const { admin, logout } = useAuth()
+  const message = useNavigationGuardMessage()
+  const links = navigation.filter(item => admin?.role === 'admin' || !['/issue', '/sign-csr'].includes(item.href))
   const [signingOut, setSigningOut] = useState(false)
   const [logoutError, setLogoutError] = useState(false)
 
   const handleLogout = async () => {
-    if (signingOut) return
+    if (signingOut || (message && !window.confirm(message))) return
 
     setSigningOut(true)
     setLogoutError(false)
@@ -47,8 +51,8 @@ export default function Navigation() {
               <Shield className="h-8 w-8 text-blue-600" />
               <span className="ml-2 text-xl font-bold text-gray-900">Step-CA Web UI</span>
             </div>
-            <div className="hidden sm:ml-6 sm:flex sm:space-x-8">
-              {navigation.map((item) => {
+            <div className="hidden xl:ml-6 xl:flex xl:space-x-5">
+              {links.map((item) => {
                 const Icon = item.icon
                 return (
                   <Link
@@ -72,7 +76,7 @@ export default function Navigation() {
           <div className="flex items-center gap-3 pl-4">
             {admin && (
               <span className="hidden lg:inline text-sm text-gray-500">
-                {admin.username}
+                {admin.username} · {admin.role}
               </span>
             )}
 
@@ -93,6 +97,9 @@ export default function Navigation() {
               </span>
             )}
           </div>
+        </div>
+        <div className="flex flex-wrap gap-3 pb-3 xl:hidden">
+          {links.map(item => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className="text-sm text-blue-700">{item.name}</Link>)}
         </div>
       </div>
     </nav>
