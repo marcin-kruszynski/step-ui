@@ -14,8 +14,8 @@ type Certificate struct {
 	NotAfter     time.Time  `gorm:"index" json:"not_after"`
 	Status       string     `json:"status"`       // active, revoked, expired
 	KeyStrategy  string     `json:"key_strategy"` // server, csr
-	KeyType      string     `json:"key_type"`     // rsa-2048, ec-p256
-	StorageRef   string     `json:"storage_ref"`  // ephemeral, or file path
+	KeyType      string     `json:"key_type"`
+	StorageRef   string     `json:"storage_ref"` // ephemeral, or file path
 	OwnerUser    string     `json:"owner_user"`
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`

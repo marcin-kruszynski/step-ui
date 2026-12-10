@@ -46,6 +46,8 @@ Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, st
 2. Keep **CA default** for the lifetime and **PEM Bundle** for the format. Select **Issue Certificate**, then **Download Certificate Bundle**.
 3. Save the ZIP before leaving the page. For a PEM-based server, install `fullchain.pem` and `privkey.pem`. You can optionally retain the public certificate and chain in **Inventory**. The private key is available in the issuance bundle only.
 
+**Certificate keys.** ECDSA P-384 is the recommended default. Choose ML-DSA-44, ML-DSA-65 or ML-DSA-87 for post-quantum signatures when your CA, service and clients support them. RSA-3072, RSA-2048 and ECDSA P-256 are also available.
+
 ## What you can do
 
 | Task | Where to go |

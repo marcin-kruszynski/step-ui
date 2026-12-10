@@ -41,11 +41,34 @@ if [[ ! -d "$state" ]]; then
     for host in step-ca localhost 127.0.0.1; do
         [[ "$host" == "$BUNDLED_CA_HOST" ]] || dns+=(--dns "$host")
     done
-    step ca init --deployment-type standalone --name "Step UI CA" \
+    case "${BUNDLED_CA_KEY_TYPE:-ec-p384}" in
+        ec-p384) ca_key=(--kty EC --curve P-384) ;;
+        ml-dsa-65) ca_key=(--kty ML-DSA-65) ;;
+        *) fail "BUNDLED_CA_KEY_TYPE must be ec-p384 or ml-dsa-65." ;;
+    esac
+    password="$STEPPATH/secrets/ca-password"
+    root_key="$STEPPATH/secrets/root_ca_key"
+    step certificate create "Step UI CA Root CA" /tmp/root.crt "$root_key" \
+        --profile root-ca "${ca_key[@]}" --password-file "$password"
+    step ca init --root /tmp/root.crt --key "$root_key" --key-password-file "$password" --deployment-type standalone --name "Step UI CA" \
         "${dns[@]}" \
         --address :9000 --with-ca-url https://step-ca:9000 --acme \
         --provisioner step-ui --provisioner-password-file "$STEPPATH/secrets/provisioner-password" \
         --password-file "$STEPPATH/secrets/ca-password"
+    # ca init creates a P-256 intermediate. Replace it before publishing this new PKI.
+    step certificate create "Step UI CA Intermediate CA" "$STEPPATH/certs/intermediate_ca.crt" \
+        "$STEPPATH/secrets/intermediate_ca_key" --profile intermediate-ca "${ca_key[@]}" \
+        --ca /tmp/root.crt --ca-key "$root_key" --ca-password-file "$password" --password-file "$password" --force
+
+    # JOSE enrollment tokens use ES384 even for an ML-DSA certificate hierarchy.
+    step crypto jwk create /tmp/provisioner.pub /tmp/provisioner.jwe --kty EC --crv P-384 --alg ES384 \
+        --use sig --password-file "$STEPPATH/secrets/provisioner-password"
+    step crypto jose format < /tmp/provisioner.jwe > /tmp/provisioner.compact
+    jq --slurpfile pub /tmp/provisioner.pub --rawfile enc /tmp/provisioner.compact '
+        (.authority.provisioners[] | select(.type == "JWK" and .name == "step-ui")) |=
+            (.key = $pub[0] | .encryptedKey = ($enc | rtrimstr("\n")))' \
+        "$STEPPATH/config/ca.json" > /tmp/ca.json
+    cp /tmp/ca.json "$STEPPATH/config/ca.json"
     stage=$(mktemp -d /state/.bootstrap.XXXXXXXX)
     trap 'rm -rf -- "$stage"' EXIT
     cp -a "$STEPPATH/." "$stage/"

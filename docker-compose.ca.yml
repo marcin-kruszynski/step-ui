@@ -1,5 +1,4 @@
 # Optional local issuer. Its inventory stays paired with this CA.
-x-ca-image: &ca-image smallstep/step-ca:0.30.2
 x-ca-ui-data: &ca-ui-data ca-ui-data:/app/data
 
 services:
@@ -8,7 +7,9 @@ services:
       - *ca-ui-data
 
   init-ca:
-    image: *ca-image
+    build:
+      context: ./ca
+      target: bootstrap
     user: "0:0"
     network_mode: none
     read_only: true
@@ -21,6 +22,7 @@ services:
     environment:
       BUNDLED_CA_MAX_CERT_DAYS: "${BUNDLED_CA_MAX_CERT_DAYS:-}"
       BUNDLED_CA_HOST: "${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}"
+      BUNDLED_CA_KEY_TYPE: "${BUNDLED_CA_KEY_TYPE:-ec-p384}"
       STEP_UI_UID: "${STEP_UI_UID:-1000}"
       STEP_UI_GID: "${STEP_UI_GID:-1000}"
     depends_on:
@@ -33,7 +35,7 @@ services:
       - ca-ui-data:/inventory:ro
 
   step-ca:
-    image: *ca-image
+    build: ./ca
     entrypoint: ["/usr/local/bin/step-ca"]
     command: ["/home/step/pki/config/ca.json", "--password-file", "/home/step/pki/secrets/ca-password"]
     environment:

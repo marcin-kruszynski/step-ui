@@ -139,7 +139,7 @@ func TestMaintainRenewsAnOverdueCertificate(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.maintain(ctx, &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Minute)})
+		m.maintain(ctx, &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Minute)}, false)
 	}()
 	defer func() { cancel(); <-done }()
 	ticker := time.NewTicker(20 * time.Millisecond)

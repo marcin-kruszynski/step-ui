@@ -4,7 +4,9 @@
 }
 
 {$STEP_UI_HOST} {
-    tls {$STEP_UI_CERT_FILE:/etc/caddy/tls/cert.pem} {$STEP_UI_KEY_FILE:/etc/caddy/tls/privkey.pem}
+    tls {$STEP_UI_CERT_FILE:/etc/caddy/tls/cert.pem} {$STEP_UI_KEY_FILE:/etc/caddy/tls/privkey.pem} {
+        curves x25519mlkem768 secp384r1 x25519 secp256r1
+    }
 
     handle /api/system-info {
         reverse_proxy frontend:3000

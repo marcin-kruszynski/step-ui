@@ -63,7 +63,7 @@ export interface IssueRequest {
   cn: string
   sans: string[]
   not_after_days: number
-  key_type: 'rsa-2048' | 'ec-p256'
+  key_type: 'ec-p384' | 'rsa-3072' | 'ec-p256' | 'rsa-2048' | 'ml-dsa-44' | 'ml-dsa-65' | 'ml-dsa-87'
   format: 'pem' | 'pfx'
   pfx_password?: string
   retain_certificate?: boolean

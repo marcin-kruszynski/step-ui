@@ -34,6 +34,7 @@ services:
       STEP_UI_ORIGIN_EXPLICIT: *origin_explicit
       STEP_UI_PUBLISHED_HTTPS: *public_bind
       STEP_UI_TLS_MODE: "${STEP_UI_TLS_MODE:-auto}"
+      STEP_UI_TLS_KEY_TYPE: "${STEP_UI_TLS_KEY_TYPE:-ec-p384}"
       STEP_UI_TLS_DIR: /managed
       STEP_UI_TLS_HOST: "${STEP_UI_HOST:-localhost}"
       STEP_UI_TRUSTED_PROXY: &caddy_ip "${STEP_UI_PROXY_PREFIX:-10.241.10}.2"

@@ -4,6 +4,9 @@ package uitls
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -74,8 +77,15 @@ func Start(ctx context.Context, dir, host string, client *step.StepClient, trust
 	}
 	m := manager{host: host, path: filepath.Join(dir, "site.pem"), roots: x509.NewCertPool()}
 	m.roots.AddCert(root)
+	keyType := os.Getenv("STEP_UI_TLS_KEY_TYPE")
+	if keyType == "" {
+		keyType = step.DefaultKeyType
+	}
+	if keyType != step.DefaultKeyType && keyType != "ml-dsa-65" {
+		return errors.New("STEP_UI_TLS_KEY_TYPE must be ec-p384 or ml-dsa-65")
+	}
 	m.issue = func(ctx context.Context) ([]byte, error) {
-		bundle, err := client.IssueCertificateContext(ctx, host, []string{host}, 0, "ec-p256")
+		bundle, err := client.IssueCertificateContext(ctx, host, []string{host}, 0, keyType)
 		if err != nil {
 			return nil, err
 		}
@@ -92,8 +102,19 @@ func Start(ctx context.Context, dir, host string, client *step.StepClient, trust
 			return err
 		}
 	}
-	go m.maintain(ctx, leaf)
+	go m.maintain(ctx, leaf, !matchesKeyType(leaf, keyType))
 	return nil
+}
+
+func matchesKeyType(leaf *x509.Certificate, keyType string) bool {
+	switch key := leaf.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		return keyType == step.DefaultKeyType && key.Curve == elliptic.P384()
+	case *mldsa.PublicKey:
+		return keyType == "ml-dsa-65" && key.Parameters() == mldsa.MLDSA65()
+	default:
+		return false
+	}
 }
 
 func pinnedRoot(data []byte, fingerprint string) *x509.Certificate {
@@ -151,9 +172,12 @@ func (m *manager) replace(ctx context.Context) (*x509.Certificate, error) {
 	return leaf, nil
 }
 
-func (m *manager) maintain(ctx context.Context, leaf *x509.Certificate) {
+func (m *manager) maintain(ctx context.Context, leaf *x509.Certificate, rotate bool) {
 	for {
 		due := leaf.NotAfter.Add(-leaf.NotAfter.Sub(leaf.NotBefore) / 3)
+		if rotate {
+			due = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -162,6 +186,7 @@ func (m *manager) maintain(ctx context.Context, leaf *x509.Certificate) {
 		next, err := m.replace(ctx)
 		if err == nil {
 			leaf = next
+			rotate = false
 			continue
 		}
 		log.Printf("UI TLS renewal failed, will retry: %v", err)
