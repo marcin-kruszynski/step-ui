@@ -19,7 +19,6 @@ import (
 	"step-ca-webui/internal/config"
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/settings"
-	"step-ca-webui/internal/step"
 )
 
 func main() {
@@ -43,17 +42,22 @@ func main() {
 			}
 			return
 		}
-		if os.Args[1] != "admin" {
-			log.Fatal("Unknown command. Available command: admin")
-		}
-		if err := runAdminCLI(os.Args[2:]); err != nil {
-			log.Fatalf("Administrator command failed: %v", err)
+		if err := runCommand(os.Args[1:]); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}
 
 	// Load configuration
 	cfg := config.Load()
+	stepClient, err := configuredStepClient(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	trustedOrigin, err := cfg.BrowserOrigin()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Initialize database
 	database, err := db.NewDatabase(cfg.DBPath)
@@ -61,13 +65,11 @@ func main() {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 
-	// Initialize step client
-	stepClient := step.NewStepClient(
-		cfg.CAURL,
-		cfg.CARootFingerprint,
-		cfg.ProvisionerName,
-		cfg.ProvisionerPassword,
-	)
+	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+		if err := database.BindBundledCA(cfg.CARootFingerprint); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	if err := bootstrapAdmin(database, cfg); err != nil {
 		log.Fatalf("Bootstrap local administrator: %v", err)
@@ -113,17 +115,17 @@ func main() {
 		if message := api.ImportSSOFromEnv(store, cfg); message != "" {
 			log.Print(message)
 		}
-		sso := api.NewSSOManager(store, trust, cfg.CORSAllowedOrigin)
+		sso := api.NewSSOManager(store, trust, trustedOrigin)
 		sso.Reload()
 		handlers.SetSSO(sso)
-		notifications, err := alerts.New(database, store, trust, cfg.CORSAllowedOrigin)
+		notifications, err := alerts.New(database, store, trust, trustedOrigin)
 		if err != nil {
 			log.Fatalf("Open expiry alerts: %v", err)
 		}
 		notifications.Start(ctx)
 		extensions = append(extensions, notifications.Routes())
 	}
-	api.SetupRoutes(r, handlers, cfg.CORSAllowedOrigin, extensions...)
+	api.SetupRoutes(r, handlers, trustedOrigin, extensions...)
 
 	// Start server
 	log.Printf("Starting server on port %d", cfg.Port)

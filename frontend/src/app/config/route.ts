@@ -14,8 +14,12 @@ export function GET(request: NextRequest) {
   // Only short-lived, audience-bound credentials leave the frontend server.
   // Referer supplies the browser origin on older split-host deployments.
   const referer = request.headers.get('referer')
-  const origin = env.STEP_UI_ORIGIN || env.CORS_ALLOWED_ORIGIN ||
-    (referer ? new URL(referer).origin : request.nextUrl.origin)
+  const site = new URL(env.STEP_UI_ORIGIN || env.CORS_ALLOWED_ORIGIN || referer || request.nextUrl.origin)
+  const bind = env.STEP_UI_PUBLISHED_HTTPS
+  if (bind && !env.STEP_UI_ORIGIN_EXPLICIT) {
+    site.port = bind.slice(bind.lastIndexOf(':') + 1)
+  }
+  const origin = site.origin
   const expiresAt = Math.floor(Date.now() / 1000) + 300
   const signature = createHmac('sha256', secret)
     .update('step-ui/browser/v1\n' + origin + '\n' + expiresAt).digest('hex')

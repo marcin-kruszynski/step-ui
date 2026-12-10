@@ -449,10 +449,10 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 	}
 
 	settings := gin.H{
-		"ca_url":           h.stepClient.CAURL,
+		"ca_url":           h.stepClient.PublicURL,
 		"root_fingerprint": h.stepClient.CARootFingerprint,
 		"acme_directories": []string{
-			h.stepClient.CAURL + "/acme/acme/directory",
+			h.stepClient.PublicURL + "/acme/acme/directory",
 		},
 		"default_dns_suffix":  preferences.DefaultDNSSuffix,
 		"append_dns_suffix":   preferences.AppendDNSSuffix,

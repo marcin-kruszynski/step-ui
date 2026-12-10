@@ -1,0 +1,72 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"golang.org/x/term"
+
+	"step-ca-webui/internal/config"
+	"step-ca-webui/internal/step"
+)
+
+func configuredStepClient(cfg *config.Config) (*step.StepClient, error) {
+	if file := os.Getenv("BUNDLED_CA_CONNECTION"); file != "" {
+		if err := cfg.LoadBundledCA(file); err != nil {
+			return nil, err
+		}
+	}
+	client := step.NewStepClient(cfg.CAURL, cfg.CARootFingerprint, cfg.ProvisionerName, cfg.ProvisionerPassword)
+	if publicURL := os.Getenv("CA_PUBLIC_URL"); publicURL != "" {
+		client.PublicURL = publicURL
+	}
+	return client, nil
+}
+
+func runCommand(args []string) error {
+	switch {
+	case args[0] == "admin":
+		return runAdminCLI(args[1:])
+	case len(args) == 1 && args[0] == "setup":
+		origin, err := config.Load().BrowserOrigin()
+		if err != nil {
+			return err
+		}
+		if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+			if err := runAdminCLI([]string{"create", "--if-missing"}); err != nil {
+				return err
+			}
+		} else {
+			fmt.Println("For a first login, run the setup launcher with the same mode flags and the admin action in a terminal.")
+		}
+		fmt.Printf("Open %s and sign in.\n", origin)
+		if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+			fmt.Printf("Step CA: %s\n", os.Getenv("CA_PUBLIC_URL"))
+		}
+		return nil
+	case len(args) == 1 && (args[0] == "fingerprint" || args[0] == "test-issuance"):
+		client, err := configuredStepClient(config.Load())
+		if err != nil {
+			return err
+		}
+		if args[0] == "fingerprint" {
+			if client.CARootFingerprint == "" {
+				return fmt.Errorf("the backend has no configured root fingerprint")
+			}
+			fmt.Printf("CA_ROOT_FINGERPRINT=%s\n", client.CARootFingerprint)
+			return nil
+		}
+		bundle, err := client.IssueCertificate("test.example.com", nil, 0, "ec-p256")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Issued test.example.com with serial %s.\n", bundle.Serial)
+		if err := client.RevokeCertificate(bundle.Serial); err != nil {
+			return fmt.Errorf("revoke diagnostic serial %s: %w", bundle.Serial, err)
+		}
+		fmt.Println("CA confirmed revocation of the diagnostic certificate.")
+		return nil
+	default:
+		return fmt.Errorf("unknown command. Use admin, setup, fingerprint or test-issuance")
+	}
+}
