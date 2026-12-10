@@ -11,7 +11,7 @@ export default function SystemInfo() {
     certificateApi.getVersion().then(value => setInfo(old => ({ ...old, Backend: { ...value } })))
       .catch(() => setInfo(old => ({ ...old, Backend: null })))
   }, [])
-  return <section className="rounded-lg bg-white p-6 shadow">
+  return <section className="panel p-4">
     <h2 className="text-lg font-medium">System information</h2>
     <div className="mt-4 grid gap-4 sm:grid-cols-2">{['Frontend', 'Backend'].map(name =>
       <div key={name}><h3 className="font-medium">{name}</h3>

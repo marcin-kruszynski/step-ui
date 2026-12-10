@@ -18,7 +18,7 @@ export default function IssuanceDefaults({ children }: { children: (settings: CA
 
   if (settings === undefined) return <p role="status" className="p-6">Loading certificate defaults…</p>
   return <>
-    {settings === null && <p role="alert" className="p-4 text-amber-900 bg-amber-50">Saved settings could not be loaded. Check the selected values before submitting.</p>}
+    {settings === null && <p role="alert" className="p-4 text-warning bg-warning-soft">Saved settings could not be loaded. Check the selected values before submitting.</p>}
     {children(settings)}
   </>
 }

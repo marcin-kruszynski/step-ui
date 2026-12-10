@@ -6,20 +6,21 @@ import (
 )
 
 type Certificate struct {
-	ID           string     `gorm:"primaryKey" json:"id"`
-	CN           string     `gorm:"index" json:"cn"`
-	SANs         string     `json:"sans"` // JSON array
-	SerialFormat string     `json:"-"`
-	Serial       string     `gorm:"index" json:"serial"`
-	NotAfter     time.Time  `gorm:"index" json:"not_after"`
-	Status       string     `json:"status"`       // active, revoked, expired
-	KeyStrategy  string     `json:"key_strategy"` // server, csr
-	KeyType      string     `json:"key_type"`
-	StorageRef   string     `json:"storage_ref"` // ephemeral, or file path
-	OwnerUser    string     `json:"owner_user"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	ArchivedAt   *time.Time `gorm:"index" json:"archived_at"` // 2026-10-24: Manual certificate archiving.
+	ID                    string     `gorm:"primaryKey" json:"id"`
+	CN                    string     `gorm:"index" json:"cn"`
+	SANs                  string     `json:"sans"` // JSON array
+	SerialFormat          string     `json:"-"`
+	Serial                string     `gorm:"index" json:"serial"`
+	RequestedValidityDays int        `gorm:"not null;default:0" json:"requested_validity_days"`
+	NotAfter              time.Time  `gorm:"index" json:"not_after"`
+	Status                string     `json:"status"`       // active, revoked, expired
+	KeyStrategy           string     `json:"key_strategy"` // server, csr
+	KeyType               string     `json:"key_type"`
+	StorageRef            string     `json:"storage_ref"` // ephemeral, or file path
+	OwnerUser             string     `json:"owner_user"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+	ArchivedAt            *time.Time `gorm:"index" json:"archived_at"` // 2026-10-24: Manual certificate archiving.
 }
 
 type AuditEvent struct {

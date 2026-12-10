@@ -2,31 +2,59 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Shield, FileText, List, Settings, Home, Bell, Archive, Download, LogOut } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { Shield, FileText, List, Settings, LayoutDashboard, Bell, Archive, Fingerprint, LogOut, Menu, X } from 'lucide-react'
+import ThemeToggle from '@/components/ThemeToggle'
+import Brand from '@/components/Brand'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNavigationGuardMessage } from '@/lib/navigation-guard'
-import { useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 
-const navigation = [
-  { name: 'Dashboard', href: '/', icon: Home },
-  { name: 'Issue Certificate', href: '/issue', icon: Shield },
-  { name: 'Sign CSR', href: '/sign-csr', icon: FileText },
-  { name: 'Inventory', href: '/inventory', icon: List },
-  // 2026-10-24: Dedicated certificate archive.
-  { name: 'Archive', href: '/archive', icon: Archive },
-  { name: 'Alerts', href: '/alerts', icon: Bell },
-  { name: 'Settings', href: '/settings', icon: Settings },
-  { name: 'Root CA', href: '/root-ca', icon: Download },
+const groups = [
+  { name: 'Workspace', items: [
+    { name: 'Dashboard', href: '/', icon: LayoutDashboard },
+    { name: 'Inventory', href: '/inventory', icon: List },
+    { name: 'Archive', href: '/archive', icon: Archive },
+    { name: 'Alerts', href: '/alerts', icon: Bell },
+  ] },
+  { name: 'Certificate authority', items: [
+    { name: 'Issue Certificate', href: '/issue', icon: Shield, adminOnly: true },
+    { name: 'Sign CSR', href: '/sign-csr', icon: FileText, adminOnly: true },
+    { name: 'Root CA', href: '/root-ca', icon: Fingerprint },
+  ] },
+  { name: 'Administration', items: [{ name: 'Settings', href: '/settings', icon: Settings }] },
 ]
+const MenuContext = createContext<(() => void) | null>(null)
 
-export default function Navigation() {
+function MenuButton() {
+  const openMenu = useContext(MenuContext)
+  return <button type="button" className="menu-toggle icon-button" aria-label="Open navigation"
+    aria-haspopup="dialog" aria-controls="navigation-drawer" onClick={() => openMenu?.()}>
+    <Menu size={20} />
+  </button>
+}
+
+export function PageTitle({ children }: { children: ReactNode }) {
+  return <div className="title-row"><MenuButton /><h1 className="page-title">{children}</h1></div>
+}
+
+export default function Navigation({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const { admin, logout } = useAuth()
   const message = useNavigationGuardMessage()
-  const links = navigation.filter(item => admin?.role === 'admin' || !['/issue', '/sign-csr'].includes(item.href))
   const [signingOut, setSigningOut] = useState(false)
   const [logoutError, setLogoutError] = useState(false)
+
+  const drawer = useRef<HTMLDialogElement>(null)
+  const closeMenu = () => drawer.current?.close()
+
+  useEffect(() => {
+    const wide = matchMedia('(min-width: 1024px)')
+    const onResize = () => { if (wide.matches) closeMenu() }
+    wide.addEventListener('change', onResize)
+    return () => wide.removeEventListener('change', onResize)
+  }, [])
+
+  useEffect(() => { closeMenu() }, [pathname])
 
   const handleLogout = async () => {
     if (signingOut || (message && !window.confirm(message))) return
@@ -43,67 +71,40 @@ export default function Navigation() {
     }
   }
 
-  return (
-    <nav className="bg-white shadow-sm border-b border-gray-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between h-16">
-          <div className="flex">
-            <div className="flex-shrink-0 flex items-center">
-              <Shield className="h-8 w-8 text-blue-600" />
-              <span className="ml-2 text-xl font-bold text-gray-900">Step-CA Web UI</span>
-            </div>
-            <div className="hidden xl:ml-6 xl:flex xl:gap-3">
-              {links.map((item) => {
-                const Icon = item.icon
-                return (
-                  <Link
-                    key={item.name}
-                    href={item.href}
-                    aria-current={pathname === item.href ? 'page' : undefined}
-                    className={cn(
-                      pathname === item.href
-                        ? 'border-blue-500 text-blue-600'
-                        : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300',
-                      'inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium'
-                    )}
-                  >
-                    <Icon className="h-4 w-4 mr-2" />
-                    {item.name}
-                  </Link>
-                )
-              })}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 pl-4">
-            {admin && (
-              <span className="hidden max-w-32 truncate lg:inline text-sm text-gray-500">
-                {admin.username} · {admin.role}
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              disabled={signingOut}
-              className="inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-50"
-              aria-label="Sign out"
-            >
-              <LogOut className="h-4 w-4" />
-              <span className="xl:sr-only 2xl:not-sr-only">{signingOut ? 'Signing out…' : 'Sign out'}</span>
-            </button>
-
-            {logoutError && (
-              <span role="alert" className="text-xs text-red-600">
-                Sign out failed
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-3 pb-3 xl:hidden">
-          {links.map(item => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className="text-sm text-blue-700 aria-[current=page]:font-semibold aria-[current=page]:underline">{item.name}</Link>)}
-        </div>
-      </div>
+  const menu = <>
+    <div className="sidebar-heading">
+      <Link href="/" onClick={closeMenu}><Brand /></Link>
+      <button type="button" className="drawer-close icon-button" onClick={closeMenu} aria-label="Close navigation"><X size={20} /></button>
+    </div>
+    <nav aria-label="Primary">
+      {groups.map(group => <div className="nav-group" key={group.name}>
+        <div className="nav-label">{group.name}</div>
+        {group.items.filter(item => !('adminOnly' in item && item.adminOnly) || admin?.role === 'admin').map(item =>
+          <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined}
+            onClick={closeMenu}><item.icon size={18} />{item.name}</Link>)}
+      </div>)}
     </nav>
-  )
+    <div className="sidebar-account">
+      {admin && <div className="identity" title={admin.username}>
+        <b>{admin.username}</b><span>{admin.role}</span>
+      </div>}
+      <ThemeToggle />
+      <button type="button" className="icon-button" disabled={signingOut} onClick={handleLogout}
+        aria-label="Sign out" title="Sign out"><LogOut size={18} /></button>
+      {logoutError && <span role="alert" className="logout-error">Sign out failed</span>}
+    </div>
+  </>
+
+  return <MenuContext.Provider value={() => drawer.current?.showModal()}>
+    <a className="skip-link" href="#content">Skip to content</a>
+    <aside className="sidebar">{menu}</aside>
+    <dialog ref={drawer} id="navigation-drawer" className="navigation-drawer" aria-label="Navigation"
+      onClick={event => {
+        if (event.target === event.currentTarget) closeMenu()
+      }}>
+      <div className="drawer-content">{menu}</div>
+    </dialog>
+    <div className="menu-fallback"><MenuButton /></div>
+    {children}
+  </MenuContext.Provider>
 }

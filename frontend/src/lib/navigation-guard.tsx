@@ -19,6 +19,8 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||
           event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.href === location.href) return
+      if (link.hash && link.origin === location.origin && link.pathname === location.pathname &&
+          link.search === location.search) return
       if (!window.confirm(message)) { event.preventDefault(); event.stopPropagation() }
     }
     window.addEventListener('beforeunload', beforeUnload)

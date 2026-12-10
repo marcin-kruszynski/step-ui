@@ -46,10 +46,11 @@ export interface Certificate {
   cn: string
   sans: string[]
   not_after: string
+  requested_validity_days?: number
   status: string
   owner: string
   key_strategy: string
-  key_type: string
+  key_type: IssueRequest['key_type'] | ''
   created_at: string
   updated_at: string
   serial: string
@@ -232,13 +233,13 @@ export const certificateApi = {
 
   // Get a specific certificate
   getCertificate: async (id: string) => {
-    const response = await api.get(`/api/certs/${id}`)
+    const response = await api.get<{ certificate: Certificate }>(`/api/certs/${encodeURIComponent(id)}`)
     return response.data
   },
 
   // Renew a certificate
-  renewCertificate: async (id: string) => {
-    const response = await api.post(`/api/certs/${id}/renew`)
+  renewCertificate: async (id: string, data?: IssueRequest) => {
+    const response = await api.post(`/api/certs/${encodeURIComponent(id)}/renew`, data)
     return response.data
   },
 

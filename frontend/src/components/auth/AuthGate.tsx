@@ -4,20 +4,20 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { type ReactNode } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
+import ThemeToggle from '@/components/ThemeToggle'
 import { LoginScreen } from './LoginScreen'
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { status, admin, refresh } = useAuth()
-  const pathname = usePathname()
+  const { status, refresh } = useAuth()
 
   if (status === 'loading') {
     return (
       <main
         role="status"
-        className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300"
+        className="flex min-h-screen items-center justify-center bg-canvas text-body"
       >
         <div className="text-center">
-          <div className="mb-3 text-sm font-semibold text-sky-400">
+          <div className="mb-3 text-sm font-semibold text-brand">
             Step UI
           </div>
           <p>Checking session…</p>
@@ -28,13 +28,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   if (status === 'error') {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4">
-        <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8 text-center">
-          <h1 className="text-xl font-semibold text-white">
+      <main className="relative flex min-h-screen items-center justify-center bg-canvas px-4">
+        <div className="absolute right-4 top-4"><ThemeToggle /></div>
+        <div className="w-full max-w-md rounded-xl border border-line bg-surface p-8 text-center">
+          <h1 className="text-xl font-semibold text-ink">
             Unable to verify session
           </h1>
 
-          <p className="mt-3 text-sm text-slate-400">
+          <p className="mt-3 text-sm text-body">
             Step UI could not contact the authentication service.
             Check the connection and try again.
           </p>
@@ -42,7 +43,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <button
             type="button"
             onClick={() => void refresh()}
-            className="mt-6 rounded-lg bg-sky-600 px-6 py-3 font-semibold text-white transition hover:bg-sky-500"
+            className="mt-6 rounded-lg bg-action px-6 py-3 font-semibold text-white transition hover:bg-action-hover"
           >
             Retry connection
           </button>
@@ -59,9 +60,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return null
   }
 
+  return <>{children}</>
+}
+
+export function CertificateAccess({ children }: { children: ReactNode }) {
+  const { admin } = useAuth()
+  const pathname = usePathname()
   if (admin?.role === 'viewer' && ['/issue', '/sign-csr'].includes(pathname)) {
-    return <main className="mx-auto max-w-lg p-8"><h1 className="text-xl font-semibold">Administrator access required</h1>
-      <p className="my-4">Your account can view certificates and expiry alerts.</p><Link className="text-blue-700" href="/">Back to dashboard</Link></main>
+    return <section className="mx-auto max-w-lg p-8"><h1 className="text-xl font-semibold">Administrator access required</h1>
+      <p className="my-4">Your account can view certificates and expiry alerts.</p><Link className="text-brand" href="/">Back to dashboard</Link></section>
   }
   return <>{children}</>
 }

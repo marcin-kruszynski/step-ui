@@ -4,6 +4,7 @@
 // the backend independently 403s these calls for a viewer.
 
 import { useEffect, useMemo, useState } from 'react'
+import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { toast } from 'react-hot-toast'
 import { Copy, KeyRound, CheckCircle, XCircle, ChevronDown, ChevronRight, PlugZap } from 'lucide-react'
 import { publicApiEndpoint, ssoSettingsApi, SSOSettings, SSOTestResult } from '@/lib/api'
@@ -12,7 +13,7 @@ import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 const UNSAVED_WARNING = 'You have unsaved single sign-on settings. Leave without saving?'
 
 const inputClass =
-  'mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm'
+  'mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm'
 
 // Everything except the secret-state marker, for change detection.
 function comparable(s: SSOSettings, newSecret: string) {
@@ -37,12 +38,12 @@ function Field({
 }) {
   return (
     <div>
-      <label htmlFor={id} className="block text-sm font-medium text-gray-700">
+      <label htmlFor={id} className="block text-sm font-medium text-body">
         {label}
-        {required && <span className="text-red-600"> *</span>}
+        {required && <span className="text-danger"> *</span>}
       </label>
       {children}
-      {help && <p className="mt-1 text-xs text-gray-500">{help}</p>}
+      {help && <p className="mt-1 text-xs text-subtle">{help}</p>}
     </div>
   )
 }
@@ -81,9 +82,9 @@ export default function SSOSettingsCard() {
 
   if (loadError) {
     return (
-      <div className="bg-white rounded-lg shadow p-6">
-        <h2 className="text-lg font-medium text-gray-900">Single Sign-On</h2>
-        <p className="mt-2 text-sm text-red-700">{loadError}</p>
+      <div className="panel p-4">
+        <h2 className="text-base font-semibold text-ink">Single Sign-On</h2>
+        <p className="mt-2 text-sm text-danger">{loadError}</p>
       </div>
     )
   }
@@ -136,30 +137,26 @@ export default function SSOSettingsCard() {
     }
   }
 
-  const copy = (text: string) => {
-    navigator.clipboard.writeText(text)
-    toast.success('Copied')
-  }
 
   const status = saved.active ? (
-    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-green-50 text-green-700">On</span>
+    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-success-soft text-success">On</span>
   ) : saved.enabled ? (
-    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-amber-50 text-amber-700">
+    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-warning-soft text-warning">
       On, but not running (see backend log)
     </span>
   ) : (
-    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-600">Off</span>
+    <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-soft text-body">Off</span>
   )
 
   return (
-    <div className="bg-white rounded-lg shadow">
-      <div className="px-6 py-4 border-b border-gray-200 flex items-start justify-between gap-4">
+    <div className="panel">
+      <div className="px-4 py-2.5 border-b border-line flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-medium text-gray-900 flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-gray-400" />
+          <h2 className="text-base font-semibold text-ink flex items-center gap-2">
+            <KeyRound className="h-5 w-5 text-subtle" />
             Single Sign-On (OIDC) {status}
           </h2>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-subtle">
             Let people sign in through Authentik or another OpenID Connect provider. Local accounts keep working
             regardless, so you can always get in if the provider is down.
           </p>
@@ -171,7 +168,7 @@ export default function SSOSettingsCard() {
           aria-label="Single sign-on on or off"
           onClick={() => set('enabled', !draft.enabled)}
           className={`relative mt-1 inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors ${
-            draft.enabled ? 'bg-green-600' : 'bg-gray-300'
+            draft.enabled ? 'bg-success-fill' : 'bg-control'
           }`}
         >
           <span
@@ -182,17 +179,17 @@ export default function SSOSettingsCard() {
         </button>
       </div>
 
-      <div className="p-6 space-y-5">
+      <div className="p-4 space-y-3">
         {/* Redirect URI to register at the provider */}
-        <div className="rounded-md bg-blue-50 px-4 py-3">
-          <p className="text-sm text-blue-900">
+        <div className="rounded-md bg-tint px-4 py-3">
+          <p className="text-sm text-brand">
             Register this as the <strong>redirect URI</strong> at your provider (Authentik: Strict, Authorization):
           </p>
           <div className="mt-2 flex items-center gap-2">
-            <code className="flex-1 text-sm bg-white rounded border border-blue-100 px-2 py-1 break-all">{oidcCallbackUrl}</code>
+            <code className="flex-1 text-sm bg-surface rounded border border-line px-2 py-1 break-all">{oidcCallbackUrl}</code>
             <button
-              onClick={() => copy(oidcCallbackUrl)}
-              className="inline-flex items-center px-2 py-1 border border-blue-200 rounded-md text-sm text-blue-700 bg-white hover:bg-blue-100"
+              onClick={() => copyToClipboard(oidcCallbackUrl)}
+              className="inline-flex items-center px-2 py-1 border border-line rounded-md text-sm text-brand bg-surface hover:bg-tint"
               title="Copy"
             >
               <Copy className="h-4 w-4" />
@@ -230,8 +227,8 @@ export default function SSOSettingsCard() {
           <Field id="sso-secret" label="Client secret" required help="Stored encrypted and never shown again.">
             {!editingSecret ? (
               <div className="mt-1 flex items-center gap-3">
-                <span className="flex-1 px-3 py-2 rounded-md bg-gray-50 border border-gray-200 text-sm text-gray-500">•••••••• saved</span>
-                <button type="button" className="text-sm text-blue-600 hover:text-blue-800" onClick={() => setReplacingSecret(true)}>
+                <span className="flex-1 px-3 py-2 rounded-md bg-canvas border border-line text-sm text-subtle">•••••••• saved</span>
+                <button type="button" className="text-sm text-brand hover:text-brand" onClick={() => setReplacingSecret(true)}>
                   Replace
                 </button>
               </div>
@@ -241,14 +238,14 @@ export default function SSOSettingsCard() {
                   id="sso-secret"
                   type="password"
                   autoComplete="new-password"
-                  className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                  className="block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
                   value={newSecret}
                   onChange={(e) => setNewSecret(e.target.value)}
                 />
                 {secretState === 'set' && (
                   <button
                     type="button"
-                    className="text-sm text-gray-600 hover:text-gray-800"
+                    className="text-sm text-body hover:text-ink"
                     onClick={() => {
                       setReplacingSecret(false)
                       setNewSecret('')
@@ -260,7 +257,7 @@ export default function SSOSettingsCard() {
               </div>
             )}
             {secretState === 'undecryptable' && !newSecret && (
-              <p className="mt-1 text-xs text-red-700">Saved, but can&apos;t be decrypted with the current settings key. Re-enter it.</p>
+              <p className="mt-1 text-xs text-danger">Saved, but can&apos;t be decrypted with the current settings key. Re-enter it.</p>
             )}
           </Field>
           <div className="sm:col-span-2">
@@ -277,7 +274,7 @@ export default function SSOSettingsCard() {
                   <button
                     type="button"
                     onClick={() => set('redirect_url', oidcCallbackUrl)}
-                    className="mt-1 shrink-0 text-sm text-blue-600 hover:text-blue-800"
+                    className="mt-1 shrink-0 text-sm text-brand hover:text-brand"
                   >
                     Use the address above
                   </button>
@@ -310,7 +307,7 @@ export default function SSOSettingsCard() {
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
-            className="inline-flex items-center text-sm font-medium text-gray-700 hover:text-gray-900"
+            className="inline-flex items-center text-sm font-medium text-body hover:text-ink"
           >
             {showAdvanced ? <ChevronDown className="h-4 w-4 mr-1" /> : <ChevronRight className="h-4 w-4 mr-1" />}
             Advanced
@@ -341,13 +338,13 @@ export default function SSOSettingsCard() {
               <label className="flex items-start gap-3">
                 <input
                   type="checkbox"
-                  className="mt-1 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  className="mt-1 rounded border-control text-brand focus:ring-brand"
                   checked={draft.trust_ca_root}
                   onChange={(e) => set('trust_ca_root', e.target.checked)}
                 />
                 <span>
-                  <span className="block text-sm font-medium text-gray-700">Trust this CA&apos;s root for the provider</span>
-                  <span className="block text-xs text-gray-500">
+                  <span className="block text-sm font-medium text-body">Trust this CA&apos;s root for the provider</span>
+                  <span className="block text-xs text-subtle">
                     Only needed if the provider&apos;s certificate was issued by your step-ca. Publicly trusted certificates work
                     without it.
                   </span>
@@ -374,7 +371,7 @@ export default function SSOSettingsCard() {
         {testResult && (
           <div
             className={`rounded-md px-4 py-3 text-sm flex items-start gap-2 ${
-              testResult.ok ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'
+              testResult.ok ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
             }`}
           >
             {testResult.ok ? <CheckCircle className="h-4 w-4 mt-0.5 shrink-0" /> : <XCircle className="h-4 w-4 mt-0.5 shrink-0" />}
@@ -383,29 +380,29 @@ export default function SSOSettingsCard() {
         )}
       </div>
 
-      <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between gap-3">
+      <div className="px-4 py-2.5 border-t border-line flex flex-wrap items-center justify-between gap-3">
         <button
           onClick={test}
           disabled={testing || dirty || !saved.issuer_url}
           title={dirty ? 'Save your changes first' : 'Check the saved settings against the provider (no sign-in)'}
-          className="inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm font-medium rounded-md text-body bg-surface hover:bg-canvas disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <PlugZap className={`h-4 w-4 mr-2 ${testing ? 'animate-pulse' : ''}`} />
           Test connection
         </button>
         <div className="flex items-center gap-3">
-          {dirty && <span className="text-sm text-gray-500">Unsaved changes</span>}
+          {dirty && <span className="text-sm text-subtle">Unsaved changes</span>}
           <button
             onClick={discard}
             disabled={!dirty || saving}
-            className="px-4 py-2 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-4 py-2 border border-control rounded-md text-sm font-medium text-body bg-surface hover:bg-canvas disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Discard
           </button>
           <button
             onClick={save}
             disabled={!dirty || saving}
-            className="px-4 py-2 rounded-md text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="px-4 py-2 rounded-md text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"step-ca-webui/internal/step"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/google/uuid"
 )
 
@@ -50,6 +52,7 @@ type SignCSRRequest struct {
 }
 
 type CertResponse struct {
+	RequestedValidityDays  int        `json:"requested_validity_days"`
 	ID                     string     `json:"id"`
 	CN                     string     `json:"cn"`
 	SANs                   []string   `json:"sans"`
@@ -141,19 +144,20 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	// Store certificate metadata in database
 	sansJSON, _ := json.Marshal(req.SANs)
 	cert := &db.Certificate{
-		ID:           certID,
-		CN:           req.CN,
-		SANs:         string(sansJSON),
-		Serial:       bundle.Serial,
-		SerialFormat: "decimal",
-		NotAfter:     bundle.NotAfter,
-		Status:       "active",
-		KeyStrategy:  "server",
-		KeyType:      req.KeyType,
-		StorageRef:   "ephemeral",
-		OwnerUser:    administratorName(c),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		ID:                    certID,
+		CN:                    req.CN,
+		SANs:                  string(sansJSON),
+		Serial:                bundle.Serial,
+		SerialFormat:          "decimal",
+		RequestedValidityDays: req.NotAfterDays,
+		NotAfter:              bundle.NotAfter,
+		Status:                "active",
+		KeyStrategy:           "server",
+		KeyType:               req.KeyType,
+		StorageRef:            "ephemeral",
+		OwnerUser:             administratorName(c),
+		CreatedAt:             time.Now(),
+		UpdatedAt:             time.Now(),
 	}
 
 	var artifact *db.CertificateArtifact
@@ -193,17 +197,18 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	c.Header("Cache-Control", "no-store")
 	// Return certificate info and download data
 	response := CertResponse{
-		Serial:      cert.Serial,
-		ID:          certID,
-		CN:          req.CN,
-		SANs:        req.SANs,
-		NotAfter:    bundle.NotAfter,
-		Status:      "active",
-		Owner:       cert.OwnerUser,
-		KeyStrategy: "server",
-		KeyType:     req.KeyType,
-		CreatedAt:   cert.CreatedAt,
-		UpdatedAt:   cert.UpdatedAt,
+		Serial:                cert.Serial,
+		ID:                    certID,
+		CN:                    req.CN,
+		SANs:                  req.SANs,
+		RequestedValidityDays: req.NotAfterDays,
+		NotAfter:              bundle.NotAfter,
+		Status:                "active",
+		Owner:                 cert.OwnerUser,
+		KeyStrategy:           "server",
+		KeyType:               req.KeyType,
+		CreatedAt:             cert.CreatedAt,
+		UpdatedAt:             cert.UpdatedAt,
 	}
 
 	download := gin.H{
@@ -251,18 +256,19 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	// Store certificate metadata in database
 	sansJSON, _ := json.Marshal(sans)
 	cert := &db.Certificate{
-		ID:           certID,
-		CN:           cn,
-		SANs:         string(sansJSON),
-		Serial:       bundle.Serial,
-		SerialFormat: "decimal",
-		NotAfter:     bundle.NotAfter,
-		Status:       "active",
-		KeyStrategy:  "csr",
-		StorageRef:   "ephemeral",
-		OwnerUser:    administratorName(c),
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
+		ID:                    certID,
+		CN:                    cn,
+		SANs:                  string(sansJSON),
+		Serial:                bundle.Serial,
+		SerialFormat:          "decimal",
+		RequestedValidityDays: req.NotAfterDays,
+		NotAfter:              bundle.NotAfter,
+		Status:                "active",
+		KeyStrategy:           "csr",
+		StorageRef:            "ephemeral",
+		OwnerUser:             administratorName(c),
+		CreatedAt:             time.Now(),
+		UpdatedAt:             time.Now(),
 	}
 
 	var artifact *db.CertificateArtifact
@@ -289,16 +295,17 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 
 	// Return certificate info
 	response := CertResponse{
-		Serial:      cert.Serial,
-		ID:          certID,
-		CN:          cn,
-		SANs:        sans,
-		NotAfter:    bundle.NotAfter,
-		Status:      "active",
-		Owner:       cert.OwnerUser,
-		KeyStrategy: "csr",
-		CreatedAt:   cert.CreatedAt,
-		UpdatedAt:   cert.UpdatedAt,
+		Serial:                cert.Serial,
+		ID:                    certID,
+		CN:                    cn,
+		SANs:                  sans,
+		RequestedValidityDays: req.NotAfterDays,
+		NotAfter:              bundle.NotAfter,
+		Status:                "active",
+		Owner:                 cert.OwnerUser,
+		KeyStrategy:           "csr",
+		CreatedAt:             cert.CreatedAt,
+		UpdatedAt:             cert.UpdatedAt,
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -348,6 +355,7 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 			ID:                     cert.ID,
 			CN:                     cert.CN,
 			SANs:                   sans,
+			RequestedValidityDays:  cert.RequestedValidityDays,
 			NotAfter:               cert.NotAfter,
 			Status:                 cert.EffectiveStatus(time.Now()),
 			Owner:                  cert.OwnerUser,
@@ -388,6 +396,7 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 		ID:                     cert.ID,
 		CN:                     cert.CN,
 		SANs:                   sans,
+		RequestedValidityDays:  cert.RequestedValidityDays,
 		NotAfter:               cert.NotAfter,
 		Status:                 cert.EffectiveStatus(time.Now()),
 		Owner:                  cert.OwnerUser,
@@ -438,7 +447,22 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 	if keyType == "" {
 		keyType = "rsa-2048"
 	}
-	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: keyType, RetainCertificate: retained > 0}, cert.ID)
+	// A bodyless renewal keeps the original API defaults. JSON may override
+	// individual fields, including an explicit false retention preference.
+	req := &IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: keyType, RetainCertificate: retained > 0}
+	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Expected renewal parameters as a JSON object"})
+		return
+	}
+	if err := binding.Validator.ValidateStruct(req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	h.issueCertificate(c, *req, cert.ID)
 }
 
 // RevokeCertificate revokes a certificate
@@ -618,6 +642,7 @@ func (h *Handlers) ListArchivedCertificates(c *gin.Context) {
 			ID:                     cert.ID,
 			CN:                     cert.CN,
 			SANs:                   sans,
+			RequestedValidityDays:  cert.RequestedValidityDays,
 			NotAfter:               cert.NotAfter,
 			Status:                 cert.EffectiveStatus(time.Now()),
 			Owner:                  cert.OwnerUser,

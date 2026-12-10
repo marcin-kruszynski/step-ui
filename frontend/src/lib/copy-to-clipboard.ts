@@ -13,7 +13,9 @@ export async function copyToClipboard(text: string) {
     textarea.value = text
     textarea.style.position = 'fixed'
     textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
+    const container = document.querySelector('dialog[open]') || document.body
+    const previousFocus = document.activeElement
+    container.appendChild(textarea)
     textarea.focus()
     textarea.select()
 
@@ -27,7 +29,8 @@ export async function copyToClipboard(text: string) {
       console.error('Failed to copy to clipboard:', error)
       toast.error('Failed to copy to clipboard')
     } finally {
-      document.body.removeChild(textarea)
+      textarea.remove()
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
     }
   }
 }

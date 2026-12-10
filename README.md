@@ -2,6 +2,8 @@
 
 Step UI is a web interface for Smallstep’s **step-ca**, the certificate authority (CA) that signs TLS certificates for your services. Use the panel to request certificates, deliver them to your servers and get reminders before they expire.
 
+![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
+
 - **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Choose this if you’re starting from scratch.
 - **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
 
@@ -46,6 +48,8 @@ Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, st
 2. Keep **CA default** for the lifetime and **PEM Bundle** for the format. Select **Issue Certificate**, then **Download Certificate Bundle**.
 3. Save the ZIP before leaving the page. For a PEM-based server, install `fullchain.pem` and `privkey.pem`. You can optionally retain the public certificate and chain in **Inventory**. The private key is available in the issuance bundle only.
 
+![Certificate request for photos.home.arpa and two alternate names, using ECDSA P-384 and a 90-day PEM bundle.](docs/screenshots/issue-certificate-dark.png)
+
 **Certificate keys.** ECDSA P-384 is the recommended default. Choose ML-DSA-44, ML-DSA-65 or ML-DSA-87 for post-quantum signatures when your CA, service and clients support them. RSA-3072, RSA-2048 and ECDSA P-256 are also available.
 
 ## What you can do
@@ -58,6 +62,10 @@ Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, st
 | Get an expiry reminder | **Alerts** checks the local inventory hourly when enabled. Set thresholds for delivery via email, webhook (including ntfy and Discord), Pushover or MQTT. |
 | Give the team access | In **Settings**, create administrators or read-only viewers, or map identity-provider groups to those roles with OpenID Connect. |
 | Set defaults and trust the CA | **Settings** includes DNS suffix and public PEM retention defaults, root installation commands, and version information for both running services. |
+
+In **Inventory**, filter by **Active** and click **Expires** to bring the next certificate due for renewal to the top.
+
+![Active certificate inventory sorted by expiry, with gateway.home.arpa due in two days and grafana.home.arpa in seventeen.](docs/screenshots/inventory-dark.png)
 
 ## Guides
 

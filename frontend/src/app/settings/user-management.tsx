@@ -1,5 +1,7 @@
 'use client'
 
+import Modal from '@/components/Modal'
+
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { accountsApi, Role, UserAccount } from '@/lib/api'
@@ -128,10 +130,10 @@ export default function UserManagement() {
   }
 
   return (
-    <div className="bg-white rounded-lg shadow">
-      <div className="px-6 py-4 border-b border-gray-200">
-        <h2 className="text-lg font-medium text-gray-900">User Accounts</h2>
-        <p className="mt-1 text-sm text-gray-500">
+    <div className="panel">
+      <div className="px-4 py-2.5 border-b border-line">
+        <h2 className="text-base font-semibold text-ink">User Accounts</h2>
+        <p className="mt-1 text-sm text-subtle">
           Admins can do everything below; viewers can view certificates and CA settings but
           can&apos;t issue, sign, renew, revoke, or manage accounts. Accounts marked SSO sign in
           through the identity provider: they&apos;re created at first sign-in and their role
@@ -140,27 +142,27 @@ export default function UserManagement() {
       </div>
 
       <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
+        <table role="table" className="record-table min-w-full divide-y divide-line">
+          <thead className="bg-canvas">
             <tr>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-subtle uppercase tracking-wider">
                 Username
               </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-subtle uppercase tracking-wider">
                 Role
               </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-subtle uppercase tracking-wider">
                 Created
               </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+              <th scope="col" className="px-4 py-2 text-left text-xs font-medium text-subtle uppercase tracking-wider">
                 Actions
               </th>
             </tr>
           </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
+          <tbody className="bg-surface divide-y divide-line">
             {loading ? (
               <tr>
-                <td colSpan={4} className="px-6 py-4 text-sm text-gray-500">
+                <td colSpan={4} className="px-4 py-2.5 text-sm text-subtle">
                   Loading…
                 </td>
               </tr>
@@ -169,37 +171,38 @@ export default function UserManagement() {
                 const isSelf = u.id === currentUser?.id
                 const isSso = u.auth_source === 'oidc'
                 return (
-                  <tr key={u.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
+                  <tr key={u.id} className="hover:bg-canvas">
+                    <td data-label="Username" className="px-4 py-2.5 whitespace-nowrap text-sm font-medium text-ink">
                       {u.username}
                       {isSso && (
-                        <span className="ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-blue-50 text-blue-700">
+                        <span className="ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-tint text-brand">
                           SSO
                         </span>
                       )}
-                      {isSelf && <span className="ml-2 text-xs text-gray-400">(you)</span>}
+                      {isSelf && <span className="ml-2 text-xs text-subtle">(you)</span>}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td data-label="Role" className="px-4 py-2.5 whitespace-nowrap">
                       <select
+                        aria-label={`Role for ${u.username}`}
                         value={u.role}
                         onChange={(e) => handleRoleChange(u, e.target.value as Role)}
                         disabled={isSso}
                         title={isSso ? 'Set by identity-provider group membership at each sign-in' : undefined}
-                        className="text-sm border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed"
+                        className="text-sm border-control rounded-md shadow-sm focus:ring-brand focus:border-brand disabled:bg-canvas disabled:text-subtle disabled:cursor-not-allowed"
                       >
                         <option value="admin">admin</option>
                         <option value="viewer">viewer</option>
                       </select>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                    <td data-label="Created" className="px-4 py-2.5 whitespace-nowrap text-sm text-subtle">
                       {formatDate(u.created_at)}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                    <td data-label="Actions" className="px-4 py-2.5 whitespace-nowrap text-sm font-medium">
                       <div className="flex space-x-3">
                         <button
                           onClick={() => setResetTarget(u)}
                           disabled={isSso}
-                          className="text-blue-600 hover:text-blue-900 disabled:text-gray-300 disabled:cursor-not-allowed"
+                          className="text-brand hover:text-brand disabled:text-subtle disabled:cursor-not-allowed"
                           title={isSso ? 'SSO accounts have no step-ui password' : 'Change password'}
                         >
                           <KeyRound className="h-4 w-4" />
@@ -207,7 +210,7 @@ export default function UserManagement() {
                         <button
                           onClick={() => handleDelete(u)}
                           disabled={isSelf}
-                          className="text-red-600 hover:text-red-900 disabled:text-gray-300 disabled:cursor-not-allowed"
+                          className="text-danger hover:text-danger disabled:text-subtle disabled:cursor-not-allowed"
                           title={isSelf ? "You can't delete your own account while logged in as it" : 'Delete account'}
                         >
                           <Trash2 className="h-4 w-4" />
@@ -223,18 +226,18 @@ export default function UserManagement() {
       </div>
 
       {/* Add User */}
-      <div className="px-6 py-4 border-t border-gray-200">
-        <h3 className="text-sm font-medium text-gray-900 mb-3">Add User</h3>
-        <form onSubmit={handleSubmitAdd(onAddUser)} className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
+      <div className="px-4 py-2.5 border-t border-line">
+        <h3 className="text-sm font-medium text-ink mb-3">Add User</h3>
+        <form onSubmit={handleSubmitAdd(onAddUser)} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 items-end">
           <div>
-            <label htmlFor="new-username" className="block text-sm font-medium text-gray-700">
+            <label htmlFor="new-username" className="block text-sm font-medium text-body">
               Username
             </label>
             <input
               {...registerAdd('username', { required: 'Username is required' })}
               id="new-username"
               type="text"
-              className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+              className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
             />
             {/* Always rendered, error or not -- a non-breaking space holds
                 this line's height so the row below (Password, in
@@ -244,12 +247,12 @@ export default function UserManagement() {
                 single text input submits its form on Enter) used to make
                 this exact swap happen, visibly shoving Password out of
                 line with everything else. */}
-            <p className="mt-1 text-sm text-red-600 min-h-[1.25rem]">
+            <p className="mt-1 text-sm text-danger min-h-[1.25rem]">
               {addErrors.username?.message || ' '}
             </p>
           </div>
           <div>
-            <label htmlFor="new-password" className="block text-sm font-medium text-gray-700">
+            <label htmlFor="new-password" className="block text-sm font-medium text-body">
               Password
             </label>
             <input
@@ -260,20 +263,20 @@ export default function UserManagement() {
               id="new-password"
               type="password"
               autoComplete="new-password"
-              className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+              className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
             />
-            <p className="mt-1 text-sm text-red-600 min-h-[1.25rem]">
+            <p className="mt-1 text-sm text-danger min-h-[1.25rem]">
               {addErrors.password?.message || ' '}
             </p>
           </div>
           <div>
-            <label htmlFor="new-role" className="block text-sm font-medium text-gray-700">
+            <label htmlFor="new-role" className="block text-sm font-medium text-body">
               Role
             </label>
             <select
               {...registerAdd('role')}
               id="new-role"
-              className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+              className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
             >
               <option value="viewer">viewer</option>
               <option value="admin">admin</option>
@@ -284,11 +287,11 @@ export default function UserManagement() {
             <p className="mt-1 text-sm min-h-[1.25rem]">{' '}</p>
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 invisible">Add</label>
+            <label className="block text-sm font-medium text-body invisible">Add</label>
             <button
               type="submit"
               disabled={addingUser}
-              className="w-full inline-flex items-center justify-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full inline-flex items-center justify-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <UserPlus className="h-4 w-4 mr-2" />
               {addingUser ? 'Adding…' : 'Add User'}
@@ -300,58 +303,56 @@ export default function UserManagement() {
 
       {/* Change Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-medium text-gray-900">
-                Change Password — {resetTarget.username}
-              </h3>
-              <button onClick={closeResetModal} className="text-gray-400 hover:text-gray-600">
-                <X className="h-6 w-6" />
+        <Modal titleId="password-title" onClose={closeResetModal}>
+          <div className="flex items-center justify-between mb-4">
+            <h3 id="password-title" className="text-base font-semibold text-ink">
+              Change Password — {resetTarget.username}
+            </h3>
+            <button aria-label="Close dialog" onClick={closeResetModal} className="text-subtle hover:text-body">
+              <X className="h-6 w-6" />
+            </button>
+          </div>
+          <form onSubmit={handleSubmitReset(onResetPassword)} className="space-y-4">
+            <div>
+              <label htmlFor="reset-password" className="block text-sm font-medium text-body">
+                New Password
+              </label>
+              <input
+                {...registerReset('password', {
+                  required: 'Password is required',
+                  minLength: { value: 12, message: 'At least 12 characters' },
+                })}
+                id="reset-password"
+                type="password"
+                autoComplete="new-password"
+                autoFocus
+                className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
+              />
+              {resetErrors.password && (
+                <p className="mt-1 text-sm text-danger">{resetErrors.password.message}</p>
+              )}
+              <p className="mt-2 text-sm text-subtle">
+                This immediately signs out any device currently logged in as {resetTarget.username}.
+              </p>
+            </div>
+            <div className="flex justify-end space-x-3">
+              <button
+                type="button"
+                onClick={closeResetModal}
+                className="px-4 py-2 border border-control rounded-md shadow-sm text-sm font-medium text-body bg-surface hover:bg-canvas"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={resettingPassword}
+                className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {resettingPassword ? 'Saving…' : 'Save'}
               </button>
             </div>
-            <form onSubmit={handleSubmitReset(onResetPassword)} className="space-y-4">
-              <div>
-                <label htmlFor="reset-password" className="block text-sm font-medium text-gray-700">
-                  New Password
-                </label>
-                <input
-                  {...registerReset('password', {
-                    required: 'Password is required',
-                    minLength: { value: 12, message: 'At least 12 characters' },
-                  })}
-                  id="reset-password"
-                  type="password"
-                  autoComplete="new-password"
-                  autoFocus
-                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                />
-                {resetErrors.password && (
-                  <p className="mt-1 text-sm text-red-600">{resetErrors.password.message}</p>
-                )}
-                <p className="mt-2 text-sm text-gray-500">
-                  This immediately signs out any device currently logged in as {resetTarget.username}.
-                </p>
-              </div>
-              <div className="flex justify-end space-x-3">
-                <button
-                  type="button"
-                  onClick={closeResetModal}
-                  className="px-4 py-2 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={resettingPassword}
-                  className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {resettingPassword ? 'Saving…' : 'Save'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          </form>
+        </Modal>
       )}
     </div>
   )
