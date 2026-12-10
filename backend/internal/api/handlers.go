@@ -30,17 +30,18 @@ func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
 type IssueRequest struct {
 	CN           string   `json:"cn" binding:"required"`
 	SANs         []string `json:"sans"`
-	NotAfterDays int      `json:"not_after_days" binding:"required"`
+	NotAfterDays int      `json:"not_after_days" binding:"gte=0,lte=106751"`
 	Format       string   `json:"format"` // pem, pfx
 	PFXPassword  string   `json:"pfx_password,omitempty"`
 }
 
 type SignCSRRequest struct {
 	CSRPEM       string `json:"csr_pem" binding:"required"`
-	NotAfterDays int    `json:"not_after_days" binding:"required"`
+	NotAfterDays int    `json:"not_after_days" binding:"gte=0,lte=106751"`
 }
 
 type CertResponse struct {
+	Serial      string    `json:"serial"`
 	ID          string    `json:"id"`
 	CN          string    `json:"cn"`
 	SANs        []string  `json:"sans"`
@@ -65,8 +66,11 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 		return
 	}
 
-	log.Printf("DEBUG [Handler]: IssueCertificate handler called with CN=%s\n", req.CN)
-	
+	h.issueCertificate(c, req, "")
+}
+
+func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string) {
+
 	// Generate certificate using step CLI
 	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays)
 	if err != nil {
@@ -81,17 +85,18 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 	// Store certificate metadata in database
 	sansJSON, _ := json.Marshal(req.SANs)
 	cert := &db.Certificate{
-		ID:          certID,
-		CN:          req.CN,
-		Serial:      bundle.Serial,
-		SANs:        string(sansJSON),
-		NotAfter:    bundle.NotAfter,
-		Status:      "active",
-		KeyStrategy: "server",
-		StorageRef:  "ephemeral",
-		OwnerUser:   "system", // No auth for MVP
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		ID:           certID,
+		CN:           req.CN,
+		Serial:       bundle.Serial,
+		SerialFormat: "decimal",
+		SANs:         string(sansJSON),
+		NotAfter:     bundle.NotAfter,
+		Status:       "active",
+		KeyStrategy:  "server",
+		StorageRef:   "ephemeral",
+		OwnerUser:    "system", // No auth for MVP
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
 	}
 
 	if err := h.db.CreateCertificate(cert); err != nil {
@@ -99,12 +104,17 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 		return
 	}
 
-	// Log audit event
+	action := "issued"
+	details := fmt.Sprintf("CN: %s, SANs: %v", req.CN, req.SANs)
+	if renewedFrom != "" {
+		action = "renewed"
+		details += ", previous certificate ID: " + renewedFrom
+	}
 	auditEvent := &db.AuditEvent{
 		CertID:    certID,
 		Who:       "system",
-		Action:    "issued",
-		Details:   fmt.Sprintf("CN: %s, SANs: %v", req.CN, req.SANs),
+		Action:    action,
+		Details:   details,
 		Timestamp: time.Now(),
 	}
 	h.db.LogAuditEvent(auditEvent)
@@ -118,6 +128,7 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 
 	// Return certificate info and download data
 	response := CertResponse{
+		Serial:      cert.Serial,
 		ID:          certID,
 		CN:          req.CN,
 		SANs:        req.SANs,
@@ -131,8 +142,8 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"certificate": response,
 		"download": gin.H{
-			"data":     downloadData,
-			"filename": fmt.Sprintf("%s-cert-bundle.zip", req.CN),
+			"data":      downloadData,
+			"filename":  fmt.Sprintf("%s-cert-bundle.zip", req.CN),
 			"mime_type": "application/zip",
 		},
 	})
@@ -163,17 +174,18 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	// Store certificate metadata in database
 	sansJSON, _ := json.Marshal(sans)
 	cert := &db.Certificate{
-		ID:          certID,
-		CN:          cn,
-		Serial:      bundle.Serial,
-		SANs:        string(sansJSON),
-		NotAfter:    bundle.NotAfter,
-		Status:      "active",
-		KeyStrategy: "csr",
-		StorageRef:  "ephemeral",
-		OwnerUser:   "system",
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		ID:           certID,
+		CN:           cn,
+		Serial:       bundle.Serial,
+		SerialFormat: "decimal",
+		SANs:         string(sansJSON),
+		NotAfter:     bundle.NotAfter,
+		Status:       "active",
+		KeyStrategy:  "csr",
+		StorageRef:   "ephemeral",
+		OwnerUser:    "system",
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
 	}
 
 	if err := h.db.CreateCertificate(cert); err != nil {
@@ -193,6 +205,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 
 	// Return certificate info
 	response := CertResponse{
+		Serial:      cert.Serial,
 		ID:          certID,
 		CN:          cn,
 		SANs:        sans,
@@ -239,8 +252,9 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 	for _, cert := range certs {
 		var sans []string
 		json.Unmarshal([]byte(cert.SANs), &sans)
-		
+
 		responses = append(responses, CertResponse{
+			Serial:      cert.Serial,
 			ID:          cert.ID,
 			CN:          cert.CN,
 			SANs:        sans,
@@ -258,7 +272,7 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 // GetCertificate returns a specific certificate
 func (h *Handlers) GetCertificate(c *gin.Context) {
 	certID := c.Param("id")
-	
+
 	cert, err := h.db.GetCertificate(certID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
@@ -267,8 +281,9 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 
 	var sans []string
 	json.Unmarshal([]byte(cert.SANs), &sans)
-	
+
 	response := CertResponse{
+		Serial:      cert.Serial,
 		ID:          cert.ID,
 		CN:          cert.CN,
 		SANs:        sans,
@@ -285,7 +300,7 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 // RenewCertificate renews a certificate
 func (h *Handlers) RenewCertificate(c *gin.Context) {
 	certID := c.Param("id")
-	
+
 	// Get existing certificate
 	cert, err := h.db.GetCertificate(certID)
 	if err != nil {
@@ -293,58 +308,26 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		return
 	}
 
-	// Parse SANs
+	if cert.Status != "active" {
+		c.JSON(http.StatusConflict, gin.H{"error": "Only active certificate records may be renewed"})
+		return
+	}
+	if cert.KeyStrategy != "server" {
+		c.JSON(http.StatusConflict, gin.H{"error": "Submit a new CSR to renew a client-managed key"})
+		return
+	}
 	var sans []string
-	json.Unmarshal([]byte(cert.SANs), &sans)
-
-	// Issue new certificate with same CN and SANs
-	bundle, err := h.stepClient.IssueCertificate(cert.CN, sans, 90) // Default 90 days
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to renew certificate: %v", err)})
+	if err := json.Unmarshal([]byte(cert.SANs), &sans); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid stored SANs"})
 		return
 	}
-
-	// Update certificate in database
-	cert.Serial = bundle.Serial
-	cert.NotAfter = bundle.NotAfter
-	cert.UpdatedAt = time.Now()
-	if err := h.db.UpdateCertificate(cert); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update certificate"})
-		return
-	}
-
-	// Log audit event
-	auditEvent := &db.AuditEvent{
-		CertID:    certID,
-		Who:       "system",
-		Action:    "renewed",
-		Details:   fmt.Sprintf("CN: %s", cert.CN),
-		Timestamp: time.Now(),
-	}
-	h.db.LogAuditEvent(auditEvent)
-
-	// Return new certificate info
-	var responseSans []string
-	json.Unmarshal([]byte(cert.SANs), &responseSans)
-	
-	response := CertResponse{
-		ID:          cert.ID,
-		CN:          cert.CN,
-		SANs:        responseSans,
-		NotAfter:    cert.NotAfter,
-		Status:      cert.Status,
-		KeyStrategy: cert.KeyStrategy,
-		CreatedAt:   cert.CreatedAt,
-		UpdatedAt:   cert.UpdatedAt,
-	}
-
-	c.JSON(http.StatusOK, gin.H{"certificate": response})
+	h.issueCertificate(c, IssueRequest{CN: cert.CN, SANs: sans, Format: "pem"}, cert.ID)
 }
 
 // RevokeCertificate revokes a certificate
 func (h *Handlers) RevokeCertificate(c *gin.Context) {
 	certID := c.Param("id")
-	
+
 	// Get certificate
 	cert, err := h.db.GetCertificate(certID)
 	if err != nil {
@@ -359,28 +342,19 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
-	// Revoke at the CA first, then record it locally
-	if err := h.stepClient.RevokeCertificate(cert.Serial); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to revoke certificate: %v", err)})
+	serial, err := cert.RevocationSerial()
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
-
-	cert.Status = "revoked"
-	cert.UpdatedAt = time.Now()
-	if err := h.db.UpdateCertificate(cert); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to revoke certificate"})
+	if err := h.stepClient.RevokeCertificate(serial); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("CA revocation failed: %v", err)})
 		return
 	}
-
-	// Log audit event
-	auditEvent := &db.AuditEvent{
-		CertID:    certID,
-		Who:       "system",
-		Action:    "revoked",
-		Details:   fmt.Sprintf("CN: %s", cert.CN),
-		Timestamp: time.Now(),
+	if err := h.db.ConfirmRevocation(cert, "system"); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "CA confirmed revocation. Retry to update the inventory."})
+		return
 	}
-	h.db.LogAuditEvent(auditEvent)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Certificate revoked successfully"})
 }
@@ -399,13 +373,13 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 	c.JSON(http.StatusOK, settings)
 }
 
-// Health check endpoint  
+// Health check endpoint
 func (h *Handlers) Health(c *gin.Context) {
 	// NEW VERSION WITH ROOT FINGERPRINT SUPPORT
 	fmt.Println("=== HEALTH ENDPOINT HIT ===")
 	response := map[string]interface{}{
-		"status":    "healthy-NEW",
-		"timestamp": time.Now().Format(time.RFC3339),
+		"status":             "healthy-NEW",
+		"timestamp":          time.Now().Format(time.RFC3339),
 		"fingerprint_length": len(h.stepClient.CARootFingerprint),
 	}
 	c.JSON(http.StatusOK, response)

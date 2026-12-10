@@ -29,6 +29,11 @@ func NewDatabase(dbPath string) (*Database, error) {
 		return nil, err
 	}
 
+	// Versions before serial tracking only marked these rows locally.
+	if err := db.Model(&Certificate{}).Where("status = ? AND (serial IS NULL OR serial = '')", "revoked").
+		UpdateColumn("status", "unverified").Error; err != nil {
+		return nil, err
+	}
 	return &Database{DB: db}, nil
 }
 
@@ -45,19 +50,19 @@ func (d *Database) GetCertificate(id string) (*Certificate, error) {
 func (d *Database) ListCertificates(limit, offset int, status string) ([]Certificate, error) {
 	var certs []Certificate
 	query := d.DB.Order("created_at DESC")
-	
+
 	if status != "" {
 		query = query.Where("status = ?", status)
 	}
-	
+
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
-	
+
 	if offset > 0 {
 		query = query.Offset(offset)
 	}
-	
+
 	err := query.Find(&certs).Error
 	return certs, err
 }
@@ -77,15 +82,15 @@ func (d *Database) LogAuditEvent(event *AuditEvent) error {
 func (d *Database) GetAuditEvents(certID string, limit int) ([]AuditEvent, error) {
 	var events []AuditEvent
 	query := d.DB.Order("timestamp DESC")
-	
+
 	if certID != "" {
 		query = query.Where("cert_id = ?", certID)
 	}
-	
+
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
-	
+
 	err := query.Find(&events).Error
 	return events, err
 }

@@ -15,13 +15,13 @@ import (
 )
 
 type CertBundle struct {
-	CertPEM     []byte
-	KeyPEM      []byte
-	ChainPEM    []byte
+	CertPEM      []byte
+	KeyPEM       []byte
+	ChainPEM     []byte
 	FullChainPEM []byte
-	PFXData     []byte
-	Serial      string
-	NotAfter    time.Time
+	PFXData      []byte
+	Serial       string
+	NotAfter     time.Time
 }
 
 type StepClient struct {
@@ -43,7 +43,7 @@ func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPasswor
 func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int) (*CertBundle, error) {
 	log.Printf("DEBUG: IssueCertificate called with cn=%s, sans=%v, notAfterDays=%d\n", cn, sans, notAfterDays)
 	log.Printf("DEBUG: StepClient.CARootFingerprint='%s'\n", s.CARootFingerprint)
-	
+
 	// Create temporary directory for certificate files
 	tempDir, err := os.MkdirTemp("", "step-cert-*")
 	if err != nil {
@@ -118,12 +118,12 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 			break
 		}
 	}
-	
+
 	if token == "" {
 		log.Printf("DEBUG: Could not extract token from output: %s\n", string(tokenOutput))
 		return nil, fmt.Errorf("failed to extract JWT token from step ca token output")
 	}
-	
+
 	log.Printf("DEBUG: Extracted token (first 20 chars): %s...\n", token[:min(20, len(token))])
 
 	// Now use the token to issue certificate
@@ -135,7 +135,10 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 		"--token", token,
 		"--ca-url", s.CAURL,
 		"--root", rootPath,
-		"--not-after", fmt.Sprintf("%dh", notAfterDays*24),
+	}
+
+	if notAfterDays > 0 {
+		certArgs = append(certArgs, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
 	}
 
 	// Execute certificate command
@@ -248,7 +251,10 @@ func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, erro
 		"--token", token,
 		"--ca-url", s.CAURL,
 		"--root", rootPath,
-		"--not-after", fmt.Sprintf("%dh", notAfterDays*24),
+	}
+
+	if notAfterDays > 0 {
+		args = append(args, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
 	}
 
 	// Execute step command
@@ -359,7 +365,11 @@ func (s *StepClient) RevokeCertificate(serial string) error {
 		"--root", rootPath,
 	}
 	if output, err := exec.Command("step", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("step revoke failed: %s, error: %w", string(output), err)
+		// A retry after a successful CA call may find the local write unfinished.
+		confirmed := fmt.Sprintf("certificate with serial number '%s' is already revoked", serial)
+		if !strings.Contains(string(output), confirmed) {
+			return fmt.Errorf("step revoke failed: %s, error: %w", string(output), err)
+		}
 	}
 
 	return nil
@@ -418,7 +428,7 @@ func (s *StepClient) getChain(certPath string) ([]byte, error) {
 	// The step ca certificate command already provides the certificate
 	// We need to get the CA chain (intermediate + root)
 	// Download the root certificate using step ca root
-	
+
 	tempDir, err := os.MkdirTemp("", "step-chain-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)

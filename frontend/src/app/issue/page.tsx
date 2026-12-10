@@ -33,7 +33,7 @@ export default function IssueCertificate() {
     defaultValues: {
       cn: '',
       sans: '',
-      not_after_days: 90,
+      not_after_days: 0,
       format: 'pem',
     },
   })
@@ -134,6 +134,8 @@ export default function IssueCertificate() {
                 {...register('not_after_days', { valueAsNumber: true })}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
+                <option value={0}>CA default</option>
+                <option value={1}>1 day</option>
                 <option value={30}>30 days</option>
                 <option value={90}>90 days</option>
                 <option value={180}>180 days</option>
