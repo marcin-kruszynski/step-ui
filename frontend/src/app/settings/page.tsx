@@ -10,10 +10,12 @@ import { useAuth } from '@/contexts/AuthContext'
 import UserManagement from './user-management'
 import SSOSettingsCard from './sso-settings'
 import SystemInfo from './system-info'
+import TrustCommands from './trust-commands'
 
 export default function Settings() {
   const { admin } = useAuth()
   const canEdit = admin?.role === 'admin'
+  const [rootsURL, setRootsURL] = useState('')
   const [settings, setSettings] = useState<CASettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [testHost, setTestHost] = useState('')
@@ -39,6 +41,7 @@ export default function Settings() {
   }
 
   useEffect(() => {
+    setRootsURL(new URL('/roots.pem', window.location.origin).href)
     loadSettings()
   }, [])
 
@@ -302,89 +305,20 @@ export default function Settings() {
                 </div>
               </div>
 
-              {/* Linux/Ubuntu Instructions */}
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-3">Linux/Ubuntu</h3>
-                <div className="bg-gray-50 rounded-md p-4">
-                  <pre className="text-sm text-gray-800 whitespace-pre-wrap">
-{`# Download the root CA certificate
-curl -O ${settings?.ca_url}/roots.pem
-
-# Install the certificate
-sudo cp roots.pem /usr/local/share/ca-certificates/my-ca.crt
-sudo update-ca-certificates
-
-# Verify installation
-openssl verify -CAfile /etc/ssl/certs/my-ca.pem /path/to/your/certificate.pem`}
-                  </pre>
-                  <button
-                    onClick={() => copyToClipboard(`curl -O ${settings?.ca_url}/roots.pem\nsudo cp roots.pem /usr/local/share/ca-certificates/my-ca.crt\nsudo update-ca-certificates`)}
-                    className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
-                  >
-                    <Copy className="h-4 w-4 mr-1" />
-                    Copy Commands
-                  </button>
-                </div>
-              </div>
-
-              {/* Windows Instructions */}
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-3">Windows</h3>
-                <div className="bg-gray-50 rounded-md p-4">
-                  <pre className="text-sm text-gray-800 whitespace-pre-wrap">
-{`# PowerShell (Run as Administrator)
-# Download the root CA certificate
-Invoke-WebRequest -Uri "${settings?.ca_url}/roots.pem" -OutFile "roots.pem"
-
-# Import the certificate
-Import-Certificate -FilePath "roots.pem" -CertStoreLocation Cert:\LocalMachine\Root
-
-# Verify installation
-Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object {$_.Subject -like "*Your CA Name*"}`}
-                  </pre>
-                  <button
-                    onClick={() => copyToClipboard(`Invoke-WebRequest -Uri "${settings?.ca_url}/roots.pem" -OutFile "roots.pem"\nImport-Certificate -FilePath "roots.pem" -CertStoreLocation Cert:\LocalMachine\Root`)}
-                    className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
-                  >
-                    <Copy className="h-4 w-4 mr-1" />
-                    Copy Commands
-                  </button>
-                </div>
-              </div>
-
-              {/* macOS Instructions */}
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-3">macOS</h3>
-                <div className="bg-gray-50 rounded-md p-4">
-                  <pre className="text-sm text-gray-800 whitespace-pre-wrap">
-{`# Download the root CA certificate
-curl -O ${settings?.ca_url}/roots.pem
-
-# Add to Keychain (double-click the .pem file)
-open roots.pem
-
-# Or via command line
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain roots.pem
-
-# Verify installation
-security find-certificate -a -c "Your CA Name" /Library/Keychains/System.keychain`}
-                  </pre>
-                  <button
-                    onClick={() => copyToClipboard(`curl -O ${settings?.ca_url}/roots.pem\nsudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain roots.pem`)}
-                    className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
-                  >
-                    <Copy className="h-4 w-4 mr-1" />
-                    Copy Commands
-                  </button>
-                </div>
-              </div>
-
+              <a href="/roots.pem" download="roots.pem" className="text-blue-700 underline">Download roots.pem</a>
+              <p className="text-sm text-gray-600">
+                Before installing a trust anchor, compare the SHA-256 fingerprint shown above with
+                the value from your CA administrator or setup terminal. The Linux and macOS commands
+                verify the first certificate against that fingerprint before installing it.
+              </p>
+              {settings && rootsURL && <TrustCommands url={rootsURL} fingerprint={settings.root_fingerprint}
+                onCopy={copyToClipboard} />}
               {/* iOS/iPadOS Instructions */}
               <div>
                 <h3 className="text-lg font-medium text-gray-900 mb-3">iOS / iPadOS</h3>
                 <div className="bg-gray-50 rounded-md p-4">
                   <ol className="text-sm text-gray-800 space-y-2">
-                    <li>1. Download the root CA certificate from <span className="font-mono">{settings?.ca_url}/roots.pem</span></li>
+                    <li>1. Download the root CA certificate from <a className="text-blue-700 underline" href="/roots.pem">{rootsURL}</a></li>
                     <li>2. Open Settings and install the downloaded certificate profile when prompted</li>
                     <li>3. Go to Settings → General → About → Certificate Trust Settings</li>
                     <li>4. Under &quot;Enable Full Trust for Root Certificates&quot;, enable trust for the installed root CA</li>

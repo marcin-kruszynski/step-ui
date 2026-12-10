@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -36,6 +37,13 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	// Every API request passes through the same-origin CSRF boundary.
 	api := r.Group("/api")
 	api.Use(RequireSameOrigin(trustedOrigin))
+
+	// Only enabled for deployments with an HTTPS browser origin. A terminal
+	// presents its one-time key instead of the administrator's session.
+	if strings.HasPrefix(trustedOrigin, "https://") {
+		handlers.terminal = newTerminalDownloads(terminalLifetime)
+		api.GET("/terminal-download", handlers.terminal.download)
+	}
 
 	// OIDC uses browser redirects, with state, nonce and PKCE checked at callback.
 	api.GET("/auth/oidc/login", handlers.OIDCLogin)

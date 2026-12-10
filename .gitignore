@@ -84,6 +84,7 @@ temp/
 
 # Certificates (if generated locally)
 *.pem
+!/frontend/src/app/roots.pem/
 *.key
 *.crt
 *.csr
@@ -98,3 +99,6 @@ temp/
 # Local development and deployment backups
 /backups/
 *.before-*
+
+# Python wizard and test bytecode
+__pycache__/

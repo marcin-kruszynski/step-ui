@@ -3,6 +3,7 @@ package step
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -26,6 +27,7 @@ type CertBundle struct {
 }
 
 type StepClient struct {
+	MaxDuration         time.Duration
 	CAURL               string
 	PublicURL           string
 	CARootFingerprint   string
@@ -44,6 +46,10 @@ func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPasswor
 }
 
 func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
+	return s.IssueCertificateContext(context.Background(), cn, sans, notAfterDays, keyType)
+}
+
+func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
 
 	// Create temporary directory for certificate files
 	tempDir, err := os.MkdirTemp("", "step-cert-*")
@@ -71,7 +77,7 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 	if s.CARootFingerprint != "" {
 		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
 	}
-	rootCmd := exec.Command("step", rootArgs...)
+	rootCmd := exec.CommandContext(ctx, "step", rootArgs...)
 	rootOutput, err := rootCmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("step root command failed: %s, error: %w", string(rootOutput), err)
@@ -94,7 +100,7 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 	}
 
 	// Execute token command
-	tokenCmd := exec.Command("step", tokenArgs...)
+	tokenCmd := exec.CommandContext(ctx, "step", tokenArgs...)
 	tokenOutput, err := tokenCmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("step token command failed: %w", err)
@@ -142,10 +148,10 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 	}
 
 	// Execute certificate command
-	cmd := exec.Command("step", certArgs...)
+	cmd := exec.CommandContext(ctx, "step", certArgs...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("step command failed: %s, error: %w", string(output), err)
+		return nil, signingError(output, err, notAfterDays)
 	}
 
 	// Read certificate and key files
@@ -305,7 +311,7 @@ func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, erro
 	cmd := exec.Command("step", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("step command failed: %s, error: %w", string(output), err)
+		return nil, signingError(output, err, notAfterDays)
 	}
 
 	// Read certificate file

@@ -9,6 +9,7 @@ import { certificateApi, SignCSRRequest } from '@/lib/api'
 import { FileText, Upload, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
+import ValidityOptions from '@/components/ValidityOptions'
 import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
 interface FormData {
@@ -18,6 +19,7 @@ interface FormData {
 }
 
 export default function SignCSR() {
+  const [maxDays, setMaxDays] = useState<number>()
   const [loading, setLoading] = useState(false)
   const [certData, setCertData] = useState<{
     cert_pem: string
@@ -46,6 +48,7 @@ export default function SignCSR() {
     const loadRetentionDefault = async () => {
       try {
         const settings = await certificateApi.getCASettings()
+        setMaxDays(settings.max_validity_days)
         if (!getFieldState('retain_certificate').isDirty) {
           setValue('retain_certificate', settings.retain_certificates === true)
         }
@@ -173,18 +176,13 @@ MIIB...
             {/* Validity Period */}
             <div>
               <label htmlFor="not_after_days" className="block text-sm font-medium text-gray-700">
-                Validity Period (Days)
+                Validity Period (Days){maxDays !== undefined && ` · CA maximum: ${maxDays} whole days`}
               </label>
               <select
                 {...register('not_after_days', { valueAsNumber: true })}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <option value={0}>CA default</option>
-                <option value={1}>1 day</option>
-                <option value={30}>30 days</option>
-                <option value={90}>90 days</option>
-                <option value={180}>180 days</option>
-                <option value={365}>1 year</option>
+                <ValidityOptions maxDays={maxDays} />
               </select>
             </div>
 

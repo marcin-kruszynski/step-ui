@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -13,7 +14,11 @@ func (h *Handlers) Version(c *gin.Context) {
 	for field, env := range map[string]string{"version": "APP_VERSION", "commit": "GIT_SHA", "build_date": "BUILD_DATE"} {
 		value := os.Getenv(env)
 		if value == "" {
-			value = "unknown"
+			data, _ := os.ReadFile("/app/build-info/" + field)
+			value = strings.TrimSpace(string(data))
+		}
+		if value == "" {
+			value = "development"
 		}
 		info[field] = value
 	}

@@ -19,7 +19,8 @@ services:
       - /tmp
     entrypoint: ["/bin/bash", "/init-step-ca.sh"]
     environment:
-      BUNDLED_CA_HOST: "${BUNDLED_CA_HOST:-localhost}"
+      BUNDLED_CA_MAX_CERT_DAYS: "${BUNDLED_CA_MAX_CERT_DAYS:-}"
+      BUNDLED_CA_HOST: "${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}"
       STEP_UI_UID: "${STEP_UI_UID:-1000}"
       STEP_UI_GID: "${STEP_UI_GID:-1000}"
     depends_on:
@@ -37,10 +38,12 @@ services:
     command: ["/home/step/pki/config/ca.json", "--password-file", "/home/step/pki/secrets/ca-password"]
     environment:
       STEPPATH: /home/step/pki
+      BUNDLED_CA_MAX_CERT_DAYS: "${BUNDLED_CA_MAX_CERT_DAYS:-}"
+      BUNDLED_CA_HOST: "${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}"
     volumes:
       - ca-state:/home/step
     ports:
-      - "${BUNDLED_CA_BIND:-127.0.0.1}:${BUNDLED_CA_PORT:-9000}:9000"
+      - "${BUNDLED_CA_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}}:${BUNDLED_CA_PORT:-9000}:9000"
     networks:
       - ca_egress
     depends_on:
@@ -56,10 +59,11 @@ services:
   backend:
     environment:
       CA_URL: https://step-ca:9000
-      CA_PUBLIC_URL: "https://${BUNDLED_CA_HOST:-localhost}:${BUNDLED_CA_PORT:-9000}"
+      CA_PUBLIC_URL: "https://${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}:${BUNDLED_CA_PORT:-9000}"
       CA_ROOT_FINGERPRINT: ""
       PROVISIONER_NAME: step-ui
       PROVISIONER_PASSWORD: ""
+      BUNDLED_CA_MAX_CERT_DAYS: "${BUNDLED_CA_MAX_CERT_DAYS:-}"
       BUNDLED_CA_CONNECTION: /run/step-ui-ca/connection.json
     volumes:
       - *ca-ui-data

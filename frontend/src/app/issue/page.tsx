@@ -5,11 +5,13 @@
 
 import { useEffect, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { certificateApi, IssueRequest } from '@/lib/api'
+import { certificateApi, IssueRequest, publicApiEndpoint } from '@/lib/api'
 import { Shield, Download, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { downloadBase64File } from '@/lib/utils'
 import Link from 'next/link'
+import TerminalDownload, { type TerminalTicket } from '@/components/TerminalDownload'
+import ValidityOptions from '@/components/ValidityOptions'
 import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
 interface FormData {
@@ -23,6 +25,9 @@ interface FormData {
 }
 
 export default function IssueCertificate() {
+  const [terminalEndpoint, setTerminalEndpoint] = useState('')
+  const [prepareTerminal, setPrepareTerminal] = useState(true)
+  const [maxDays, setMaxDays] = useState<number>()
   const [loading, setLoading] = useState(false)
   const [defaultDNSSuffix, setDefaultDNSSuffix] = useState('')
   const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
@@ -30,11 +35,13 @@ export default function IssueCertificate() {
     data: string
     filename: string
     mime_type: string
+    terminal?: TerminalTicket
+    requestedTerminal: boolean
     format: 'pem' | 'pfx'
   } | null>(null)
 
   const [downloaded, setDownloaded] = useState(false)
-  const warning = downloadData && !downloaded ? 'Download the bundle before leaving. It contains your only copy of the private key.' : null
+  const warning = downloadData && !downloaded ? 'Save the bundle before leaving to keep your browser copy of the private key.' : null
   useRegisterNavigationGuard(warning)
 
   const {
@@ -61,6 +68,7 @@ export default function IssueCertificate() {
     const loadIssuanceDefaults = async () => {
       try {
         const settings = await certificateApi.getCASettings()
+        setMaxDays(settings.max_validity_days)
         setDefaultDNSSuffix(settings.default_dns_suffix || '')
         setAppendDNSSuffix(settings.append_dns_suffix || false)
         if (!getFieldState('retain_certificate').isDirty) {
@@ -71,6 +79,11 @@ export default function IssueCertificate() {
       }
     }
 
+    if (window.location.protocol === 'https:') {
+      publicApiEndpoint('api/terminal-download').then(endpoint => {
+        if (new URL(endpoint).protocol === 'https:') setTerminalEndpoint(endpoint)
+      }).catch(() => { /* The browser download still works with a split or unavailable API. */ })
+    }
     loadIssuanceDefaults()
   }, [getFieldState, setValue])
 
@@ -90,7 +103,8 @@ export default function IssueCertificate() {
 
       const request: IssueRequest = {
         cn,
-        sans,
+        terminal_download: Boolean(terminalEndpoint && prepareTerminal),
+        sans: sans.length ? Array.from(new Set([cn, ...sans])) : [],
         not_after_days: data.not_after_days,
         key_type: data.key_type,
         format: data.format,
@@ -100,7 +114,7 @@ export default function IssueCertificate() {
 
       const response = await certificateApi.issueCertificate(request)
       setDownloaded(false)
-      setDownloadData({ ...response.download, format: request.format })
+      setDownloadData({ ...response.download, requestedTerminal: Boolean(request.terminal_download), format: request.format })
       toast.success('Certificate issued successfully!')
     } catch (error: any) {
       console.error('Failed to issue certificate:', error)
@@ -202,18 +216,13 @@ export default function IssueCertificate() {
             {/* Validity Period */}
             <div>
               <label htmlFor="not_after_days" className="block text-sm font-medium text-gray-700">
-                Validity Period (Days)
+                Validity Period (Days){maxDays !== undefined && ` · CA maximum: ${maxDays} whole days`}
               </label>
               <select
                 {...register('not_after_days', { valueAsNumber: true })}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <option value={0}>CA default</option>
-                <option value={1}>1 day</option>
-                <option value={30}>30 days</option>
-                <option value={90}>90 days</option>
-                <option value={180}>180 days</option>
-                <option value={365}>1 year</option>
+                <ValidityOptions maxDays={maxDays} />
               </select>
             </div>
 
@@ -267,8 +276,12 @@ export default function IssueCertificate() {
             {/* Submit Button */}
               <label className="flex items-start gap-2 text-sm text-gray-700 mb-4">
                 <input type="checkbox" {...register('retain_certificate')} className="mt-1" />
-                <span>Retain public certificate and intermediate-chain PEM for later download. Private keys and PFX bundles are never retained.</span>
+                <span>Retain public certificate and intermediate-chain PEM for later download. The inventory stores only public certificates and chains.</span>
               </label>
+            {terminalEndpoint ? <label className="mb-4 flex items-start gap-2 text-sm text-gray-700">
+              <input type="checkbox" className="mt-1" checked={prepareTerminal} onChange={event => setPrepareTerminal(event.target.checked)} />
+              <span>Prepare a one-time terminal download (valid for 5 minutes).</span>
+            </label> : <p className="mb-4 text-sm text-gray-600">Open the UI and API over HTTPS to enable one-time terminal downloads.</p>}
             <div className="flex justify-end space-x-3">
               <Link
                 href="/"
@@ -309,6 +322,12 @@ export default function IssueCertificate() {
                 Download Certificate Bundle
               </button>
             </div>
+            <p className="mt-2 text-sm text-gray-700">You can download the browser copy again until you leave or refresh this result.</p>
+            {downloadData.terminal && <TerminalDownload key={downloadData.terminal.expires_at}
+              endpoint={terminalEndpoint} ticket={downloadData.terminal} filename={downloadData.filename} />}
+            {downloadData.requestedTerminal && !downloadData.terminal && <p role="status" className="mt-2 text-sm text-gray-700">
+              A terminal command is unavailable for this bundle. Save the ZIP using the browser download.
+            </p>}
             <div className="mt-4 p-4 bg-green-100 rounded-md">
               <h4 className="text-sm font-medium text-green-800 mb-2">Installation Instructions:</h4>
               <ul className="text-sm text-green-700 space-y-1">

@@ -19,6 +19,7 @@ import (
 	"step-ca-webui/internal/config"
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/settings"
+	"step-ca-webui/internal/uitls"
 )
 
 func main() {
@@ -105,8 +106,24 @@ func main() {
 	// Setup routes
 	handlers.SetBearerToken(cfg.APIAuthToken)
 	trust := catrust.New(cfg.CAURL, cfg.CARootFingerprint)
+	r.GET("/roots.pem", func(c *gin.Context) {
+		roots, err := trust.RootsPEM(c.Request.Context())
+		if err != nil {
+			log.Printf("Fetch public CA roots: %v", err)
+			c.String(http.StatusBadGateway, "Could not retrieve verified roots from the configured Step CA.")
+			return
+		}
+		c.Header("Content-Disposition", `attachment; filename="roots.pem"`)
+		c.Header("Cache-Control", "no-store")
+		c.Data(http.StatusOK, "application/x-pem-file", roots)
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
+		if err := uitls.Start(ctx, dir, os.Getenv("STEP_UI_TLS_HOST"), stepClient, trust); err != nil {
+			log.Fatalf("Prepare UI HTTPS: %v", err)
+		}
+	}
 	var extensions []api.RouteExtension
 	store, err := settings.Open(database.DB, cfg.SettingsKeyFile, filepath.Dir(cfg.DBPath))
 	if err != nil {

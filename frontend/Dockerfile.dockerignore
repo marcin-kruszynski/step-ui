@@ -1,0 +1,24 @@
+**
+!VERSION
+!scripts/image-info.sh
+!.git/HEAD
+!.git/refs/heads/**
+!.git/packed-refs
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/next.config.js
+!frontend/postcss.config.js
+!frontend/tailwind.config.js
+!frontend/tsconfig.json
+!frontend/public/**
+!frontend/src/**
+
+# The service directory is also a supported standalone build context.
+!package.json
+!package-lock.json
+!next.config.js
+!postcss.config.js
+!tailwind.config.js
+!tsconfig.json
+!public/**
+!src/**

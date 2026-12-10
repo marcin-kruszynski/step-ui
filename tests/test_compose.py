@@ -82,7 +82,7 @@ class ComposeTests(unittest.TestCase):
             self.assertEqual(str(published["published"]), expected)
             self.assertEqual(published["target"], 443)
             self.assertEqual(services["backend"]["environment"]["STEP_UI_PUBLISHED_HTTPS"],
-                             extra.get("STEP_UI_HTTPS_BIND", expected))
+                             extra.get("STEP_UI_HTTPS_BIND", "127.0.0.1:" + expected))
 
     def test_explicit_browser_urls_take_precedence(self):
         explicit = "https://ui.example.test"
@@ -112,7 +112,7 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(ui["environment"]["API_URL"], "/")
         self.assertEqual(api["environment"]["STEP_UI_ORIGIN"], "https://ui.example.test")
         self.assertEqual(api["environment"]["STEP_UI_ORIGIN_EXPLICIT"], "")
-        self.assertEqual(api["environment"]["STEP_UI_PUBLISHED_HTTPS"], "443")
+        self.assertEqual(api["environment"]["STEP_UI_PUBLISHED_HTTPS"], "127.0.0.1:443")
         self.assertEqual(set(api["networks"]), {"proxy_net", "ca_egress"})
         self.assertEqual(set(ui["networks"]), {"frontend_net"})
         proxy = services["caddy"]["networks"]
@@ -143,10 +143,23 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual((published["host_ip"], int(published["published"])), ("127.0.0.1", 8443))
         self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], origin)
 
-    def test_https_requires_a_hostname_even_with_an_explicit_origin(self):
-        with self.assertRaises(subprocess.CalledProcessError) as failure:
-            render("docker-compose.https.yml", STEP_UI_ORIGIN="https://ui.example.test")
-        self.assertIn("STEP_UI_HOST", failure.exception.stderr)
+    def test_default_https_uses_localhost_and_managed_tls(self):
+        services = render("docker-compose.https.yml")["services"]
+        self.assertEqual(services["caddy"]["environment"]["STEP_UI_HOST"], "localhost")
+        self.assertEqual(services["caddy"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(services["backend"]["depends_on"]["init-tls"]["condition"],
+                         "service_completed_successfully")
+        self.assertTrue(next(v for v in services["caddy"]["volumes"] if v["source"] == "proxy-certs")["read_only"])
+        self.assertEqual(services["init-tls"]["network_mode"], "none")
+
+    def test_lan_bind_with_bundled_ca_inherits_ui_host(self):
+        services = render("docker-compose.https.yml", "docker-compose.ca.yml",
+                          STEP_UI_BIND_ADDRESS="0.0.0.0", STEP_UI_HOST="192.0.2.10")["services"]
+        for name in ("step-ca", "caddy"):
+            self.assertEqual(services[name]["ports"][0]["host_ip"], "0.0.0.0")
+        for name in ("frontend", "backend"):
+            self.assertFalse(services[name].get("ports"))
+        self.assertEqual(services["backend"]["environment"]["CA_PUBLIC_URL"], "https://192.0.2.10:9000")
 
     def test_https_ticket_and_backend_share_origin_inputs(self):
         explicit = "https://public.example.test"
@@ -159,7 +172,7 @@ class ComposeTests(unittest.TestCase):
                 self.assertEqual(frontend[key], backend[key])
             self.assertEqual(backend["STEP_UI_ORIGIN"], explicit if overrides else "https://internal.example.test")
             self.assertEqual(bool(backend["STEP_UI_ORIGIN_EXPLICIT"]), bool(overrides))
-            self.assertEqual(backend["STEP_UI_PUBLISHED_HTTPS"], "9443")
+            self.assertEqual(backend["STEP_UI_PUBLISHED_HTTPS"], "127.0.0.1:9443")
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash on POSIX")
     def test_setup_renders_https_with_a_site_override_from_outside_project(self):
