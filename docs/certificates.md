@@ -1,0 +1,27 @@
+# Certificate downloads and renewal
+
+## Choose how to deliver the key
+
+Use **Issue Certificate** when Step UI should generate the keypair. Choose RSA 2048 or EC P-256, enter the names that clients use, and select a lifetime allowed by the CA. **CA default** asks the CA to apply its normal lifetime.
+
+| Target | What to use |
+| --- | --- |
+| Web server that accepts PEM | Download the ZIP. Install `fullchain.pem` with `privkey.pem`. The ZIP also contains the individual leaf, intermediate chain and installation instructions. |
+| Appliance that imports PKCS#12 | Select **PFX/PKCS#12 Bundle**, set a password, and import `cert.p12` from the ZIP using that password. The private key is inside the PFX. |
+| Device that already has its own key | Open **Sign CSR**. Paste or upload its PEM certificate signing request, select the lifetime, and download the signed certificate and chain. The device keeps its key. |
+
+**Save the issuance bundle before closing or refreshing the page.** While the result is open, you can download the browser copy again. Select public certificate retention when issuing or signing to make the leaf and intermediate-chain PEM available later in Inventory. Administrators can set the retention default in **Settings → Certificate Issuance Defaults**.
+
+## Download once from a terminal
+
+1. Open Step UI over HTTPS with an HTTPS API endpoint. Select **Prepare a one-time terminal download** before issuing the certificate.
+2. Under **Download from a terminal**, select Linux, macOS or Windows (PowerShell). Copy the command and run it on the destination machine. It needs curl 7.83 or later, network access to the endpoint and trust in its TLS certificate.
+3. Protect the command and its shell history entry like a password. The first authorized request consumes the download, even if the transfer is interrupted. The backend holds the encrypted ZIP in memory for up to five minutes from issuance. Restarting the backend invalidates the command. If the transfer fails, save the browser copy while the result is still open.
+
+## Renew, revoke or archive
+
+In **Inventory**, find the hostname and open its details to check the serial and expiry. Renewing a server-generated keypair creates a new inventory row and downloads a replacement PEM bundle. For a device-managed key, submit a fresh CSR. Install and test the replacement before revoking the old serial.
+
+Step CA confirms revocation. With its default passive revocation policy, revoking a serial blocks future renewal. Immediate rejection by clients requires a revocation list and clients configured to consult it.
+
+Archive expired or revoked records to remove them from the active inventory and expiry checks. Restore a record from **Archive** to return it to Inventory. Archiving and restoring affect the inventory listing only.
