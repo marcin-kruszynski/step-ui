@@ -3,12 +3,13 @@
 // 2026-11-14: Add optional public PEM retention and authenticated historical downloads.
 // 2026-11-14: REV03 - Default public certificate retention from saved CA settings; preserve user overrides.
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { certificateApi, SignCSRRequest } from '@/lib/api'
+import { certificateApi, type CASettings, SignCSRRequest } from '@/lib/api'
 import { FileText, Upload, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
+import IssuanceDefaults from '@/components/IssuanceDefaults'
 import ValidityOptions from '@/components/ValidityOptions'
 import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
@@ -19,7 +20,12 @@ interface FormData {
 }
 
 export default function SignCSR() {
-  const [maxDays, setMaxDays] = useState<number>()
+  return <IssuanceDefaults>{settings => <SignCSRForm settings={settings} />}</IssuanceDefaults>
+}
+
+function SignCSRForm({ settings }: { settings: CASettings | null }) {
+  const maxDays = settings?.max_validity_days
+  const defaultDays = settings?.default_validity_days ?? 0
   const [loading, setLoading] = useState(false)
   const [certData, setCertData] = useState<{
     cert_pem: string
@@ -34,31 +40,14 @@ export default function SignCSR() {
     register,
     handleSubmit,
     setValue,
-    getFieldState,
     formState: { errors },
   } = useForm<FormData>({
     defaultValues: {
       csr_pem: '',
-      not_after_days: 0,
-      retain_certificate: false,
+      not_after_days: defaultDays,
+      retain_certificate: settings?.retain_certificates ?? false,
     },
   })
-
-  useEffect(() => {
-    const loadRetentionDefault = async () => {
-      try {
-        const settings = await certificateApi.getCASettings()
-        setMaxDays(settings.max_validity_days)
-        if (!getFieldState('retain_certificate').isDirty) {
-          setValue('retain_certificate', settings.retain_certificates === true)
-        }
-      } catch (error) {
-        console.error('Failed to load certificate retention default:', error)
-      }
-    }
-
-    loadRetentionDefault()
-  }, [getFieldState, setValue])
 
   const onSubmit = async (data: FormData) => {
     if (warning && !window.confirm(warning + ". Replace these files?")) return
@@ -179,10 +168,11 @@ MIIB...
                 Validity Period (Days){maxDays !== undefined && ` · CA maximum: ${maxDays} whole days`}
               </label>
               <select
+                id="not_after_days"
                 {...register('not_after_days', { valueAsNumber: true })}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <ValidityOptions maxDays={maxDays} />
+                <ValidityOptions maxDays={maxDays} defaultDays={defaultDays} />
               </select>
             </div>
 

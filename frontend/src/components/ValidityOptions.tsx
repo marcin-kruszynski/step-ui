@@ -1,5 +1,6 @@
-export default function ValidityOptions({ maxDays }: { maxDays?: number }) {
+export default function ValidityOptions({ maxDays, defaultDays }: { maxDays?: number; defaultDays: number }) {
   const days = [1, 30, 90, 180, 365]
+  if (defaultDays > 0 && !days.includes(defaultDays)) days.push(defaultDays)
   if (maxDays && !days.includes(maxDays)) days.push(maxDays)
   return <>
     <option value={0}>CA default</option>

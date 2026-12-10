@@ -37,7 +37,7 @@ type IssueRequest struct {
 	CN                string   `json:"cn" binding:"required"`
 	SANs              []string `json:"sans"`
 	NotAfterDays      int      `json:"not_after_days" binding:"gte=0,lte=106751"`
-	KeyType           string   `json:"key_type" binding:"omitempty,oneof=ec-p384 ec-p256 rsa-3072 rsa-2048 ml-dsa-44 ml-dsa-65 ml-dsa-87"`
+	KeyType           string   `json:"key_type"`
 	Format            string   `json:"format"` // pem, pfx
 	PFXPassword       string   `json:"pfx_password,omitempty"`
 	RetainCertificate bool     `json:"retain_certificate"`
@@ -120,6 +120,9 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	}
 	if req.KeyType == "" {
 		req.KeyType = step.DefaultKeyType
+	} else if !step.SupportedKeyType(req.KeyType) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported certificate key type"})
+		return
 	}
 
 	if !h.validDuration(c, req.NotAfterDays) {
@@ -478,10 +481,12 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 }
 
 type UpdateCASettingsRequest struct {
-	DefaultDNSSuffix   string `json:"default_dns_suffix"`
-	AppendDNSSuffix    bool   `json:"append_dns_suffix"`
-	RetainCertificates bool   `json:"retain_certificates"`
-	RetainPrivateKeys  bool   `json:"retain_private_keys"`
+	DefaultKeyType      *string `json:"default_key_type"`
+	DefaultValidityDays *int    `json:"default_validity_days" binding:"omitempty,gte=0,lte=106751"`
+	DefaultDNSSuffix    string  `json:"default_dns_suffix"`
+	AppendDNSSuffix     bool    `json:"append_dns_suffix"`
+	RetainCertificates  bool    `json:"retain_certificates"`
+	RetainPrivateKeys   bool    `json:"retain_private_keys"`
 }
 
 // GetCASettings returns CA configuration and persisted UI preferences
@@ -492,9 +497,19 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 		return
 	}
 
+	h.respondCASettings(c, preferences)
+}
+
+func (h *Handlers) respondCASettings(c *gin.Context, preferences *db.CASettings) {
+	keyType := preferences.DefaultKeyType
+	if keyType == "" {
+		keyType = step.DefaultKeyType
+	}
 	settings := gin.H{
-		"ca_url":           h.stepClient.PublicURL,
-		"root_fingerprint": h.stepClient.CARootFingerprint,
+		"default_key_type":      keyType,
+		"default_validity_days": preferences.DefaultValidityDays,
+		"ca_url":                h.stepClient.PublicURL,
+		"root_fingerprint":      h.stepClient.CARootFingerprint,
 		"acme_directories": []string{
 			h.stepClient.PublicURL + "/acme/acme/directory",
 		},
@@ -505,7 +520,11 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 	}
 
 	if h.stepClient.MaxDuration > 0 {
-		settings["max_validity_days"] = int64(h.stepClient.MaxDuration / (24 * time.Hour))
+		maxDays := int(h.stepClient.MaxDuration / (24 * time.Hour))
+		settings["max_validity_days"] = maxDays
+		if preferences.DefaultValidityDays > maxDays {
+			settings["default_validity_days"] = 0
+		}
 	}
 	c.JSON(http.StatusOK, settings)
 }
@@ -529,6 +548,19 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 		return
 	}
 
+	if request.DefaultKeyType != nil {
+		if !step.SupportedKeyType(*request.DefaultKeyType) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported default key type"})
+			return
+		}
+		preferences.DefaultKeyType = *request.DefaultKeyType
+	}
+	if request.DefaultValidityDays != nil {
+		if !h.validDuration(c, *request.DefaultValidityDays) {
+			return
+		}
+		preferences.DefaultValidityDays = *request.DefaultValidityDays
+	}
 	preferences.DefaultDNSSuffix = strings.Trim(strings.TrimSpace(request.DefaultDNSSuffix), ".")
 	preferences.AppendDNSSuffix = request.AppendDNSSuffix
 	preferences.RetainCertificates = request.RetainCertificates
@@ -544,12 +576,7 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"default_dns_suffix":  preferences.DefaultDNSSuffix,
-		"append_dns_suffix":   preferences.AppendDNSSuffix,
-		"retain_certificates": preferences.RetainCertificates,
-		"retain_private_keys": false,
-	})
+	h.respondCASettings(c, preferences)
 }
 
 // Health check endpoint

@@ -81,17 +81,16 @@ export interface CertBundle {
   mime_type: string
 }
 
-export interface CASettings {
+export interface CASettings extends UpdateCASettingsRequest {
   max_validity_days?: number
   ca_url: string
   root_fingerprint: string
   acme_directories: string[]
-  default_dns_suffix: string
-  append_dns_suffix: boolean
-  retain_certificates: boolean
 }
 
 export interface UpdateCASettingsRequest {
+  default_key_type: IssueRequest['key_type']
+  default_validity_days: number
   default_dns_suffix: string
   append_dns_suffix: boolean
   retain_certificates: boolean
@@ -251,13 +250,13 @@ export const certificateApi = {
 
   // Get CA settings
   getCASettings: async () => {
-    const response = await api.get('/api/settings/ca')
+    const response = await api.get<CASettings>('/api/settings/ca')
     return response.data
   },
 
   // Update CA UI preferences
   updateCASettings: async (data: UpdateCASettingsRequest) => {
-    const response = await api.put('/api/settings/ca', data)
+    const response = await api.put<CASettings>('/api/settings/ca', data)
     return response.data
   },
 
