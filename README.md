@@ -62,6 +62,12 @@ PROVISIONER_PASSWORD=your_provisioner_password
 - `PROVISIONER_NAME`: Your provisioner name
 - `PROVISIONER_PASSWORD`: Your provisioner password
 
+The frontend reads `API_URL` when its server runs. Set it to the backend URL
+as seen by the browser. Use `/` when a reverse proxy serves the UI and API on
+the same origin. The local Compose and development defaults use
+`http://localhost:8080`. Recreate the frontend container after changing its
+environment. The existing `NEXT_PUBLIC_API_URL` setting also works.
+
 ### 3. Setup Step-CA Provisioner (if not already done)
 
 If you haven't created a provisioner for the UI yet, run this on your Step-CA server:
@@ -153,7 +159,7 @@ npm run dev
 
 ## Architecture
 
-- **Frontend**: Next.js 14 with TypeScript, TailwindCSS
+- **Frontend**: Next.js 15 with TypeScript, TailwindCSS
 - **Backend**: Go with Gin framework
 - **Database**: SQLite for certificate metadata and audit logs
 - **CA Integration**: Smallstep Step-CA via CLI

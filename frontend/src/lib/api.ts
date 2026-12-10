@@ -1,44 +1,29 @@
-import axios, { AxiosInstance } from 'axios'
+import axios from 'axios'
 
-// Create a function to get API client with dynamic baseURL
-let cachedApiUrl: string | null = null
+let apiUrl: Promise<string> | undefined
 
-async function getApiUrl(): Promise<string> {
-  if (cachedApiUrl) {
-    return cachedApiUrl
+function getApiUrl(): Promise<string> {
+  if (!apiUrl) {
+    apiUrl = fetch('/config', { cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) throw new Error(`Failed to fetch config: ${response.status}`)
+        const config = await response.json()
+        return config.apiUrl || '/'
+      })
+      .catch(error => {
+        apiUrl = undefined
+        throw error
+      })
   }
-
-  const response = await fetch('/config')
-  if (!response.ok) {
-    throw new Error(`Failed to fetch config: ${response.status}`)
-  }
-  const data = await response.json()
-  cachedApiUrl = data.apiUrl
-  return cachedApiUrl as string
+  return apiUrl
 }
 
-export async function createApiClient(): Promise<AxiosInstance> {
-  const apiUrl = await getApiUrl()
-  return axios.create({
-    baseURL: apiUrl,
-    headers: {
-      'Content-Type': 'application/json',
-    },
-  })
-}
-
-// Legacy export for backward compatibility (will be deprecated)
 const api = axios.create({
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  headers: { 'Content-Type': 'application/json' },
 })
 
-// Add interceptor to set baseURL dynamically
-api.interceptors.request.use(async (config: any) => {
-  if (!config.baseURL) {
-    config.baseURL = await getApiUrl()
-  }
+api.interceptors.request.use(async config => {
+  config.baseURL ??= await getApiUrl()
   return config
 })
 
@@ -81,15 +66,13 @@ export interface CASettings {
 export const certificateApi = {
   // Issue a new certificate
   issueCertificate: async (data: IssueRequest) => {
-    const client = await createApiClient()
-    const response = await client.post('/api/certs/issue', data)
+    const response = await api.post('/api/certs/issue', data)
     return response.data
   },
 
   // Sign a CSR
   signCSR: async (data: SignCSRRequest) => {
-    const client = await createApiClient()
-    const response = await client.post('/api/certs/sign-csr', data)
+    const response = await api.post('/api/certs/sign-csr', data)
     return response.data
   },
 
@@ -99,43 +82,37 @@ export const certificateApi = {
     offset?: number
     status?: string
   }) => {
-    const client = await createApiClient()
-    const response = await client.get('/api/certs', { params })
+    const response = await api.get('/api/certs', { params })
     return response.data
   },
 
   // Get a specific certificate
   getCertificate: async (id: string) => {
-    const client = await createApiClient()
-    const response = await client.get(`/api/certs/${id}`)
+    const response = await api.get(`/api/certs/${id}`)
     return response.data
   },
 
   // Renew a certificate
   renewCertificate: async (id: string) => {
-    const client = await createApiClient()
-    const response = await client.post(`/api/certs/${id}/renew`)
+    const response = await api.post(`/api/certs/${id}/renew`)
     return response.data
   },
 
   // Revoke a certificate
   revokeCertificate: async (id: string) => {
-    const client = await createApiClient()
-    const response = await client.post(`/api/certs/${id}/revoke`)
+    const response = await api.post(`/api/certs/${id}/revoke`)
     return response.data
   },
 
   // Get CA settings
   getCASettings: async () => {
-    const client = await createApiClient()
-    const response = await client.get('/api/settings/ca')
+    const response = await api.get('/api/settings/ca')
     return response.data
   },
 
   // Health check
   health: async () => {
-    const client = await createApiClient()
-    const response = await client.get('/health')
+    const response = await api.get('/health')
     return response.data
   },
 }

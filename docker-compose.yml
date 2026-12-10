@@ -20,7 +20,7 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8080
+      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:8080}}
     depends_on:
       - backend
     restart: unless-stopped
