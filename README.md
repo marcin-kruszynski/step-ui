@@ -108,6 +108,26 @@ docker compose up -d
 5. Click "Issue Certificate"
 6. Download the certificate bundle
 
+The default validity comes from the CA policy. Longer periods require a
+provisioner that allows them.
+
+### Renew or revoke a certificate
+
+Renewing a server-generated key creates a separate inventory record and
+downloads a new PEM bundle. Install the replacement before revoking the old
+serial. For a client-managed key, submit a fresh CSR. Revocation is confirmed
+by step-ca. With the default passive revocation policy it prevents future
+renewals. Immediate rejection by relying clients requires a revocation list
+and clients that consult it.
+
+On upgrade, keep a backup of the SQLite database. Records from releases
+without serial tracking require manual revocation using the original
+certificate. Historical local revocations without a serial appear as
+`unverified`. Older forks used both hexadecimal and decimal serials. If a
+legacy value contains digits only, the API reports a conflict. An operator
+who has verified the encoding against the original certificate can set the
+row's `serial_format` to `decimal` or `hex` in SQLite and retry.
+
 ### Sign a CSR
 
 1. Navigate to "Sign CSR" in the navigation menu

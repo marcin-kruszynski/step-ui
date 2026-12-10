@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { certificateApi, Certificate } from '@/lib/api'
-import { formatDate, getDaysUntilExpiry, getExpiryStatus } from '@/lib/utils'
+import { downloadBase64File, formatDate, getDaysUntilExpiry, getExpiryStatus } from '@/lib/utils'
 import { Shield, AlertTriangle, CheckCircle, Clock, Search, Filter, Download, RotateCcw, X } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
@@ -32,8 +32,9 @@ export default function Inventory() {
 
   const handleRenew = async (cert: Certificate) => {
     try {
-      await certificateApi.renewCertificate(cert.id)
-      toast.success('Certificate renewed successfully!')
+      const { download } = await certificateApi.renewCertificate(cert.id)
+      downloadBase64File(download.data, download.filename, download.mime_type)
+      toast.success('Renewed bundle downloaded. Both certificates are in inventory.')
       loadCertificates()
     } catch (error: any) {
       console.error('Failed to renew certificate:', error)
@@ -42,7 +43,7 @@ export default function Inventory() {
   }
 
   const handleRevoke = async (cert: Certificate) => {
-    if (!confirm(`Are you sure you want to revoke certificate for ${cert.cn}?`)) {
+    if (!confirm(`Are you sure you want to revoke certificate for ${cert.cn} (serial ${cert.serial || "unavailable"})?`)) {
       return
     }
 
@@ -85,7 +86,7 @@ export default function Inventory() {
 
   const filteredCertificates = certificates.filter((cert: Certificate) => {
     const matchesSearch = cert.cn.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      cert.sans.some((san: string) => san.toLowerCase().includes(searchTerm.toLowerCase()))
+      cert.sans?.some((san: string) => san.toLowerCase().includes(searchTerm.toLowerCase()))
     const matchesStatus = !statusFilter || cert.status === statusFilter
     return matchesSearch && matchesStatus
   })
@@ -149,6 +150,7 @@ export default function Inventory() {
                   <option value="active">Active</option>
                   <option value="revoked">Revoked</option>
                   <option value="expired">Expired</option>
+                  <option value="unverified">Unverified revocation</option>
                 </select>
               </div>
               <div className="flex items-end">
@@ -204,6 +206,7 @@ export default function Inventory() {
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div>
                         <div className="text-sm font-medium text-gray-900">{cert.cn}</div>
+                        {cert.serial && <div className="text-xs text-gray-500">Serial {cert.serial}</div>}
                         {cert.sans && cert.sans.length > 0 && (
                           <div className="text-sm text-gray-500">
                             {cert.sans.slice(0, 2).join(', ')}
@@ -233,13 +236,17 @@ export default function Inventory() {
                       <div className="flex space-x-2">
                         {cert.status === 'active' && (
                           <>
-                            <button
-                              onClick={() => handleRenew(cert)}
-                              className="text-blue-600 hover:text-blue-900"
-                              title="Renew Certificate"
-                            >
-                              <RotateCcw className="h-4 w-4" />
-                            </button>
+                            {cert.key_strategy === 'csr' ? (
+                              <Link href="/sign-csr" title="Renew with a new CSR" className="text-blue-600">Sign CSR</Link>
+                            ) : (
+                              <button
+                                onClick={() => handleRenew(cert)}
+                                className="text-blue-600 hover:text-blue-900"
+                                title="Renew Certificate"
+                              >
+                                <RotateCcw className="h-4 w-4" />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleRevoke(cert)}
                               className="text-red-600 hover:text-red-900"

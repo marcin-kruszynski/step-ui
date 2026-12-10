@@ -28,6 +28,7 @@ api.interceptors.request.use(async config => {
 })
 
 export interface Certificate {
+  serial: string
   id: string
   cn: string
   sans: string[]
