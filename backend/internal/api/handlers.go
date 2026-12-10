@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"step-ca-webui/internal/db"
@@ -13,12 +14,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"strings"
 )
 
 type Handlers struct {
-	db         *db.Database
-	stepClient *step.StepClient
+	sso         *SSOManager
+	bearerToken string
+	db          *db.Database
+	stepClient  *step.StepClient
 }
 
 func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
@@ -50,6 +52,7 @@ type CertResponse struct {
 	SANs                   []string   `json:"sans"`
 	NotAfter               time.Time  `json:"not_after"`
 	Status                 string     `json:"status"`
+	Owner                  string     `json:"owner"`
 	KeyStrategy            string     `json:"key_strategy"`
 	KeyType                string     `json:"key_type"`
 	CreatedAt              time.Time  `json:"created_at"`
@@ -95,7 +98,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	// Generate certificate using step CLI
 	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	if err != nil {
-		log.Printf("DEBUG [Handler]: IssueCertificate returned error: %v\n", err)
+		log.Printf("Issuance failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to issue certificate: %v", err)})
 		return
 	}
@@ -164,6 +167,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		SANs:        req.SANs,
 		NotAfter:    bundle.NotAfter,
 		Status:      "active",
+		Owner:       cert.OwnerUser,
 		KeyStrategy: "server",
 		KeyType:     req.KeyType,
 		CreatedAt:   cert.CreatedAt,
@@ -249,6 +253,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		SANs:        sans,
 		NotAfter:    bundle.NotAfter,
 		Status:      "active",
+		Owner:       cert.OwnerUser,
 		KeyStrategy: "csr",
 		CreatedAt:   cert.CreatedAt,
 		UpdatedAt:   cert.UpdatedAt,
@@ -302,7 +307,8 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 			CN:                     cert.CN,
 			SANs:                   sans,
 			NotAfter:               cert.NotAfter,
-			Status:                 cert.Status,
+			Status:                 cert.EffectiveStatus(time.Now()),
+			Owner:                  cert.OwnerUser,
 			KeyStrategy:            cert.KeyStrategy,
 			KeyType:                cert.KeyType,
 			CreatedAt:              cert.CreatedAt,
@@ -341,7 +347,8 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 		CN:                     cert.CN,
 		SANs:                   sans,
 		NotAfter:               cert.NotAfter,
-		Status:                 cert.Status,
+		Status:                 cert.EffectiveStatus(time.Now()),
+		Owner:                  cert.OwnerUser,
 		KeyStrategy:            cert.KeyStrategy,
 		KeyType:                cert.KeyType,
 		CreatedAt:              cert.CreatedAt,
@@ -366,7 +373,7 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		return
 	}
 
-	if cert.ArchivedAt != nil || cert.Status != "active" {
+	if cert.ArchivedAt != nil || cert.EffectiveStatus(time.Now()) != "active" {
 		c.JSON(http.StatusConflict, gin.H{"error": "Only active, unarchived certificates may be renewed"})
 		return
 	}
@@ -500,14 +507,7 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 
 // Health check endpoint
 func (h *Handlers) Health(c *gin.Context) {
-	// NEW VERSION WITH ROOT FINGERPRINT SUPPORT
-	fmt.Println("=== HEALTH ENDPOINT HIT ===")
-	response := map[string]interface{}{
-		"status":             "healthy-NEW",
-		"timestamp":          time.Now().Format(time.RFC3339),
-		"fingerprint_length": len(h.stepClient.CARootFingerprint),
-	}
-	c.JSON(http.StatusOK, response)
+	c.JSON(http.StatusOK, gin.H{"status": "healthy", "timestamp": time.Now().UTC(), "ca_root_fingerprint_configured": h.stepClient != nil && h.stepClient.CARootFingerprint != ""})
 }
 
 // 2026-10-24: List certificates manually moved into the archive.
@@ -545,7 +545,8 @@ func (h *Handlers) ListArchivedCertificates(c *gin.Context) {
 			CN:                     cert.CN,
 			SANs:                   sans,
 			NotAfter:               cert.NotAfter,
-			Status:                 cert.Status,
+			Status:                 cert.EffectiveStatus(time.Now()),
+			Owner:                  cert.OwnerUser,
 			KeyStrategy:            cert.KeyStrategy,
 			KeyType:                cert.KeyType,
 			CreatedAt:              cert.CreatedAt,
@@ -611,4 +612,25 @@ func (h *Handlers) RestoreCertificate(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Certificate restored", "id": id})
+}
+
+func (h *Handlers) CertificateSummary(c *gin.Context) {
+	var totals struct {
+		Total    int64 `json:"total"`
+		Active   int64 `json:"active"`
+		Expired  int64 `json:"expired"`
+		Expiring int64 `json:"expiring"`
+	}
+	now := time.Now().UTC()
+	err := h.db.DB.Model(&db.Certificate{}).Where("archived_at IS NULL").
+		Select(`COUNT(*) AS total,
+			COUNT(CASE WHEN status = 'active' AND julianday(not_after) > julianday(?) THEN 1 END) AS active,
+			COUNT(CASE WHEN status = 'expired' OR (status = 'active' AND julianday(not_after) <= julianday(?)) THEN 1 END) AS expired,
+			COUNT(CASE WHEN status = 'active' AND julianday(not_after) > julianday(?) AND julianday(not_after) <= julianday(?) THEN 1 END) AS expiring`,
+			now, now, now, now.Add(30*24*time.Hour)).Scan(&totals).Error
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not read certificate totals"})
+		return
+	}
+	c.JSON(http.StatusOK, totals)
 }

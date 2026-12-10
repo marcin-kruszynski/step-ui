@@ -1,18 +1,25 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
-
-	"step-ca-webui/internal/api"
-	"step-ca-webui/internal/config"
-	"step-ca-webui/internal/db"
-	"step-ca-webui/internal/step"
+	"path/filepath"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+
+	"step-ca-webui/internal/alerts"
+	"step-ca-webui/internal/api"
+	"step-ca-webui/internal/catrust"
+	"step-ca-webui/internal/config"
+	"step-ca-webui/internal/db"
+	"step-ca-webui/internal/settings"
+	"step-ca-webui/internal/step"
 )
 
 func main() {
@@ -24,6 +31,18 @@ func main() {
 	// Administrator CLI commands run independently of the HTTP server
 	// and do not require a connection to Step CA.
 	if len(os.Args) > 1 {
+		if os.Args[1] == "healthcheck" {
+			client := http.Client{Timeout: 3 * time.Second}
+			response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", config.Load().Port))
+			if err != nil {
+				log.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				log.Fatal(response.Status)
+			}
+			return
+		}
 		if os.Args[1] != "admin" {
 			log.Fatal("Unknown command. Available command: admin")
 		}
@@ -35,13 +54,6 @@ func main() {
 
 	// Load configuration
 	cfg := config.Load()
-
-	// DEBUG: Print configuration at startup
-	log.Printf("=== CONFIGURATION ===")
-	log.Printf("CA_URL: %s", cfg.CAURL)
-	log.Printf("CA_ROOT_FINGERPRINT: %s", cfg.CARootFingerprint)
-	log.Printf("PROVISIONER_NAME: %s", cfg.ProvisionerName)
-	log.Printf("====================")
 
 	// Initialize database
 	database, err := db.NewDatabase(cfg.DBPath)
@@ -57,13 +69,16 @@ func main() {
 		cfg.ProvisionerPassword,
 	)
 
-	log.Printf("StepClient initialized with fingerprint: %s", stepClient.CARootFingerprint)
+	if err := bootstrapAdmin(database, cfg); err != nil {
+		log.Fatalf("Bootstrap local administrator: %v", err)
+	}
 
 	// Initialize handlers
 	handlers := api.NewHandlers(database, stepClient)
 
 	// Setup Gin router
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}), gin.Recovery())
 
 	// Do not trust client-supplied forwarding headers.
 	// Proxy trust must be explicitly configured before using
@@ -86,11 +101,29 @@ func main() {
 	}
 
 	// Setup routes
-	trustedOrigin := os.Getenv("STEP_UI_ORIGIN")
-	if trustedOrigin == "" {
-		trustedOrigin = "http://localhost:3000"
+	handlers.SetBearerToken(cfg.APIAuthToken)
+	trust := catrust.New(cfg.CAURL, cfg.CARootFingerprint)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var extensions []api.RouteExtension
+	store, err := settings.Open(database.DB, cfg.SettingsKeyFile, filepath.Dir(cfg.DBPath))
+	if err != nil {
+		log.Printf("SSO and alerts unavailable. Check SETTINGS_KEY_FILE or restore the original settings.key: %v", err)
+	} else {
+		if message := api.ImportSSOFromEnv(store, cfg); message != "" {
+			log.Print(message)
+		}
+		sso := api.NewSSOManager(store, trust, cfg.CORSAllowedOrigin)
+		sso.Reload()
+		handlers.SetSSO(sso)
+		notifications, err := alerts.New(database, store, trust, cfg.CORSAllowedOrigin)
+		if err != nil {
+			log.Fatalf("Open expiry alerts: %v", err)
+		}
+		notifications.Start(ctx)
+		extensions = append(extensions, notifications.Routes())
 	}
-	api.SetupRoutes(r, handlers, trustedOrigin)
+	api.SetupRoutes(r, handlers, cfg.CORSAllowedOrigin, extensions...)
 
 	// Start server
 	log.Printf("Starting server on port %d", cfg.Port)

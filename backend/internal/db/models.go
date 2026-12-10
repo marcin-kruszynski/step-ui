@@ -43,3 +43,10 @@ type CASettings struct {
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }
+
+func (c Certificate) EffectiveStatus(now time.Time) string {
+	if c.Status == "active" && !now.Before(c.NotAfter) {
+		return "expired"
+	}
+	return c.Status
+}
