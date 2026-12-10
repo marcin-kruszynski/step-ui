@@ -47,6 +47,11 @@ func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPasswor
 
 const DefaultKeyType = "ec-p384"
 
+func SupportedKeyType(keyType string) bool {
+	_, err := keyArguments(keyType)
+	return keyType != "" && err == nil
+}
+
 func keyArguments(keyType string) ([]string, error) {
 	switch keyType {
 	case "", DefaultKeyType:

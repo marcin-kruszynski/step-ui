@@ -32,16 +32,18 @@ type AuditEvent struct {
 }
 
 type CASettings struct {
-	ID                 uint      `gorm:"primaryKey" json:"id"`
-	CAURL              string    `json:"ca_url"`
-	RootFingerprint    string    `json:"root_fingerprint"`
-	ACMEDirectories    []string  `gorm:"type:text" json:"acme_directories"` // JSON array
-	DefaultDNSSuffix   string    `json:"default_dns_suffix"`
-	AppendDNSSuffix    bool      `json:"append_dns_suffix"`
-	RetainCertificates bool      `json:"retain_certificates"`
-	RetainPrivateKeys  bool      `json:"retain_private_keys"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                  uint      `gorm:"primaryKey" json:"id"`
+	CAURL               string    `json:"ca_url"`
+	RootFingerprint     string    `json:"root_fingerprint"`
+	ACMEDirectories     []string  `gorm:"type:text" json:"acme_directories"` // JSON array
+	DefaultKeyType      string    `json:"default_key_type"`
+	DefaultValidityDays int       `json:"default_validity_days"`
+	DefaultDNSSuffix    string    `json:"default_dns_suffix"`
+	AppendDNSSuffix     bool      `json:"append_dns_suffix"`
+	RetainCertificates  bool      `json:"retain_certificates"`
+	RetainPrivateKeys   bool      `json:"retain_private_keys"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 func (c Certificate) EffectiveStatus(now time.Time) string {

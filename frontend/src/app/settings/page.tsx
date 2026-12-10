@@ -1,8 +1,9 @@
 // 2026-11-14: REV01 - Preserve existing production retention preferences during v1.1 download integration; no behavioral changes.
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { certificateApi, CASettings } from '@/lib/api'
+import KeyTypeOptions from '@/components/KeyTypeOptions'
 import { Copy } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
@@ -18,48 +19,41 @@ export default function Settings() {
   const canEdit = admin?.role === 'admin'
   const [settings, setSettings] = useState<CASettings | null>(null)
   const [loading, setLoading] = useState(true)
+  const [defaultKeyType, setDefaultKeyType] = useState<CASettings['default_key_type']>('ec-p384')
+  const [defaultDays, setDefaultDays] = useState('')
   const [defaultDNSSuffix, setDefaultDNSSuffix] = useState('')
   const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
   const [retainCertificates, setRetainCertificates] = useState(false)
   const [savingIssuanceDefaults, setSavingIssuanceDefaults] = useState(false)
 
-  const loadSettings = async () => {
-    try {
-      const response = await certificateApi.getCASettings()
-      setSettings(response)
-      setDefaultDNSSuffix(response.default_dns_suffix || '')
-      setAppendDNSSuffix(response.append_dns_suffix || false)
-      setRetainCertificates(response.retain_certificates || false)
-    } catch (error) {
-      console.error('Failed to load CA settings:', error)
-      toast.error('Failed to load CA settings')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const applySettings = useCallback((response: CASettings) => {
+    setSettings(response)
+    setDefaultKeyType(response.default_key_type)
+    setDefaultDays(response.default_validity_days ? String(response.default_validity_days) : '')
+    setDefaultDNSSuffix(response.default_dns_suffix)
+    setAppendDNSSuffix(response.append_dns_suffix)
+    setRetainCertificates(response.retain_certificates)
+  }, [])
 
   useEffect(() => {
-    loadSettings()
-  }, [])
+    certificateApi.getCASettings().then(applySettings).catch(error => {
+      console.error('Failed to load CA settings:', error)
+      toast.error('Failed to load CA settings')
+    }).finally(() => setLoading(false))
+  }, [applySettings])
 
   const saveIssuanceDefaults = async () => {
     setSavingIssuanceDefaults(true)
     try {
       const response = await certificateApi.updateCASettings({
+        default_key_type: defaultKeyType,
+        default_validity_days: Number(defaultDays),
         default_dns_suffix: defaultDNSSuffix,
         append_dns_suffix: appendDNSSuffix,
         retain_certificates: retainCertificates,
       })
 
-      setDefaultDNSSuffix(response.default_dns_suffix)
-      setAppendDNSSuffix(response.append_dns_suffix)
-      setRetainCertificates(response.retain_certificates)
-      setSettings(current => current ? {
-        ...current,
-        default_dns_suffix: response.default_dns_suffix,
-        append_dns_suffix: response.append_dns_suffix,
-        retain_certificates: response.retain_certificates,
-      } : current)
+      applySettings(response)
 
       toast.success('Certificate issuance defaults saved!')
     } catch (error: any) {
@@ -172,7 +166,30 @@ export default function Settings() {
                 Optional conveniences for issuing certificates. These settings do not change the CA itself.
               </p>
             </div>
-            <div className="p-6 space-y-4">
+            <form className="p-6 space-y-4" onSubmit={event => {
+              event.preventDefault()
+              if (canEdit && settings && !savingIssuanceDefaults) void saveIssuanceDefaults()
+            }}>
+              <div>
+                <label htmlFor="default_key_type" className="block text-sm font-medium text-gray-700">Default Key Type</label>
+                <select id="default_key_type" disabled={!canEdit} value={defaultKeyType}
+                  onChange={event => setDefaultKeyType(event.target.value as CASettings['default_key_type'])}
+                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                  <KeyTypeOptions />
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="default_validity_days" className="block text-sm font-medium text-gray-700">Default Validity (Days)</label>
+                <input id="default_validity_days" type="number" min={1} max={settings?.max_validity_days ?? 106751}
+                  disabled={!canEdit || settings?.max_validity_days === 0} value={defaultDays} placeholder="CA default"
+                  aria-describedby="validity-help" onChange={event => setDefaultDays(event.target.value)}
+                  className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm" />
+                <p id="validity-help" className="mt-1 text-sm text-gray-500">
+                  Leave blank to use the CA default.{settings?.max_validity_days !== undefined && ` CA maximum: ${settings.max_validity_days} whole days.`}
+                </p>
+              </div>
+
               <div>
                 <label htmlFor="default_dns_suffix" className="block text-sm font-medium text-gray-700">
                   Default DNS Suffix
@@ -240,15 +257,14 @@ export default function Settings() {
 
               <div>
                 {canEdit && (<button
-                  type="button"
-                  onClick={saveIssuanceDefaults}
-                  disabled={savingIssuanceDefaults}
+                  type="submit"
+                  disabled={!settings || savingIssuanceDefaults}
                   className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50"
                 >
                   {savingIssuanceDefaults ? 'Saving...' : 'Save Issuance Defaults'}
                 </button>)}
               </div>
-            </div>
+            </form>
           </div>
 
           <SystemInfo />

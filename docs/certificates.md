@@ -4,7 +4,7 @@
 
 Use **Issue Certificate** when Step UI should generate the keypair. Enter the names that clients use and select a lifetime allowed by the CA. **CA default** asks the CA to apply its normal lifetime.
 
-New requests default to **ECDSA P-384** in the form and API. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients. Renewal reuses the recorded key type.
+New requests start with **ECDSA P-384** and the CA lifetime. Administrators can set the initial key type and validity in whole days under **Settings → Certificate Issuance Defaults**. The validity also applies to the **Sign CSR** form. Leave it blank to use the CA lifetime. Both forms allow per-request overrides. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients. Renewal reuses the recorded key type.
 
 For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA-87**. The bundled issuer supports all three. With an external CA, confirm that it accepts ML-DSA CSRs. The service and its clients must support the selected signature algorithm and certificate chain. A classical CA signing an ML-DSA leaf still uses a classical signature. TLS negotiates its key exchange independently of this choice.
 

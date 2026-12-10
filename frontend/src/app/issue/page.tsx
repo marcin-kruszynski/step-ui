@@ -5,12 +5,14 @@
 
 import { useEffect, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { certificateApi, IssueRequest, publicApiEndpoint } from '@/lib/api'
+import { certificateApi, type CASettings, IssueRequest, publicApiEndpoint } from '@/lib/api'
 import { Shield, Download, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { downloadBase64File } from '@/lib/utils'
 import Link from 'next/link'
 import TerminalDownload, { type TerminalTicket } from '@/components/TerminalDownload'
+import KeyTypeOptions from '@/components/KeyTypeOptions'
+import IssuanceDefaults from '@/components/IssuanceDefaults'
 import ValidityOptions from '@/components/ValidityOptions'
 import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
@@ -25,12 +27,17 @@ interface FormData {
 }
 
 export default function IssueCertificate() {
+  return <IssuanceDefaults>{settings => <IssueCertificateForm settings={settings} />}</IssuanceDefaults>
+}
+
+function IssueCertificateForm({ settings }: { settings: CASettings | null }) {
   const [terminalEndpoint, setTerminalEndpoint] = useState('')
   const [prepareTerminal, setPrepareTerminal] = useState(true)
-  const [maxDays, setMaxDays] = useState<number>()
+  const maxDays = settings?.max_validity_days
+  const defaultDays = settings?.default_validity_days ?? 0
   const [loading, setLoading] = useState(false)
-  const [defaultDNSSuffix, setDefaultDNSSuffix] = useState('')
-  const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
+  const defaultDNSSuffix = settings?.default_dns_suffix
+  const appendDNSSuffix = settings?.append_dns_suffix
   const [downloadData, setDownloadData] = useState<{
     data: string
     filename: string
@@ -47,45 +54,28 @@ export default function IssueCertificate() {
   const {
     register,
     handleSubmit,
-    setValue,
-    getFieldState,
     control,
     formState: { errors },
   } = useForm<FormData>({
     defaultValues: {
       cn: '',
       sans: '',
-      not_after_days: 0,
-      key_type: 'ec-p384',
+      not_after_days: defaultDays,
+      key_type: settings?.default_key_type ?? 'ec-p384',
       format: 'pem',
-      retain_certificate: false,
+      retain_certificate: settings?.retain_certificates ?? false,
     },
   })
 
   const format = useWatch({ control, name: 'format' })
 
   useEffect(() => {
-    const loadIssuanceDefaults = async () => {
-      try {
-        const settings = await certificateApi.getCASettings()
-        setMaxDays(settings.max_validity_days)
-        setDefaultDNSSuffix(settings.default_dns_suffix || '')
-        setAppendDNSSuffix(settings.append_dns_suffix || false)
-        if (!getFieldState('retain_certificate').isDirty) {
-          setValue('retain_certificate', settings.retain_certificates === true)
-        }
-      } catch (error) {
-        console.error('Failed to load certificate issuance defaults:', error)
-      }
-    }
-
     if (window.location.protocol === 'https:') {
       publicApiEndpoint('api/terminal-download').then(endpoint => {
         if (new URL(endpoint).protocol === 'https:') setTerminalEndpoint(endpoint)
       }).catch(() => { /* The browser download still works with a split or unavailable API. */ })
     }
-    loadIssuanceDefaults()
-  }, [getFieldState, setValue])
+  }, [])
 
   const onSubmit = async (data: FormData) => {
     if (warning && !window.confirm(warning + " Replace this bundle?")) return
@@ -207,17 +197,7 @@ export default function IssueCertificate() {
                 {...register('key_type')}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <option value="ec-p384">ECDSA P-384 (recommended)</option>
-                <option value="rsa-3072">RSA-3072</option>
-                <optgroup label="Post-quantum signatures">
-                  <option value="ml-dsa-44">ML-DSA-44</option>
-                  <option value="ml-dsa-65">ML-DSA-65</option>
-                  <option value="ml-dsa-87">ML-DSA-87</option>
-                </optgroup>
-                <optgroup label="Compatibility">
-                  <option value="ec-p256">ECDSA P-256</option>
-                  <option value="rsa-2048">RSA-2048</option>
-                </optgroup>
+                <KeyTypeOptions />
               </select>
               <p id="key-type-help" className="mt-1 text-sm text-gray-500">
                 Choose ML-DSA when your CA, service and clients support post-quantum signatures.
@@ -230,10 +210,11 @@ export default function IssueCertificate() {
                 Validity Period (Days){maxDays !== undefined && ` · CA maximum: ${maxDays} whole days`}
               </label>
               <select
+                id="not_after_days"
                 {...register('not_after_days', { valueAsNumber: true })}
                 className="mt-1 block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
               >
-                <ValidityOptions maxDays={maxDays} />
+                <ValidityOptions maxDays={maxDays} defaultDays={defaultDays} />
               </select>
             </div>
 
