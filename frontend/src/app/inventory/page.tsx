@@ -4,21 +4,20 @@
 
 import { useEffect, useState } from 'react'
 import { certificateApi, Certificate } from '@/lib/api'
-import { downloadBase64File, formatDate, getDaysUntilExpiry, getExpiryStatus } from '@/lib/utils'
+import { downloadBase64File, formatDate, formatDaysLeft, getExpiryStatus } from '@/lib/utils'
 import { Archive, Shield, AlertTriangle, CheckCircle, Clock, Search, Filter, Download, RotateCcw, X } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
+import { useAuth } from '@/contexts/AuthContext'
 
 export default function Inventory() {
+  const { admin } = useAuth()
+  const canEdit = admin?.role === 'admin'
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [selectedCert, setSelectedCert] = useState<Certificate | null>(null)
-
-  useEffect(() => {
-    loadCertificates()
-  }, [])
 
   const loadCertificates = async () => {
     try {
@@ -32,7 +31,12 @@ export default function Inventory() {
     }
   }
 
+  useEffect(() => {
+    loadCertificates()
+  }, [])
+
   const handleRenew = async (cert: Certificate) => {
+    if (!window.confirm('Issue a replacement for ' + cert.cn + ' and download its new private key? The original certificate remains in inventory.')) return
     try {
       const { download } = await certificateApi.renewCertificate(cert.id)
       downloadBase64File(download.data, download.filename, download.mime_type)
@@ -106,7 +110,7 @@ export default function Inventory() {
       case 'warning':
         return 'text-yellow-600 bg-yellow-50'
       case 'expired':
-        return 'text-gray-500 bg-gray-50'
+        return 'text-red-700 bg-red-50'
       default:
         return 'text-green-600 bg-green-50'
     }
@@ -254,7 +258,7 @@ export default function Inventory() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getExpiryColor(cert.not_after)}`}>
-                        {getDaysUntilExpiry(cert.not_after)} days
+                        {formatDaysLeft(cert.not_after)}
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
@@ -262,7 +266,7 @@ export default function Inventory() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
                       <div className="flex space-x-2">
-                        {cert.status === 'active' && (
+                        {canEdit && cert.status === 'active' && (
                           <>
                             {cert.key_strategy === 'csr' ? (
                               <Link href="/sign-csr" title="Renew with a new CSR" className="text-blue-600">Sign CSR</Link>
@@ -285,8 +289,8 @@ export default function Inventory() {
                           </>
                         )}
                         {/* 2026-10-24: Archive only revoked or expired certificates. */}
-                        {(cert.status === 'revoked' ||
-                          new Date(cert.not_after).getTime() <= Date.now()) && (
+                        {canEdit && (cert.status === 'revoked' ||
+                          getExpiryStatus(cert.not_after) === 'expired') && (
                           <button
                             type="button"
                             onClick={() => handleArchive(cert)}
@@ -349,6 +353,16 @@ export default function Inventory() {
                   <div>
                     <label className="text-sm font-medium text-gray-500">Expires</label>
                     <p className="text-sm text-gray-900">{formatDate(selectedCert.not_after)}</p>
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium text-gray-500">Issued by</label>
+                    <p className="text-sm text-gray-900">{selectedCert.owner || 'Unknown'}</p>
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium text-gray-500">Serial number</label>
+                    <div className="flex items-center gap-2"><code className="break-all">{selectedCert.serial || 'Unavailable'}</code>
+                      {selectedCert.serial && <button className="text-blue-700" onClick={() => navigator.clipboard.writeText(selectedCert.serial).then(() => toast.success('Serial copied')).catch(() => toast.error('Select the serial to copy it'))}>Copy</button>}
+                    </div>
                   </div>
                   <div>
                     <label className="text-sm font-medium text-gray-500">Key Strategy</label>

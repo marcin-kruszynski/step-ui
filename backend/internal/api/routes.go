@@ -8,7 +8,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string) {
+type RouteExtension func(loggedIn, admin *gin.RouterGroup)
+
+func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extensions ...RouteExtension) {
 	// The separate-port development UI and explicit API URL use credentialed CORS.
 	// The CSRF middleware independently verifies the same origin on writes.
 	r.Use(func(c *gin.Context) {
@@ -24,8 +26,8 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		c.Status(http.StatusNoContent)
 	})
 	// Health check
@@ -35,34 +37,44 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string) {
 	api := r.Group("/api")
 	api.Use(RequireSameOrigin(trustedOrigin))
 
-	// Login is public, but protected against excessive attempts.
-	limiter := NewLoginLimiter()
-	api.POST("/auth/login", limiter.Middleware(), handlers.LoginAdmin)
+	// OIDC uses browser redirects, with state, nonce and PKCE checked at callback.
+	api.GET("/auth/oidc/login", handlers.OIDCLogin)
+	api.GET("/auth/oidc/callback", handlers.OIDCCallback)
+	gated := api.Group("")
+	gated.Use(bearerGate(handlers.bearerToken, trustedOrigin))
+	gated.POST("/auth/login", NewLoginLimiter().Middleware(), handlers.LoginAdmin)
+	gated.GET("/auth/config", handlers.AuthConfig)
 
-	// All remaining API routes require an authenticated administrator.
-	protected := api.Group("")
-	protected.Use(handlers.RequireAdmin())
-	{
-		protected.GET("/auth/me", handlers.GetCurrentAdmin)
-		protected.POST("/auth/logout", handlers.LogoutAdmin)
+	signed := gated.Group("")
+	signed.Use(handlers.sessionWithRole(""))
+	signed.GET("/auth/me", handlers.GetCurrentAdmin)
+	signed.POST("/auth/logout", handlers.LogoutAdmin)
+	signed.GET("/certs", handlers.ListCertificates)
+	signed.GET("/certs/summary", handlers.CertificateSummary)
+	signed.GET("/certs/archived", handlers.ListArchivedCertificates)
+	signed.GET("/certs/:id", handlers.GetCertificate)
+	signed.GET("/certs/:id/download", handlers.DownloadRetainedCertificate)
+	signed.GET("/certs/:id/chain", handlers.DownloadRetainedCertificateChain)
+	signed.GET("/settings/ca", handlers.GetCASettings)
+	signed.GET("/version", handlers.Version)
 
-		// Certificate operations
-		protected.POST("/certs/issue", handlers.IssueCertificate)
-		protected.POST("/certs/sign-csr", handlers.SignCSR)
-		protected.GET("/certs", handlers.ListCertificates)
-
-		// 2026-10-24: Manual certificate archive and restore.
-		protected.GET("/certs/archived", handlers.ListArchivedCertificates)
-		protected.GET("/certs/:id", handlers.GetCertificate)
-		protected.GET("/certs/:id/download", handlers.DownloadRetainedCertificate)
-		protected.GET("/certs/:id/chain", handlers.DownloadRetainedCertificateChain)
-		protected.POST("/certs/:id/renew", handlers.RenewCertificate)
-		protected.POST("/certs/:id/revoke", handlers.RevokeCertificate)
-		protected.POST("/certs/:id/archive", handlers.ArchiveCertificate)
-		protected.POST("/certs/:id/restore", handlers.RestoreCertificate)
-
-		// Settings
-		protected.GET("/settings/ca", handlers.GetCASettings)
-		protected.PUT("/settings/ca", handlers.UpdateCASettings)
+	admin := signed.Group("")
+	admin.Use(adminOnly)
+	admin.POST("/certs/issue", handlers.IssueCertificate)
+	admin.POST("/certs/sign-csr", handlers.SignCSR)
+	admin.POST("/certs/:id/renew", handlers.RenewCertificate)
+	admin.POST("/certs/:id/revoke", handlers.RevokeCertificate)
+	admin.POST("/certs/:id/archive", handlers.ArchiveCertificate)
+	admin.POST("/certs/:id/restore", handlers.RestoreCertificate)
+	admin.PUT("/settings/ca", handlers.UpdateCASettings)
+	admin.GET("/users", handlers.ListUsers)
+	admin.POST("/users", handlers.CreateUser)
+	admin.PUT("/users/:id", handlers.ChangeUser)
+	admin.DELETE("/users/:id", handlers.ChangeUser)
+	admin.GET("/settings/sso", handlers.GetSSOSettings)
+	admin.PUT("/settings/sso", handlers.PutSSOSettings)
+	admin.POST("/settings/sso/test", handlers.TestSSOSettings)
+	for _, extend := range extensions {
+		extend(signed, admin)
 	}
 }

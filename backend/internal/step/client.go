@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,8 +42,6 @@ func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPasswor
 }
 
 func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
-	log.Printf("DEBUG: IssueCertificate called with cn=%s, sans=%v, notAfterDays=%d\n", cn, sans, notAfterDays)
-	log.Printf("DEBUG: StepClient.CARootFingerprint='%s'\n", s.CARootFingerprint)
 
 	// Create temporary directory for certificate files
 	tempDir, err := os.MkdirTemp("", "step-cert-*")
@@ -72,16 +69,11 @@ func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int
 	if s.CARootFingerprint != "" {
 		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
 	}
-	// DEBUG: log the command and fingerprint
-	log.Printf("DEBUG [IssueCertificate]: Executing root command: step %v\n", rootArgs)
-	log.Printf("DEBUG [IssueCertificate]: CARootFingerprint value: '%s'\n", s.CARootFingerprint)
 	rootCmd := exec.Command("step", rootArgs...)
 	rootOutput, err := rootCmd.CombinedOutput()
 	if err != nil {
-		log.Printf("DEBUG [IssueCertificate]: Root command FAILED: %s\n", string(rootOutput))
 		return nil, fmt.Errorf("step root command failed: %s, error: %w", string(rootOutput), err)
 	}
-	log.Printf("DEBUG [IssueCertificate]: Root command succeeded\n")
 
 	// First, generate a token
 	// Note: --not-after for token is token validity (default 5m), not certificate validity

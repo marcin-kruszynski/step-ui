@@ -5,16 +5,19 @@ package db
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type Database struct {
-	DB *gorm.DB
+	DB              *gorm.DB
+	SessionLifetime time.Duration
 }
 
 func NewDatabase(dbPath string) (*Database, error) {
@@ -24,29 +27,27 @@ func NewDatabase(dbPath string) (*Database, error) {
 		return nil, err
 	}
 
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.New(log.New(os.Stderr, "", log.LstdFlags), logger.Config{
+		SlowThreshold: time.Second, LogLevel: logger.Warn, IgnoreRecordNotFoundError: true, ParameterizedQueries: true,
+	})})
 	if err != nil {
 		return nil, err
 	}
 
-	// Auto-migrate the schema
-	if err := db.AutoMigrate(
-		&Certificate{},
-		&AuditEvent{},
-		&CASettings{},
-		&AdminUser{},
-		&AdminSession{},
-		&CertificateArtifact{},
-	); err != nil {
-		return nil, err
+	var policy sessionPolicy
+	if err = backupBeforeMigration(db, dbPath); err == nil {
+		err = db.Transaction(migrate)
 	}
-
-	// Versions before serial tracking only marked these rows locally.
-	if err := db.Model(&Certificate{}).Where("status = ? AND (serial IS NULL OR serial = '')", "revoked").
-		UpdateColumn("status", "unverified").Error; err != nil {
-		return nil, err
+	if err == nil {
+		err = db.First(&policy, 1).Error
 	}
-	return &Database{DB: db}, nil
+	if err != nil {
+		if sqlDB, openErr := db.DB(); openErr == nil {
+			_ = sqlDB.Close()
+		}
+		return nil, fmt.Errorf("migrate Step UI database: %w", err)
+	}
+	return &Database{DB: db, SessionLifetime: time.Duration(policy.Hours) * time.Hour}, nil
 }
 
 func (d *Database) GetCASettings() (*CASettings, error) {
@@ -80,7 +81,14 @@ func (d *Database) ListCertificates(limit, offset int, status string) ([]Certifi
 	// 2026-10-24: Archived certificates remain stored but are hidden from inventory.
 	query := d.DB.Where("archived_at IS NULL").Order("created_at DESC")
 
-	if status != "" {
+	now := time.Now().UTC()
+	switch status {
+	case "active":
+		query = query.Where("status = 'active' AND julianday(not_after) > julianday(?)", now)
+	case "expired":
+		query = query.Where("(status = 'expired' OR (status = 'active' AND julianday(not_after) <= julianday(?)))", now)
+	case "":
+	default:
 		query = query.Where("status = ?", status)
 	}
 

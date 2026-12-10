@@ -41,8 +41,7 @@ next-env.d.ts
 *.db
 *.sqlite
 *.sqlite3
-/data/*.db
-/data/*.sqlite
+/data/
 
 # Docker
 docker-compose.override.yml

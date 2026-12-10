@@ -12,15 +12,14 @@ import { Archive, RotateCcw, Search } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
 
+import { useAuth } from '@/contexts/AuthContext'
+
 export default function CertificateArchive() {
+  const { admin } = useAuth()
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [loading, setLoading] = useState(true)
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
-
-  useEffect(() => {
-    loadCertificates()
-  }, [])
 
   const loadCertificates = async () => {
     try {
@@ -36,6 +35,10 @@ export default function CertificateArchive() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    loadCertificates()
+  }, [])
 
   const handleRestore = async (cert: Certificate) => {
     if (
@@ -210,7 +213,7 @@ export default function CertificateArchive() {
                               className="text-sm text-blue-600 hover:text-blue-800">Download chain</button>
                           )}
                         </div>
-                        <button
+                        {admin?.role === 'admin' && (<button
                           type="button"
                           onClick={() => handleRestore(cert)}
                           disabled={restoringId !== null}
@@ -221,7 +224,7 @@ export default function CertificateArchive() {
                           {restoringId === cert.id
                             ? 'Restoring...'
                             : 'Restore'}
-                        </button>
+                        </button>)}
                       </td>
                     </tr>
                   ))}

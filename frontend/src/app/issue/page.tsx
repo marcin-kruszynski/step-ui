@@ -4,12 +4,13 @@
 // 2026-11-14: REV03 - Default public certificate retention from saved CA settings; preserve user overrides.
 
 import { useEffect, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { certificateApi, IssueRequest } from '@/lib/api'
 import { Shield, Download, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { downloadBase64File } from '@/lib/utils'
 import Link from 'next/link'
+import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
 interface FormData {
   cn: string
@@ -32,12 +33,16 @@ export default function IssueCertificate() {
     format: 'pem' | 'pfx'
   } | null>(null)
 
+  const [downloaded, setDownloaded] = useState(false)
+  const warning = downloadData && !downloaded ? 'Download the bundle before leaving. It contains your only copy of the private key.' : null
+  useRegisterNavigationGuard(warning)
+
   const {
     register,
     handleSubmit,
     setValue,
     getFieldState,
-    watch,
+    control,
     formState: { errors },
   } = useForm<FormData>({
     defaultValues: {
@@ -50,7 +55,7 @@ export default function IssueCertificate() {
     },
   })
 
-  const format = watch('format')
+  const format = useWatch({ control, name: 'format' })
 
   useEffect(() => {
     const loadIssuanceDefaults = async () => {
@@ -70,6 +75,7 @@ export default function IssueCertificate() {
   }, [getFieldState, setValue])
 
   const onSubmit = async (data: FormData) => {
+    if (warning && !window.confirm(warning + " Replace this bundle?")) return
     setLoading(true)
     try {
       // Parse SANs from comma-separated string
@@ -93,6 +99,7 @@ export default function IssueCertificate() {
       }
 
       const response = await certificateApi.issueCertificate(request)
+      setDownloaded(false)
       setDownloadData({ ...response.download, format: request.format })
       toast.success('Certificate issued successfully!')
     } catch (error: any) {
@@ -106,6 +113,7 @@ export default function IssueCertificate() {
   const handleDownload = () => {
     if (downloadData) {
       downloadBase64File(downloadData.data, downloadData.filename, downloadData.mime_type)
+      setDownloaded(true)
     }
   }
 
@@ -288,7 +296,7 @@ export default function IssueCertificate() {
               <div className="ml-4">
                 <h3 className="text-lg font-medium text-green-800">Certificate Issued Successfully!</h3>
                 <p className="text-sm text-green-600">
-                  Your certificate has been generated and is ready for download.
+                  {warning || 'Bundle download started. Keep your private key in a safe place.'}
                 </p>
               </div>
             </div>

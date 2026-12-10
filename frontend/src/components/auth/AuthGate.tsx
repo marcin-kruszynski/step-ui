@@ -1,11 +1,14 @@
 'use client'
 
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { type ReactNode } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
 import { LoginScreen } from './LoginScreen'
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { status, refresh } = useAuth()
+  const { status, admin, refresh } = useAuth()
+  const pathname = usePathname()
 
   if (status === 'loading') {
     return (
@@ -17,7 +20,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
           <div className="mb-3 text-sm font-semibold text-sky-400">
             Step UI
           </div>
-          <p>Checking administrator session…</p>
+          <p>Checking session…</p>
         </div>
       </main>
     )
@@ -56,5 +59,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return null
   }
 
+  if (admin?.role === 'viewer' && ['/issue', '/sign-csr'].includes(pathname)) {
+    return <main className="mx-auto max-w-lg p-8"><h1 className="text-xl font-semibold">Administrator access required</h1>
+      <p className="my-4">Your account can view certificates and expiry alerts.</p><Link className="text-blue-700" href="/">Back to dashboard</Link></main>
+  }
   return <>{children}</>
 }

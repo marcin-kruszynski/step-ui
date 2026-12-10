@@ -41,7 +41,7 @@ func (h *Handlers) LoginAdmin(c *gin.Context) {
 		return
 	}
 
-	token, err := auth.Login(h.db.DB, request.Username, request.Password)
+	token, err := auth.LoginWithDuration(h.db.DB, request.Username, request.Password, h.db.SessionLifetime)
 	if err != nil {
 		if errors.Is(err, auth.ErrInvalidCredentials) {
 			c.JSON(http.StatusUnauthorized, gin.H{
@@ -56,19 +56,21 @@ func (h *Handlers) LoginAdmin(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/",
-		MaxAge:   int(auth.SessionDuration.Seconds()),
-		Secure:   true,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
+	user, err := auth.ValidateSession(h.db.DB, token)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load signed-in account"})
+		return
+	}
+	setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
+	respondIdentity(c, user)
+}
 
-	c.JSON(http.StatusOK, gin.H{
-		"authenticated": true,
-	})
+func setSessionCookie(c *gin.Context, token string, age int) {
+	http.SetCookie(c.Writer, &http.Cookie{Name: sessionCookieName, Value: token, Path: "/", MaxAge: age, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+}
+
+func respondIdentity(c *gin.Context, user *db.AdminUser) {
+	c.JSON(http.StatusOK, gin.H{"authenticated": true, "admin": user, "username": user.Username, "role": user.Role, "auth_source": user.AuthSource})
 }
 
 // GetCurrentAdmin returns the authenticated administrator's
@@ -82,13 +84,7 @@ func (h *Handlers) GetCurrentAdmin(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"authenticated": true,
-		"admin": gin.H{
-			"id":       admin.ID,
-			"username": admin.Username,
-		},
-	})
+	respondIdentity(c, admin)
 }
 
 // LogoutAdmin revokes the authenticated session and clears its cookie.
@@ -130,15 +126,7 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 		return
 	}
 
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Secure:   true,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
+	setSessionCookie(c, "", -1)
 
 	c.JSON(http.StatusOK, gin.H{
 		"authenticated": false,

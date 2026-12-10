@@ -17,14 +17,14 @@ import (
 )
 
 func runAdminCLI(args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: main admin <create|reset-password>")
+	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[0] != "reset-password") {
+		return errors.New("usage: main admin <create|reset-password [username]>")
 	}
 
 	switch args[0] {
 	case "create", "reset-password":
 	default:
-		return errors.New("usage: main admin <create|reset-password>")
+		return errors.New("usage: main admin <create|reset-password [username]>")
 	}
 
 	cfg := config.Load()
@@ -44,7 +44,7 @@ func runAdminCLI(args []string) error {
 	case "create":
 		return createAdmin(database.DB)
 	case "reset-password":
-		return resetAdminPassword(database.DB)
+		return resetAdminPassword(database.DB, args[1:]...)
 	}
 
 	return nil
@@ -117,21 +117,25 @@ func insertAdmin(database *gorm.DB, username, hash string) error {
 		return tx.Create(&db.AuditEvent{
 			Who:       username,
 			Action:    "admin.create",
-			Details:   "Administrator account created through local CLI",
+			Details:   "Initial local administrator created",
 			Timestamp: time.Now(),
 		}).Error
 	})
 }
 
-func resetAdminPassword(database *gorm.DB) error {
+func resetAdminPassword(database *gorm.DB, username ...string) error {
 	var admins []db.AdminUser
 
-	if err := database.Limit(2).Find(&admins).Error; err != nil {
+	query := database.Where("role = ? AND auth_source = ?", db.RoleAdmin, db.AuthSourceLocal)
+	if len(username) > 0 {
+		query = query.Where("username = ?", username[0])
+	}
+	if err := query.Limit(2).Find(&admins).Error; err != nil {
 		return err
 	}
 
 	if len(admins) != 1 {
-		return errors.New("password recovery requires exactly one administrator")
+		return errors.New("password recovery requires exactly one administrator; specify a local administrator username")
 	}
 
 	admin := admins[0]
@@ -223,4 +227,23 @@ func promptPassword() (string, error) {
 	}
 
 	return string(first), nil
+}
+
+func bootstrapAdmin(database *db.Database, cfg *config.Config) error {
+	if cfg.InitialAdminUsername == "" && cfg.InitialAdminPassword == "" {
+		return nil
+	}
+	var count int64
+	if err := database.DB.Model(&db.AdminUser{}).Count(&count).Error; err != nil || count != 0 {
+		return err
+	}
+	username := strings.TrimSpace(cfg.InitialAdminUsername)
+	if username == "" || len(username) > 128 || cfg.InitialAdminPassword == "" {
+		return errors.New("set both INITIAL_ADMIN_USERNAME and INITIAL_ADMIN_PASSWORD or use the admin CLI")
+	}
+	hash, err := auth.HashPassword(cfg.InitialAdminPassword)
+	if err != nil {
+		return err
+	}
+	return insertAdmin(database.DB, username, hash)
 }

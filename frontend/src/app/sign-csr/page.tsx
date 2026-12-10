@@ -9,6 +9,7 @@ import { certificateApi, SignCSRRequest } from '@/lib/api'
 import { FileText, Upload, AlertCircle } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
+import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
 
 interface FormData {
   csr_pem: string
@@ -22,6 +23,10 @@ export default function SignCSR() {
     cert_pem: string
     chain_pem: string
   } | null>(null)
+
+  const [pending, setPending] = useState<string[]>([])
+  const warning = pending.length ? 'Download the signed files before leaving: ' + pending.join(', ') : null
+  useRegisterNavigationGuard(warning)
 
   const {
     register,
@@ -53,6 +58,7 @@ export default function SignCSR() {
   }, [getFieldState, setValue])
 
   const onSubmit = async (data: FormData) => {
+    if (warning && !window.confirm(warning + ". Replace these files?")) return
     setLoading(true)
     try {
       const request: SignCSRRequest = {
@@ -62,6 +68,7 @@ export default function SignCSR() {
       }
 
       const response = await certificateApi.signCSR(request)
+      setPending(data.retain_certificate ? [] : ['certificate.pem', ...(response.chain_pem ? ['chain.pem'] : [])])
       setCertData({
         cert_pem: response.cert_pem,
         chain_pem: response.chain_pem,
@@ -82,6 +89,7 @@ export default function SignCSR() {
       reader.onload = (e) => {
         const content = e.target?.result
         if (typeof content === 'string') {
+          toast.success('Loaded ' + file.name)
           setValue('csr_pem', content, {
             shouldValidate: true,
             shouldDirty: true,
@@ -89,7 +97,9 @@ export default function SignCSR() {
           })
         }
       }
+      reader.onerror = () => toast.error("Could not read " + file.name)
       reader.readAsText(file)
+      event.target.value = ''
     }
   }
 
@@ -103,6 +113,7 @@ export default function SignCSR() {
     link.click()
     document.body.removeChild(link)
     window.URL.revokeObjectURL(url)
+    setPending(files => files.filter(file => file !== filename))
   }
 
   return (
@@ -130,7 +141,7 @@ export default function SignCSR() {
                 Certificate Signing Request (CSR) *
               </label>
               <div className="mt-1">
-                <textarea
+                <textarea id="csr_pem"
                   {...register('csr_pem', { required: 'CSR is required' })}
                   rows={10}
                   className="block w-full border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm font-mono"
@@ -209,7 +220,7 @@ MIIB...
               <div className="ml-4">
                 <h3 className="text-lg font-medium text-green-800">CSR Signed Successfully!</h3>
                 <p className="text-sm text-green-600">
-                  Your certificate has been generated and is ready for download.
+                  {warning || 'Your signed certificate is ready.'}
                 </p>
               </div>
             </div>

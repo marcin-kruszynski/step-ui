@@ -1,6 +1,10 @@
 {$STEP_UI_HOST} {
     tls /etc/caddy/tls/cert.pem /etc/caddy/tls/privkey.pem
 
+    handle /api/system-info {
+        reverse_proxy frontend:3000
+    }
+
     handle /api/* {
         reverse_proxy backend:8080
     }

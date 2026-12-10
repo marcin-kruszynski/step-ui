@@ -46,6 +46,28 @@ class ComposeTests(unittest.TestCase):
                 ("127.0.0.1", port, port),
             )
 
+    def test_fork_runtime_configuration(self):
+        origin = "https://step.example.test"
+        api_url = "https://api.example.test"
+        services = render(
+            API_URL="", NEXT_PUBLIC_API_URL=api_url, STEP_UI_ORIGIN="",
+            CORS_ALLOWED_ORIGIN=origin, API_AUTH_TOKEN="test-transport-credential",
+            INITIAL_ADMIN_USERNAME="owner", INITIAL_ADMIN_PASSWORD="test-bootstrap-password",
+            OIDC_ISSUER_URL="https://identity.example.test",
+        )["services"]
+        frontend = services["frontend"]
+        backend = services["backend"]["environment"]
+        self.assertEqual(frontend["environment"]["API_URL"], api_url)
+        self.assertEqual(frontend["environment"]["STEP_UI_ORIGIN"], origin)
+        self.assertEqual(backend["STEP_UI_ORIGIN"], origin)
+        self.assertEqual(backend["OIDC_ISSUER_URL"], "https://identity.example.test")
+        self.assertEqual(backend["INITIAL_ADMIN_USERNAME"], "owner")
+        self.assertEqual(frontend["environment"]["API_AUTH_TOKEN"], backend["API_AUTH_TOKEN"])
+        self.assertNotIn("NEXT_PUBLIC_API_AUTH_TOKEN", frontend["environment"])
+        self.assertNotIn("INITIAL_ADMIN_PASSWORD", frontend["environment"])
+        self.assertNotIn("PROVISIONER_PASSWORD", frontend["environment"])
+        self.assertEqual(frontend["depends_on"]["backend"]["condition"], "service_healthy")
+
     def test_https_proxy_and_isolation(self):
         config = render(
             "docker-compose.https.yml",

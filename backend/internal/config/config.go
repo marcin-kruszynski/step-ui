@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -12,18 +13,90 @@ type Config struct {
 	ProvisionerPassword string
 	DBPath              string
 	Port                int
+
+	// APIAuthToken optionally gates API access in addition to account sessions.
+	APIAuthToken string
+
+	// CORSAllowedOrigin is the single origin allowed to call this API from
+	// a browser. Defaults to the frontend's own default address rather
+	// than "*", which previously let any website's JS make authenticated
+	// (from the browser's perspective) requests to this API from a
+	// visitor's browser.
+	CORSAllowedOrigin string
+
+	// These credentials optionally bootstrap an empty installation instead of the interactive CLI.
+	InitialAdminUsername string
+	InitialAdminPassword string
+
+	// SettingsKeyFile optionally names the file holding the key that
+	// encrypts secrets in the settings store (e.g. a Docker secret at
+	// /run/secrets/step_ui_settings_key). Empty = a key file created
+	// automatically next to the database. See internal/settings.
+	SettingsKeyFile string
+
+	// Legacy OIDC_* settings. SSO is now managed on the Settings page and
+	// stored in the database; these are read only so an existing setup can
+	// be imported once, on the first start of a version with the settings
+	// store (see api.ImportSSOFromEnv). After that they're ignored.
+	OIDCIssuerURL    string
+	OIDCClientID     string
+	OIDCClientSecret string
+	// OIDCRedirectURL is the backend's own callback, as the BROWSER reaches
+	// it (through any reverse proxy) -- e.g.
+	// https://step-ui-api.example.com/api/auth/oidc/callback. Must match the
+	// redirect URI registered at the identity provider exactly.
+	OIDCRedirectURL string
+	// Groups claim values that grant each role. Admin wins if a user is in
+	// both. Someone in neither group is refused, even if the identity
+	// provider let them through.
+	OIDCAdminGroup  string
+	OIDCViewerGroup string
+	OIDCGroupsClaim string
+	// OIDCUsernameClaim picks the claim used as the step-ui username
+	// (falls back to email, then sub, if the claim is missing).
+	OIDCUsernameClaim string
+	OIDCScopes        []string
+	// OIDCProviderName is only a label, for the login button.
+	OIDCProviderName string
+	// OIDCCAFile optionally names a PEM file of extra CA certificates to
+	// trust when the backend talks to the identity provider -- only needed
+	// if the provider's certificate isn't publicly trusted (e.g. issued by
+	// your own step-ca). The container's normal trust store is still used.
+	OIDCCAFile string
+}
+
+// OIDCEnabled reports whether enough OIDC settings are present to offer SSO.
+func (c *Config) OIDCEnabled() bool {
+	return c.OIDCIssuerURL != "" && c.OIDCClientID != "" && c.OIDCClientSecret != "" && c.OIDCRedirectURL != ""
 }
 
 func Load() *Config {
 	port, _ := strconv.Atoi(getEnv("PORT", "8080"))
-	
+
 	return &Config{
-		CAURL:               getEnv("CA_URL", ""),
-		CARootFingerprint:   getEnv("CA_ROOT_FINGERPRINT", ""),
-		ProvisionerName:     getEnv("PROVISIONER_NAME", "ui-admin"),
-		ProvisionerPassword: getEnv("PROVISIONER_PASSWORD", ""),
-		DBPath:              getEnv("DB_PATH", "./data/certs.db"),
-		Port:                port,
+		CAURL:                getEnv("CA_URL", ""),
+		CARootFingerprint:    getEnv("CA_ROOT_FINGERPRINT", ""),
+		ProvisionerName:      getEnv("PROVISIONER_NAME", "ui-admin"),
+		ProvisionerPassword:  getEnv("PROVISIONER_PASSWORD", ""),
+		DBPath:               getEnv("DB_PATH", "./data/certs.db"),
+		Port:                 port,
+		APIAuthToken:         getEnv("API_AUTH_TOKEN", ""),
+		CORSAllowedOrigin:    getEnv("STEP_UI_ORIGIN", getEnv("CORS_ALLOWED_ORIGIN", "http://localhost:3000")),
+		InitialAdminUsername: getEnv("INITIAL_ADMIN_USERNAME", ""),
+		InitialAdminPassword: getEnv("INITIAL_ADMIN_PASSWORD", ""),
+		SettingsKeyFile:      getEnv("SETTINGS_KEY_FILE", ""),
+
+		OIDCIssuerURL:     getEnv("OIDC_ISSUER_URL", ""),
+		OIDCClientID:      getEnv("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:  getEnv("OIDC_CLIENT_SECRET", ""),
+		OIDCRedirectURL:   getEnv("OIDC_REDIRECT_URL", ""),
+		OIDCAdminGroup:    getEnv("OIDC_ADMIN_GROUP", ""),
+		OIDCViewerGroup:   getEnv("OIDC_VIEWER_GROUP", ""),
+		OIDCGroupsClaim:   getEnv("OIDC_GROUPS_CLAIM", "groups"),
+		OIDCUsernameClaim: getEnv("OIDC_USERNAME_CLAIM", "preferred_username"),
+		OIDCScopes:        strings.Fields(strings.ReplaceAll(getEnv("OIDC_SCOPES", "openid profile email"), ",", " ")),
+		OIDCProviderName:  getEnv("OIDC_PROVIDER_NAME", "SSO"),
+		OIDCCAFile:        getEnv("OIDC_CA_FILE", ""),
 	}
 }
 

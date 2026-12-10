@@ -11,9 +11,8 @@ import (
 
 const authenticatedAdminKey = "authenticatedAdmin"
 
-// RequireAdmin validates the session cookie before allowing access
-// to protected API endpoints.
-func (h *Handlers) RequireAdmin() gin.HandlerFunc {
+// A blank role admits any signed-in account. Role checks use the current database record.
+func (h *Handlers) sessionWithRole(role db.Role) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		cookie, err := c.Request.Cookie(sessionCookieName)
 		if err != nil {
@@ -31,6 +30,10 @@ func (h *Handlers) RequireAdmin() gin.HandlerFunc {
 			return
 		}
 
+		if role != "" && admin.Role != role {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Insufficient permissions"})
+			return
+		}
 		c.Set(authenticatedAdminKey, admin)
 		c.Next()
 	}
@@ -54,4 +57,15 @@ func administratorName(c *gin.Context) string {
 		return "unknown"
 	}
 	return admin.Username
+}
+
+// RequireAdmin also serves callers that install this middleware directly.
+func (h *Handlers) RequireAdmin() gin.HandlerFunc { return h.sessionWithRole(db.RoleAdmin) }
+func adminOnly(c *gin.Context) {
+	user, ok := CurrentAdmin(c)
+	if !ok || user.Role != db.RoleAdmin {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Administrator access required"})
+		return
+	}
+	c.Next()
 }

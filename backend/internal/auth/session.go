@@ -13,7 +13,7 @@ import (
 	"step-ca-webui/internal/db"
 )
 
-const SessionDuration = 12 * time.Hour
+const SessionDuration = db.DefaultSessionHours * time.Hour
 
 var ErrInvalidSession = errors.New("invalid or expired session")
 
@@ -38,18 +38,18 @@ func sessionTokenHash(token string) string {
 // CreateSession generates an opaque token and stores only its SHA-256 hash.
 // The raw token must be delivered to the client through a secure cookie.
 func CreateSession(database *gorm.DB, adminID uint) (string, error) {
-	tokenBytes := make([]byte, 32)
-
-	if _, err := rand.Read(tokenBytes); err != nil {
+	return CreateSessionWithDuration(database, adminID, SessionDuration)
+}
+func CreateSessionWithDuration(database *gorm.DB, adminID uint, duration time.Duration) (string, error) {
+	token, err := GenerateSessionToken()
+	if err != nil {
 		return "", err
 	}
-
-	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
 
 	session := db.AdminSession{
 		AdminID:   adminID,
 		TokenHash: sessionTokenHash(token),
-		ExpiresAt: time.Now().UTC().Add(SessionDuration),
+		ExpiresAt: time.Now().UTC().Add(duration),
 	}
 
 	if err := database.Create(&session).Error; err != nil {
@@ -93,4 +93,14 @@ func RevokeSession(database *gorm.DB, token string) error {
 	return database.
 		Where("token_hash = ?", sessionTokenHash(token)).
 		Delete(&db.AdminSession{}).Error
+}
+
+func GenerateSessionToken() (string, error) {
+	tokenBytes := make([]byte, 32)
+
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return "", err
+	}
+
+	return base64.RawURLEncoding.EncodeToString(tokenBytes), nil
 }

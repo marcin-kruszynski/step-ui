@@ -2,22 +2,31 @@
 // 2026-11-14: Add retained PEM availability and authenticated download API methods.
 import axios from 'axios'
 
-let apiUrl: Promise<string> | undefined
-
-function getApiUrl(): Promise<string> {
-  if (!apiUrl) {
-    apiUrl = fetch('/config', { cache: 'no-store' })
-      .then(async response => {
-        if (!response.ok) throw new Error(`Failed to fetch config: ${response.status}`)
-        const config = await response.json()
-        return config.apiUrl || '/'
-      })
-      .catch(error => {
-        apiUrl = undefined
-        throw error
-      })
+interface RuntimeConfig {
+  apiUrl: string
+  browserTicket?: string
+  expiresAt?: number
+}
+let cached: Promise<RuntimeConfig> | undefined
+let refreshAfter = Infinity
+function runtimeConfig(): Promise<RuntimeConfig> {
+  if (!cached || Date.now() >= refreshAfter) {
+    refreshAfter = Infinity
+    cached = fetch('/config', { cache: 'no-store' }).then(async response => {
+      if (!response.ok) throw new Error('Cannot read API configuration')
+      const config: RuntimeConfig = await response.json()
+      refreshAfter = config.expiresAt ? (config.expiresAt - 30) * 1000 : Infinity
+      return config
+    }).catch(error => { cached = undefined; throw error })
   }
-  return apiUrl
+  return cached
+}
+
+export async function publicApiEndpoint(path: string) {
+  const { apiUrl } = await runtimeConfig()
+  const base = new URL(apiUrl || '/', window.location.origin)
+  const prefix = base.pathname.endsWith('/') ? base.pathname.slice(0, -1) : base.pathname
+  return new URL(prefix + path, base.origin).href
 }
 
 const api = axios.create({
@@ -26,7 +35,9 @@ const api = axios.create({
 })
 
 api.interceptors.request.use(async config => {
-  config.baseURL ??= await getApiUrl()
+  const runtime = await runtimeConfig()
+  config.baseURL ??= runtime.apiUrl || '/'
+  if (runtime.browserTicket) config.headers.set('Authorization', 'Bearer ' + runtime.browserTicket)
   return config
 })
 
@@ -36,6 +47,7 @@ export interface Certificate {
   sans: string[]
   not_after: string
   status: string
+  owner: string
   key_strategy: string
   key_type: string
   created_at: string
@@ -100,7 +112,77 @@ const downloadRetainedPEM = async (id: string, kind: 'download' | 'chain', filen
   }
 }
 
+export type Role = 'admin' | 'viewer'
+
+// 'local' = username/password stored in step-ui. 'oidc' = signs in through
+// the identity provider (e.g. Authentik); created automatically at first
+// sign-in, no password here, role comes from identity-provider groups.
+export type AuthSource = 'local' | 'oidc'
+
+export interface UserAccount {
+  id: number
+  username: string
+  role: Role
+  auth_source: AuthSource
+  created_at: string
+}
+
+export interface AuthConfig {
+  oidc_enabled: boolean
+  oidc_provider_name: string
+}
+
+export interface SSOSettings {
+  enabled: boolean
+  provider_name: string
+  issuer_url: string
+  client_id: string
+  // Reading: 'set' | 'unset' | 'undecryptable'. Saving: a new secret, or '' to keep the current one.
+  client_secret: string
+  redirect_url: string
+  admin_group: string
+  viewer_group: string
+  groups_claim: string
+  username_claim: string
+  scopes: string
+  trust_ca_root: boolean
+  extra_ca_pem: string
+  active?: boolean
+}
+
+export interface SSOTestResult {
+  message: string
+  authorization_endpoint: string
+  token_endpoint: string
+  warnings: string[] | null
+}
+
+// Admin-only: SSO configuration on the Settings page.
+export const ssoSettingsApi = {
+  get: async (): Promise<SSOSettings> => (await api.get('/api/settings/sso')).data,
+  save: async (s: SSOSettings): Promise<SSOSettings> => (await api.put('/api/settings/sso', s)).data,
+  test: async (): Promise<SSOTestResult> => (await api.post('/api/settings/sso/test')).data,
+}
+
+export interface VersionInfo {
+  version: string
+  commit: string
+  build_date: string
+  go_version?: string
+}
+
+export interface FrontendSystemInfo {
+  version: string
+  commit: string
+  build_date: string
+  node_version: string
+  next_version: string
+}
+
 export const certificateApi = {
+  summary: async (): Promise<{ total: number; active: number; expired: number; expiring: number }> =>
+    (await api.get('/api/certs/summary')).data,
+  getVersion: async (): Promise<VersionInfo> => (await api.get('/api/version')).data,
   downloadRetainedCertificate: (id: string) => downloadRetainedPEM(id, 'download', 'certificate.crt'),
   downloadRetainedChain: (id: string) => downloadRetainedPEM(id, 'chain', 'certificate-chain.pem'),
 
@@ -182,6 +264,36 @@ export const certificateApi = {
     const response = await api.get('/health')
     return response.data
   },
+}
+
+export const accountsApi = {
+  config: async (): Promise<AuthConfig> => (await api.get('/api/auth/config')).data,
+  listUsers: async (): Promise<UserAccount[]> => {
+    const response = await api.get('/api/users')
+    return response.data.users
+  },
+
+  createUser: async (data: { username: string; password: string; role: Role }): Promise<UserAccount> => {
+    const response = await api.post('/api/users', data)
+    return response.data.user
+  },
+
+  updateUser: async (id: number, data: { password?: string; role?: Role }): Promise<UserAccount> => {
+    const response = await api.put(`/api/users/${id}`, data)
+    return response.data.user
+  },
+
+  deleteUser: async (id: number): Promise<void> => {
+    await api.delete(`/api/users/${id}`)
+  },
+}
+
+export const getFrontendSystemInfo = async (): Promise<FrontendSystemInfo> => {
+  const response = await fetch('/system-info')
+  if (!response.ok) {
+    throw new Error(`system-info request failed: ${response.status}`)
+  }
+  return response.json()
 }
 
 export default api
