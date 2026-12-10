@@ -1,3 +1,20 @@
+FROM busybox:1.37 AS source
+ARG APP_VERSION
+ARG GIT_SHA
+ARG BUILD_DATE
+WORKDIR /src
+# Compose builds from the checkout. Direct docker builds can use the service directory.
+RUN --mount=type=bind,target=/source \
+    mkdir -p /build-info && \
+    if [ -f /source/scripts/image-info.sh ]; then \
+        sh /source/scripts/image-info.sh && cp -a /source/frontend/. .; \
+    else \
+        cp -a /source/. . && \
+        echo "${APP_VERSION:-standalone}" > /build-info/version && \
+        echo "${GIT_SHA:-source archive}" > /build-info/commit && \
+        date -u +%Y-%m-%dT%H:%M:%SZ > /build-info/build_date; \
+    fi
+
 FROM node:24-alpine AS base
 
 # Install dependencies only when needed
@@ -6,20 +23,19 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Install dependencies based on the preferred package manager
-COPY package.json package-lock.json* ./
+COPY --from=source /src/package.json /src/package-lock.json ./
 RUN npm ci
 
 # Rebuild the source code only when needed
 FROM base AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+COPY --from=source /src/ .
 
 # Build the application
-ARG APP_VERSION=unknown
-ENV NEXT_PUBLIC_APP_VERSION=${APP_VERSION}
+
 ENV NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+RUN --mount=type=bind,from=source,source=/build-info,target=/build-info NEXT_PUBLIC_APP_VERSION="$(cat /build-info/version)" npm run build
 
 # Ensure public directory exists
 RUN mkdir -p public
@@ -45,9 +61,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 USER nextjs
 
-ARG APP_VERSION=unknown
-ARG GIT_SHA=unknown
-ARG BUILD_DATE=unknown
+COPY --from=source /build-info /app/build-info
+ARG APP_VERSION
+ARG GIT_SHA
+ARG BUILD_DATE
 LABEL org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.created="${BUILD_DATE}" \

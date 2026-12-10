@@ -4,26 +4,40 @@ A modern web interface for managing certificates with Smallstep Step-CA.
 
 ## Start Step UI
 
-Use `./setup.sh` on Linux or macOS and `.\setup.bat` on Windows. The launchers
-take the same mode flags in either order. Docker with Compose is the only host
-dependency.
+Use `./setup.sh configure` on Linux or macOS and `.\setup.bat configure` on
+Windows. Docker with Compose is the only host dependency. The wizard asks where
+your CA runs, who should be able to connect, which ports to publish and how to
+obtain the HTTPS certificate. Press Enter to accept a default. After you confirm,
+it saves the choices in `.env`, starts the services and prompts for the first UI
+administrator. A fresh interactive `./setup.sh` also opens the wizard.
+
+**For a Docker server you access from another machine**, run
+`./setup.sh --with-ca --lan configure` (Windows: `.\setup.bat --with-ca --lan configure`).
+Enter the server's LAN IP or a DNS name that resolves to it, for example
+`192.168.1.50`. With the defaults, Step CA issues the certificate for that
+address, Caddy serves the panel at `https://192.168.1.50`, and the CA port
+stays local. Install the [verified public root](#start-step-ui-with-its-own-ca)
+on each client so its browser trusts the panel.
+
+Run `./setup.sh status`, `./setup.sh down` or `./setup.sh` to manage that saved
+selection. Run `configure` again to change it. For scripted starts, explicit
+mode flags select the following combinations:
 
 | UI connection | Certificate authority | Command |
 | --- | --- | --- |
-| HTTP | Existing CA | `./setup.sh` |
+| HTTP | Existing CA | `./setup.sh` (default for a fresh configuration) |
 | HTTP | Bundled CA | `./setup.sh --with-ca` |
 | HTTPS | Existing CA | `./setup.sh --https` |
 | HTTPS | Bundled CA | `./setup.sh --https --with-ca` |
 
-For an existing CA, the first run creates `.env` from `example.env` if needed.
-Fill in the [CA settings](#configuration) and repeat the command. For HTTPS,
-set `STEP_UI_HOST` and provide the [Caddy certificate and key](#https-with-caddy).
-On first interactive startup the launcher prompts for the UI administrator
-and prints the configured browser URL. In automation, start the services and
-run the `admin` action in a terminal to create the account.
+For unattended use with an existing CA, supply the [CA settings](#configuration)
+in advance. If missing, the noninteractive default start copies `example.env`
+to `.env` for you to fill in. Use the `admin` action in a terminal to create
+the first administrator after an unattended start.
 
-Use the same mode flags for subsequent commands. When switching variants
-in the same project, run `down` with the old flags first. For example:
+If you select modes using explicit flags, repeat them for subsequent commands.
+When manually switching variants, run `down` with the old flags first. The
+wizard stops deselected project services for you and preserves their volumes.
 
 ```bash
 ./setup.sh --https --with-ca status
@@ -34,6 +48,8 @@ in the same project, run `down` with the old flags first. For example:
 | Action or option | Effect |
 | --- | --- |
 | `up` (default) | Build and start the selected stack. |
+| `configure` | Select or edit the deployment, save it in `.env`, then start it. |
+| `--lan` | Select HTTPS and publish it on all IPv4 interfaces. Set `STEP_UI_HOST` for unattended use. |
 | `admin` | Create the first UI administrator interactively. |
 | `status`, `logs` | Show the selected project's containers or recent logs. |
 | `stop`, `down` | Stop services, or remove their containers and networks while preserving data. |
@@ -56,8 +72,12 @@ BUNDLED_CA_PORT=9100
 
 Choose available, distinct ports for services published together. The defaults
 are **3000** for HTTP, **8080** for the HTTP API, **443** for HTTPS
-and **9000** for the bundled CA. HTTP binds the UI and API to loopback by default. HTTPS
-publishes the UI through Caddy and keeps the backend on the private network.
+and **9000** for the bundled CA. All published ports bind to loopback by
+default (`STEP_UI_BIND_ADDRESS=127.0.0.1`). The wizard's LAN option sets
+`STEP_UI_BIND_ADDRESS=0.0.0.0` and uses HTTPS. Only Caddy publishes a UI
+port in HTTPS mode. The wizard asks separately about sharing the bundled CA.
+For a manual configuration, the CA inherits the common address unless
+`BUNDLED_CA_BIND` selects a different interface.
 The API address and the browser origin used for login follow the published
 ports. Internal container ports stay fixed. For an external CA, specify its
 port in `CA_URL`.
@@ -65,9 +85,11 @@ port in `CA_URL`.
 Explicit `API_URL` (or legacy `NEXT_PUBLIC_API_URL`) and `STEP_UI_ORIGIN`
 take precedence where applicable. If an older `.env` contains the sample
 `API_URL=http://localhost:8080`, comment it out to follow `STEP_UI_API_PORT`.
-For a private HTTPS interface, use e.g.
-`STEP_UI_HTTPS_BIND=127.0.0.1:${STEP_UI_HTTPS_PORT}`; a full bind value
-takes precedence over `STEP_UI_HTTPS_PORT`.
+`STEP_UI_HTTPS_BIND` overrides both the common address and the HTTPS port.
+For example, `STEP_UI_HTTPS_BIND=192.168.1.50:8443` publishes Caddy on one
+interface. **Upgrading an existing HTTPS deployment that used Docker's default
+wildcard binding?** Choose LAN in the wizard or set an explicit public bind
+before restarting to keep access from other machines.
 
 ### Start Step UI with its own CA
 
@@ -105,10 +127,9 @@ docker compose -f docker-compose.yml -f docker-compose.ca.yml cp step-ca:/home/s
 Verify the copied certificate's SHA-256 fingerprint on the client before
 trusting it. With the Smallstep CLI, use `step certificate fingerprint ./step-ui-root.crt`.
 
-**Stopping and switching modes.** Use the same Compose files to manage the
-stack. `./setup.sh --with-ca down`
-stops the local full stack and preserves its data. Stop the previous mode
-before switching. The bundled CA uses its own UI inventory and administrator
+**Stopping and switching modes.** After a guided start, `./setup.sh down`
+stops the selected stack and preserves its data. With explicit flags, use the
+same flags to stop it. The bundled CA uses its own UI inventory and administrator
 account. The external-CA mode continues to use `./data`.
 
 **Persistence and backup.** Keep the same Compose project name across restarts.
@@ -116,23 +137,29 @@ Back up the matching `ca-state`, `ca-ui-data` and `ca-client` project volumes
 with the stack stopped. They hold the CA keys and issuance database, the UI
 database, and the UI provisioner connection, respectively. Protect the backup
 because the CA state includes the passwords required for unattended startup. Restore
-the volumes together. **`down -v` deletes the bundled PKI and inventory.**
+the volumes together. For managed HTTPS, also protect the `proxy-certs` volume,
+which holds the UI server's private key. **`down -v` deletes the bundled PKI and inventory.**
 
 **Optional network access.** By default the CA port is bound to loopback.
-If port 9000 is occupied, set `BUNDLED_CA_PORT` in `.env`. To serve other
-machines, set `BUNDLED_CA_HOST` to a hostname they can resolve and
-`BUNDLED_CA_BIND` to the desired host interface. Configure the hostname
-before the first start so it is included in the CA's TLS names. On an existing
-CA, use a name present in `dnsNames` in its configuration. The bundled CA keeps
-its keys on the Docker host. For an independently managed or offline root,
-use the default external-CA setup.
+If other machines need to contact Step CA directly, enable its separate LAN
+prompt. Use a DNS name or IPv4 address they can reach. The corresponding
+settings are `BUNDLED_CA_PORT`, `BUNDLED_CA_BIND` and `BUNDLED_CA_HOST`.
+The CA initializes with its selected hostname and adds a newly selected name
+to its TLS configuration on later starts, preserving its original root.
+The bundled CA keeps its keys on the Docker host.
 
-For the [HTTPS UI](#https-with-caddy), supply the UI hostname and TLS files
-as usual and run `./setup.sh --https --with-ca`.
-You can issue a PEM bundle for the UI hostname from the local panel, then
-use its `fullchain.pem` and `privkey.pem` for Caddy.
-Reuse both flags for subsequent launcher actions. Configure a
-reachable `BUNDLED_CA_HOST` if remote clients will use the CA directly.
+The bundled CA allows certificates issued through Step UI to last up to **365
+days** on a new installation. Choosing **CA default** still requests the CA's
+normal lifetime (24 hours on a new CA). Use the wizard or set
+`BUNDLED_CA_MAX_CERT_DAYS` and rerun setup to change the maximum for this JWK
+provisioner. Existing CAs keep their policy until you choose a value. External
+CA policies remain under their administrator's control.
+
+The public `/roots.pem` path on the **UI address** serves the configured CA's
+root bundle, including rotation roots. Clients only need access to the panel.
+Settings includes fingerprint-checked installation commands for Debian/Ubuntu,
+Arch, Fedora, macOS and Windows. Confirm the fingerprint independently
+from the setup terminal before the first installation.
 
 ## Features
 
@@ -148,7 +175,7 @@ reachable `BUNDLED_CA_HOST` if remote clients will use the CA directly.
 
 ## Prerequisites
 
-- Docker with the Compose plugin (`docker compose`). The HTTPS file uses
+- Docker with Compose 2.24.4 or newer. The HTTPS file uses
   `!reset` to remove the local port mappings.
 - For the default external-CA mode, a running Step CA and its provisioner credentials.
 
@@ -189,7 +216,8 @@ Confirm the fingerprint with the CA administrator when establishing trust for th
 
 ### 2. Create Environment File
 
-Create a `.env` file in the project root with your Step-CA configuration:
+The wizard prompts for these values and masks the provisioner password.
+For scripted installations you can also set them in the project's `.env`:
 
 ```bash
 # Step-CA Configuration
@@ -223,9 +251,8 @@ Save the password that's generated - you'll need it for the `PROVISIONER_PASSWOR
 
 ## Quick Start
 
-Fill in the CA URL, root fingerprint and provisioner credentials in
-`.env`, then run `./setup.sh` (Windows: `.\setup.bat`). Sign in at the
-printed URL. To use Compose directly:
+Run the setup wizard and sign in at the printed URL. To use Compose
+directly with the saved configuration:
 
 ```bash
 docker compose up -d --build
@@ -245,19 +272,35 @@ the IDs that have write access. Back up the database before upgrading.
 
 ### HTTPS with Caddy
 
-With an external CA, adding `docker-compose.https.yml` to the base stack
-publishes only Caddy's HTTPS port. The optional bundled CA has its own
-loopback endpoint. Caddy routes the application API and `/health` to the
-backend and everything else to the frontend. The backend trusts Caddy's
-reserved address when applying the per-client login limit.
+Choose HTTPS in the wizard or run `./setup.sh --https`. The UI host defaults
+to `localhost` for local use. For LAN access, use the DNS name or IPv4
+address clients will enter in the browser. Caddy serves the UI and API on
+one origin. The frontend and backend have no directly published ports.
 
-1. Point the UI hostname at the host running Docker. Set `STEP_UI_HOST` in
-   `.env`, for example `STEP_UI_HOST=step-ui.example.com`.
-2. Put the server certificate followed by its intermediates in `tls/cert.pem`
-   and its private key in `tls/privkey.pem`. Restrict access to the private key
-   (for example, `chmod 600 tls/privkey.pem` on Linux).
-3. Run `./setup.sh --https` (Windows: `.\setup.bat --https`). Add `--with-ca`
-   to select the bundled issuer. Open the HTTPS address printed by the launcher.
+| `STEP_UI_TLS_MODE` | How Caddy obtains its certificate |
+| --- | --- |
+| `auto` (default) | Use the existing pair `tls/cert.pem` and `tls/privkey.pem` if present. With neither file present, obtain a certificate from the selected Step CA. An incomplete pair stops startup. |
+| `step-ca` | Always obtain the UI certificate from the bundled or external Step CA. The external CA must be reachable from Docker, and its JWK provisioner must be allowed to issue for the requested DNS name or IP. |
+| `files` | Use your supplied PEM files. Put the leaf and its intermediates in `tls/cert.pem`, restrict access to `tls/privkey.pem`, and manage renewal yourself. |
+
+With Step CA issuance, the backend checks the CA root fingerprint, the
+certificate chain and the UI hostname. It saves the pair in the project's
+`proxy-certs` volume. After two thirds of the certificate's lifetime it
+requests a replacement. Caddy loads it without a restart. A valid cached
+pair survives service restarts and temporary CA outages. The launcher prints
+the public root's fingerprint and the command to copy it on the Docker host:
+
+```bash
+docker compose cp backend:/managed/leaf/root.crt ./step-ui-root.crt
+```
+
+Transfer that public certificate to the client, verify its fingerprint, and
+install it as a trusted root for the browser. For an external CA you can
+also obtain the public root and fingerprint from its administrator.
+
+Changing the explicit TLS mode in the wizard recreates the affected services.
+If you only add or remove a pair while using `auto`, run `down` and start
+the same configuration again to reselect the source.
 
 For direct Compose commands, select `-f docker-compose.yml -f docker-compose.https.yml`
 and add `-f docker-compose.ca.yml` for the bundled CA. In Bash you can also
@@ -265,7 +308,7 @@ pass arguments through the launcher, e.g. `./setup.sh --https -- logs -f backend
 
 | HTTPS setting | Default | When to change it |
 | --- | --- | --- |
-| `STEP_UI_HTTPS_BIND` | Value of `STEP_UI_HTTPS_PORT` | Override the published interface and port, e.g. `127.0.0.1:8443`. |
+| `STEP_UI_HTTPS_BIND` | `STEP_UI_BIND_ADDRESS:STEP_UI_HTTPS_PORT` | Override the published interface and port, e.g. `127.0.0.1:8443`. |
 | `STEP_UI_ORIGIN` | HTTPS hostname and published port | Override it when another reverse proxy changes the browser-facing address. Older prebuilt backends need an explicit origin for nonstandard HTTPS ports. |
 | `STEP_UI_PROXY_PREFIX` | `10.241.10` | Choose the first three octets of an unused private IPv4 range if subnets overlap. Existing installations can retain their previous prefix. The stack reserves its first /29 and assigns .2 to Caddy. |
 
@@ -283,8 +326,9 @@ services:
       - "${STEP_CA_HOST:?Set the CA hostname}:${STEP_CA_IP:?Set the CA address}"
 ```
 
-The default local Compose command loads this override automatically. For HTTPS,
-select it each time with `./setup.sh --https --override docker-compose.override.yml`.
+The default local Compose command loads this override automatically. To save it
+with a guided HTTPS configuration, use
+`./setup.sh --https --override docker-compose.override.yml configure`.
 
 #### Prebuilt releases and rollback
 
@@ -300,6 +344,8 @@ the release.
 ```
 
 For a new database, use the `admin` action after starting prebuilt images.
+Managed HTTPS requires a backend image built from this version or later.
+For an older backend image, select `files` and supply its TLS pair.
 
 The following backup example is for the external-CA deployment. For the
 bundled CA, also keep its pinned Smallstep image, select its overlay and back
@@ -444,7 +490,10 @@ Both images provide a Docker health check. `./scripts/build.sh` builds using `VE
 the Git revision and the UTC build date as OCI labels and saves the build log
 under `logs/`. Its default build project is `step-ui-build`, preserving its original image names. Set `COMPOSE_PROJECT_NAME` to build for a different project. It accepts Compose build arguments and individual service names.
 Settings shows the two running image identities and their Go, Node and Next.js
-versions. Builds without metadata report `unknown` for unspecified values.
+versions. A normal Compose build reads the repository VERSION and base Git
+revision and records a UTC build time in each image. Release builds can supply
+APP_VERSION, GIT_SHA and BUILD_DATE. Source archives without a Git revision
+are identified as such.
 
 An existing optional `API_AUTH_TOKEN` adds a bearer check to the API while
 keeping session and browser-origin checks. Configure the token on the backend
@@ -461,6 +510,16 @@ and frontend server. The browser receives a short-lived signed value from
 4. Choose the download format (PEM or PFX)
 5. Click "Issue Certificate"
 6. Download the certificate bundle and save the key before leaving the page.
+   The browser can download the ZIP repeatedly while the result is in page memory.
+   Its temporary browser URL is released immediately after each click.
+7. For a terminal on another machine, open Step UI over HTTPS and leave **Prepare
+   a one-time terminal download** selected before issuing. Choose Linux, macOS
+   or Windows (PowerShell) under the result and copy the command. The target needs
+   curl 7.83+ and must trust the UI's HTTPS certificate. The command contains a
+   secret. The backend keeps an encrypted ZIP in memory for five minutes from
+   issuance. The first authorized GET consumes it, even if the transfer is
+   interrupted. A backend restart also invalidates it. The browser copy remains
+   available while the result is open. The inventory can retain only public PEMs.
    PEM includes `privkey.pem`. PFX stores the key inside the password-protected
    `cert.p12`. Optional retention allows later downloads of public certificates
    and intermediate chains.
@@ -502,6 +561,16 @@ row's `serial_format` to `decimal` or `hex` in SQLite and retry.
 
 ## Troubleshooting
 
+### Managed HTTPS does not start
+
+Run `./setup.sh logs` with the same mode flags used at startup. The
+`init-tls` output identifies an incomplete PEM pair or a LAN binding with
+a loopback hostname. For a first Step CA certificate, the backend must reach
+`CA_URL`, verify the configured fingerprint and issue for the requested
+name or IP using the selected provisioner. If the panel opens with a browser
+trust warning, check the address and import the verified public CA root as
+described under [HTTPS with Caddy](#https-with-caddy).
+
 ### Error: 'step ca token' requires the '--root' flag
 
 This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env` file. Follow the configuration steps above to obtain and set the correct fingerprint.
@@ -523,6 +592,7 @@ This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env
 Run `python3 tests/test_compose.py` to check the HTTP and HTTPS configurations,
 port bindings and proxy network with Docker Compose. `python3 tests/test_launcher.py`
 checks the setup actions and mode flags. Run
+`python3 tests/test_wizard.py` for guided configuration and dotenv handling, and
 `bash tests/test_bundled_bootstrap.sh` for the one-time initialization and
 recovery tests in disposable Docker volumes.
 

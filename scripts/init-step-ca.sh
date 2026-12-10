@@ -15,6 +15,13 @@ fail() {
 # so initialize in tmpfs at the path the running CA will use.
 exec 9>/state/.init.lock
 flock -x 9
+days=${BUNDLED_CA_MAX_CERT_DAYS:-}
+if [[ ! -d "$state" ]]; then
+    days=${days:-365}
+fi
+if [[ -n "$days" ]]; then
+    [[ "$days" =~ ^[1-9][0-9]{0,5}$ && "$days" -le 106751 ]] || fail "BUNDLED_CA_MAX_CERT_DAYS must be between 1 and 106751."
+fi
 if [[ ! -d "$state" ]]; then
     if [[ -e "$connection" || -e /inventory/certs.db ]]; then
         fail "CA state is missing for this installation. Restore the matching ca-state volume."
@@ -54,17 +61,30 @@ if [[ -e /inventory/certs.db ]] && jq -e '.db.dataSource == "/home/step/pki/db"'
     [[ -d "$state/db" && -n "$(ls -A "$state/db")" ]] ||
         fail "The CA issuance database is missing for this installation. Restore the matching ca-state volume."
 fi
-jq -e --arg host "$BUNDLED_CA_HOST" '.dnsNames | index($host) != null' "$state/config/ca.json" >/dev/null ||
-    fail "BUNDLED_CA_HOST must be a DNS name configured in the existing CA."
-
 fingerprint=$(step certificate fingerprint "$state/certs/root_ca.crt")
 if [[ -e "$connection" ]]; then
     jq -e --arg fp "$fingerprint" '.fingerprint == $fp' "$connection" >/dev/null ||
         fail "Saved client credentials belong to a different root CA. Restore matching volumes."
 fi
 
-jq -n --arg fingerprint "$fingerprint" --rawfile password "$state/secrets/provisioner-password" \
-    '{fingerprint: $fingerprint, password: ($password | rtrimstr("\n"))}' > "$connection.new"
+# Update only the selected hostname and the UI JWK provisioner's explicit maximum.
+config="$state/config/ca.json"
+updated=$(mktemp "$state/config/.ca.XXXXXXXX")
+trap 'rm -f -- "$updated"' EXIT
+cp -p "$config" "$updated"
+jq --arg host "$BUNDLED_CA_HOST" --arg days "$days" '
+    (if (.dnsNames | index($host)) == null then .dnsNames += [$host] else . end)
+    | if $days != "" then
+        if any(.authority.provisioners[]; .name == "step-ui" and .type == "JWK") then
+            (.authority.provisioners[] | select(.name == "step-ui" and .type == "JWK").claims.maxTLSCertDuration) =
+                ((($days | tonumber) * 24 | tostring) + "h")
+        else error("missing step-ui JWK provisioner") end
+      else . end' "$config" > "$updated"
+if ! cmp -s "$config" "$updated"; then mv -f "$updated" "$config"; fi
+maximum=$(jq -er '(.authority.provisioners[] | select(.name == "step-ui" and .type == "JWK").claims.maxTLSCertDuration)
+    // .authority.claims.maxTLSCertDuration // "24h"' "$config")
+jq -n --arg fingerprint "$fingerprint" --arg maximum "$maximum" --rawfile password "$state/secrets/provisioner-password" \
+    '{fingerprint: $fingerprint, max_duration: $maximum, password: ($password | rtrimstr("\n"))}' > "$connection.new"
 chmod 0400 "$connection.new"
 chown "$STEP_UI_UID:$STEP_UI_GID" "$connection.new"
 mv -f "$connection.new" "$connection"

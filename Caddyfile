@@ -1,5 +1,10 @@
+{
+    auto_https disable_certs
+    default_sni {$STEP_UI_HOST}
+}
+
 {$STEP_UI_HOST} {
-    tls /etc/caddy/tls/cert.pem /etc/caddy/tls/privkey.pem
+    tls {$STEP_UI_CERT_FILE:/etc/caddy/tls/cert.pem} {$STEP_UI_KEY_FILE:/etc/caddy/tls/privkey.pem}
 
     handle /api/system-info {
         reverse_proxy frontend:3000
@@ -9,7 +14,8 @@
         reverse_proxy backend:8080
     }
 
-    handle /health {
+    @backendPublic path /health /roots.pem
+    handle @backendPublic {
         reverse_proxy backend:8080
     }
 

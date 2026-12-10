@@ -68,7 +68,7 @@ class LauncherTests(unittest.TestCase):
     def test_first_start_and_bad_options(self):
         self.assertEqual(self.invoke(), [["compose", "version"]])
         self.assertEqual((self.root / ".env").read_bytes(), (self.root / "example.env").read_bytes())
-        self.assertEqual(self.invoke("--https", code=1), [["compose", "version"]])
+        self.assertIn("up", self.invoke("--https")[1])
         for args in [["--bad"], ["--override"], ["down", "up"], ["--no-build", "down"]]:
             self.assertEqual(self.invoke(*args, code=2), [])
 
@@ -80,6 +80,17 @@ class LauncherTests(unittest.TestCase):
                          [*args, "up", "-d", "--no-build", "--pull", "never"])
         self.assertEqual(self.invoke("down", "--with-ca", "--override", site),
                          [[*args, "down"]])
+
+    def test_guided_run_and_lan_flag(self):
+        calls = self.invoke("--lan", "--with-ca", "configure")
+        self.assertEqual(calls[0][:2], ["run", "--rm"])
+        self.assertEqual(calls[0][-4:], ["scripts/configure.py", "--with-ca", "--https", "--lan"])
+        self.assertEqual(calls[-2:], [
+            ["compose", "up", "-d", "--build"], ["compose", "exec", "backend", "./main", "setup"],
+        ])
+        self.assertEqual(self.invoke("--lan", "--with-ca", "status"),
+                         [["compose", "-f", "docker-compose.yml", "-f", "docker-compose.https.yml",
+                           "-f", "docker-compose.ca.yml", "ps", "-a"]])
 
     def test_raw_compose_after_mode_selection(self):
         site = str(self.root / "private CA.yml")

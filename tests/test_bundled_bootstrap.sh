@@ -20,19 +20,21 @@ fingerprint() {
 run init-data
 run init-ca
 first=$(fingerprint)
+run --entrypoint jq step-ca -e '.authority.provisioners | any(.name == "step-ui" and .claims.maxTLSCertDuration == "8760h")' /home/step/pki/config/ca.json
+BUNDLED_CA_MAX_CERT_DAYS=90 run init-ca
 run init-ca
 [[ "$first" == "$(fingerprint)" ]]
 run --entrypoint /bin/sh init-ca -ec '
     test "$(stat -c "%u:%g:%a" /client/connection.json)" = "12345:12346:400"
     test "$(jq -r .fingerprint /client/connection.json)" = "$1"
+    test "$(jq -r .max_duration /client/connection.json)" = "2160h"
     test "$(jq -r .password /client/connection.json)" = "$(cat /state/pki/secrets/provisioner-password)"
     ! cmp -s /state/pki/secrets/ca-password /state/pki/secrets/provisioner-password
 ' sh "$first"
 
-if BUNDLED_CA_HOST=unknown.example.test run init-ca > "$work/host.log" 2>&1; then
-    echo "Unexpected acceptance of a hostname outside the existing CA" >&2; exit 1
-fi
-grep -q 'BUNDLED_CA_HOST must be a DNS name configured' "$work/host.log"
+run --entrypoint jq step-ca -e '[.authority.provisioners[] | select(.type == "ACME") | .claims.maxTLSCertDuration] == [null]' /home/step/pki/config/ca.json
+BUNDLED_CA_HOST=new.example.test run init-ca
+run --entrypoint jq step-ca -e '.dnsNames | (index("new.example.test") != null and index("ca.example.test") != null)' /home/step/pki/config/ca.json
 [[ "$first" == "$(fingerprint)" ]]
 
 # The issuer process has not run in this test, so it has no issuance database.

@@ -59,6 +59,7 @@ export interface Certificate {
 }
 
 export interface IssueRequest {
+  terminal_download?: boolean
   cn: string
   sans: string[]
   not_after_days: number
@@ -81,6 +82,7 @@ export interface CertBundle {
 }
 
 export interface CASettings {
+  max_validity_days?: number
   ca_url: string
   root_fingerprint: string
   acme_directories: string[]

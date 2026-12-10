@@ -19,7 +19,13 @@ services:
       - "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
 
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args: &build_args
+        APP_VERSION: "${APP_VERSION:-}"
+        GIT_SHA: "${GIT_SHA:-}"
+        BUILD_DATE: "${BUILD_DATE:-}"
     user: "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
     depends_on:
       init-data:
@@ -51,14 +57,20 @@ services:
       - OIDC_SCOPES=${OIDC_SCOPES:-}
       - OIDC_PROVIDER_NAME=${OIDC_PROVIDER_NAME:-}
       - OIDC_CA_FILE=${OIDC_CA_FILE:-}
+    networks:
+      - default
     volumes: *db-volume
     restart: unless-stopped
 
   frontend:
-    build: ./frontend
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args: *build_args
     ports:
       - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:3000"
     environment:
+      - INTERNAL_BACKEND_URL=http://backend:8080
       - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:${STEP_UI_API_PORT:-8080}}}
       - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
       - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:${STEP_UI_PORT:-3000}}}

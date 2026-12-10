@@ -7,6 +7,7 @@ import (
 )
 
 type Config struct {
+	MaxCertDuration     string
 	CAURL               string
 	CARootFingerprint   string
 	ProvisionerName     string

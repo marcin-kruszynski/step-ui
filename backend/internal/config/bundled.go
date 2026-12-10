@@ -16,6 +16,7 @@ func (c *Config) LoadBundledCA(path string) error {
 		return fmt.Errorf("read bundled CA connection: %w", err)
 	}
 	var connection struct {
+		MaxDuration string `json:"max_duration"`
 		Fingerprint string `json:"fingerprint"`
 		Password    string `json:"password"`
 	}
@@ -27,6 +28,7 @@ func (c *Config) LoadBundledCA(path string) error {
 		return fmt.Errorf("bundled CA connection requires a SHA-256 fingerprint and provisioner password")
 	}
 	c.CARootFingerprint = hex.EncodeToString(digest)
+	c.MaxCertDuration = connection.MaxDuration
 	c.ProvisionerPassword = connection.Password
 	return nil
 }

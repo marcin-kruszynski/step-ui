@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/term"
 
 	"step-ca-webui/internal/config"
 	"step-ca-webui/internal/step"
+	"step-ca-webui/internal/uitls"
 )
 
 func configuredStepClient(cfg *config.Config) (*step.StepClient, error) {
@@ -17,6 +19,13 @@ func configuredStepClient(cfg *config.Config) (*step.StepClient, error) {
 		}
 	}
 	client := step.NewStepClient(cfg.CAURL, cfg.CARootFingerprint, cfg.ProvisionerName, cfg.ProvisionerPassword)
+	if cfg.MaxCertDuration != "" {
+		maximum, err := time.ParseDuration(cfg.MaxCertDuration)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CA maximum duration: %w", err)
+		}
+		client.MaxDuration = maximum
+	}
 	if publicURL := os.Getenv("CA_PUBLIC_URL"); publicURL != "" {
 		client.PublicURL = publicURL
 	}
@@ -28,7 +37,8 @@ func runCommand(args []string) error {
 	case args[0] == "admin":
 		return runAdminCLI(args[1:])
 	case len(args) == 1 && args[0] == "setup":
-		origin, err := config.Load().BrowserOrigin()
+		cfg := config.Load()
+		origin, err := cfg.BrowserOrigin()
 		if err != nil {
 			return err
 		}
@@ -38,6 +48,21 @@ func runCommand(args []string) error {
 			}
 		} else {
 			fmt.Println("For a first login, run the setup launcher with the same mode flags and the admin action in a terminal.")
+		}
+		if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
+			managed, err := uitls.IsManaged(dir)
+			if err != nil {
+				return err
+			}
+			if managed {
+				client, err := configuredStepClient(cfg)
+				if err != nil {
+					return err
+				}
+				fmt.Println("To trust the UI on another device, copy the public CA root from the Docker host:")
+				fmt.Printf("  docker compose cp backend:%s/leaf/root.crt ./step-ui-root.crt\n", dir)
+				fmt.Printf("Verify its SHA-256 fingerprint (%s) before importing it into the client's trust store.\n", client.CARootFingerprint)
+			}
 		}
 		fmt.Printf("Open %s and sign in.\n", origin)
 		if os.Getenv("BUNDLED_CA_CONNECTION") != "" {

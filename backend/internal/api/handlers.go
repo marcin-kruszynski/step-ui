@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 )
 
 type Handlers struct {
+	terminal    *terminalDownloads
 	sso         *SSOManager
 	bearerToken string
 	db          *db.Database
@@ -31,6 +33,7 @@ func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
 }
 
 type IssueRequest struct {
+	TerminalDownload  bool     `json:"terminal_download"`
 	CN                string   `json:"cn" binding:"required"`
 	SANs              []string `json:"sans"`
 	NotAfterDays      int      `json:"not_after_days" binding:"gte=0,lte=106751"`
@@ -69,6 +72,26 @@ type DownloadResponse struct {
 	MimeType string `json:"mime_type"`
 }
 
+func (h *Handlers) validDuration(c *gin.Context, days int) bool {
+	max := h.stepClient.MaxDuration
+	if max > 0 && days > int(max/(24*time.Hour)) {
+		limit := step.FormatValidity(max)
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Requested %d days. The CA allows up to %s. Choose CA default or a shorter validity period.", days, limit)})
+		return false
+	}
+	return true
+}
+
+func signingFailure(c *gin.Context, err error, action string) {
+	var denied *step.ValidityError
+	if errors.As(err, &denied) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": denied.Error()})
+		return
+	}
+	log.Printf("Failed to %s: %v", action, err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to %s: %v", action, err)})
+}
+
 // IssueCertificate issues a new certificate
 func (h *Handlers) IssueCertificate(c *gin.Context) {
 	var req IssueRequest
@@ -95,11 +118,13 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		req.KeyType = "rsa-2048"
 	}
 
+	if !h.validDuration(c, req.NotAfterDays) {
+		return
+	}
 	// Generate certificate using step CLI
 	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	if err != nil {
-		log.Printf("Issuance failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to issue certificate: %v", err)})
+		signingFailure(c, err, "issue certificate")
 		return
 	}
 
@@ -174,14 +199,21 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		UpdatedAt:   cert.UpdatedAt,
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"certificate": response,
-		"download": gin.H{
-			"data":      downloadData,
-			"filename":  fmt.Sprintf("%s-cert-bundle.zip", req.CN),
-			"mime_type": "application/zip",
-		},
-	})
+	download := gin.H{
+		"data":      downloadData,
+		"filename":  fmt.Sprintf("%s-cert-bundle.zip", req.CN),
+		"mime_type": "application/zip",
+	}
+	if req.TerminalDownload && h.terminal != nil {
+		ticket, err := h.terminal.offer(downloadData)
+		if err != nil {
+			// Issuance succeeded. Always deliver the original browser copy.
+			log.Printf("Terminal download unavailable: %v", err)
+		} else {
+			download["terminal"] = ticket
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"certificate": response, "download": download})
 }
 
 // SignCSR signs a certificate signing request
@@ -192,10 +224,13 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		return
 	}
 
+	if !h.validDuration(c, req.NotAfterDays) {
+		return
+	}
 	// Sign CSR using step CLI
 	bundle, err := h.stepClient.SignCSR(req.CSRPEM, req.NotAfterDays)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to sign CSR: %v", err)})
+		signingFailure(c, err, "sign CSR")
 		return
 	}
 
@@ -460,6 +495,9 @@ func (h *Handlers) GetCASettings(c *gin.Context) {
 		"retain_private_keys": false,
 	}
 
+	if h.stepClient.MaxDuration > 0 {
+		settings["max_validity_days"] = int64(h.stepClient.MaxDuration / (24 * time.Hour))
+	}
 	c.JSON(http.StatusOK, settings)
 }
 

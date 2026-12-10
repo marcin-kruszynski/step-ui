@@ -1,0 +1,16 @@
+**
+!VERSION
+!scripts/image-info.sh
+!.git/HEAD
+!.git/refs/heads/**
+!.git/packed-refs
+!backend/go.mod
+!backend/go.sum
+!backend/cmd/**
+!backend/internal/**
+
+# The service directory is also a supported standalone build context.
+!go.mod
+!go.sum
+!cmd/**
+!internal/**
