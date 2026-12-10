@@ -14,7 +14,7 @@
         reverse_proxy backend:8080
     }
 
-    @backendPublic path /health /roots.pem
+    @backendPublic path /health /roots.pem /root.cer
     handle @backendPublic {
         reverse_proxy backend:8080
     }
