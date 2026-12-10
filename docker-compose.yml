@@ -25,16 +25,16 @@ services:
       init-data:
         condition: service_completed_successfully
     ports:
-      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_API_PORT:-8080}:8080"
     environment:
-      - CA_URL=${CA_URL}
+      - CA_URL=${CA_URL:-}
       - CA_ROOT_FINGERPRINT=${CA_ROOT_FINGERPRINT:-}
-      - PROVISIONER_NAME=${PROVISIONER_NAME}
-      - PROVISIONER_PASSWORD=${PROVISIONER_PASSWORD}
+      - PROVISIONER_NAME=${PROVISIONER_NAME:-}
+      - PROVISIONER_PASSWORD=${PROVISIONER_PASSWORD:-}
       - DB_PATH=/app/data/certs.db
       - PORT=8080
       - STEPPATH=/tmp/step
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:3000}}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:${STEP_UI_PORT:-3000}}}
       - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
       - INITIAL_ADMIN_USERNAME=${INITIAL_ADMIN_USERNAME:-}
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
@@ -57,11 +57,11 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:3000:3000"
+      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:3000"
     environment:
-      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:8080}}
+      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:${STEP_UI_API_PORT:-8080}}}
       - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:3000}}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:${STEP_UI_PORT:-3000}}}
     depends_on:
       backend:
         condition: service_healthy

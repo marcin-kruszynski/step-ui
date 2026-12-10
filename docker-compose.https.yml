@@ -5,6 +5,8 @@ services:
     environment:
       API_URL: /
       STEP_UI_ORIGIN: &browser_origin "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}}}"
+      STEP_UI_ORIGIN_EXPLICIT: &origin_explicit "${STEP_UI_ORIGIN:+1}${CORS_ALLOWED_ORIGIN:+1}"
+      STEP_UI_PUBLISHED_HTTPS: &public_bind "${STEP_UI_HTTPS_BIND:-${STEP_UI_HTTPS_PORT:-443}}"
     expose:
       - "3000"
     networks:
@@ -14,6 +16,8 @@ services:
     image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
     environment:
       STEP_UI_ORIGIN: *browser_origin
+      STEP_UI_ORIGIN_EXPLICIT: *origin_explicit
+      STEP_UI_PUBLISHED_HTTPS: *public_bind
       STEP_UI_TRUSTED_PROXY: &caddy_ip "${STEP_UI_PROXY_PREFIX:-10.241.10}.2"
     ports: !reset []
     expose:
@@ -25,7 +29,7 @@ services:
   caddy:
     image: "${STEP_UI_CADDY_IMAGE:-caddy:2-alpine}"
     ports:
-      - "${STEP_UI_HTTPS_BIND:-443}:443"
+      - "${STEP_UI_HTTPS_BIND:-${STEP_UI_HTTPS_PORT:-443}}:443"
     environment:
       STEP_UI_HOST: "${STEP_UI_HOST:?Set STEP_UI_HOST to the public hostname}"
     volumes:

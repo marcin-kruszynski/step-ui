@@ -17,14 +17,11 @@ import (
 )
 
 func runAdminCLI(args []string) error {
-	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[0] != "reset-password") {
-		return errors.New("usage: main admin <create|reset-password [username]>")
-	}
-
-	switch args[0] {
-	case "create", "reset-password":
-	default:
-		return errors.New("usage: main admin <create|reset-password [username]>")
+	ifMissing := len(args) == 2 && args[0] == "create" && args[1] == "--if-missing"
+	create := ifMissing || (len(args) == 1 && args[0] == "create")
+	reset := (len(args) == 1 || len(args) == 2) && args[0] == "reset-password"
+	if !create && !reset {
+		return errors.New("usage: main admin create [--if-missing] | main admin reset-password [username]")
 	}
 
 	cfg := config.Load()
@@ -42,7 +39,7 @@ func runAdminCLI(args []string) error {
 
 	switch args[0] {
 	case "create":
-		return createAdmin(database.DB)
+		return createAdmin(database.DB, ifMissing)
 	case "reset-password":
 		return resetAdminPassword(database.DB, args[1:]...)
 	}
@@ -50,7 +47,7 @@ func runAdminCLI(args []string) error {
 	return nil
 }
 
-func createAdmin(database *gorm.DB) error {
+func createAdmin(database *gorm.DB, ifMissing bool) error {
 	var count int64
 
 	if err := database.Model(&db.AdminUser{}).Count(&count).Error; err != nil {
@@ -58,6 +55,10 @@ func createAdmin(database *gorm.DB) error {
 	}
 
 	if count != 0 {
+		if ifMissing {
+			fmt.Println("Administrator already configured.")
+			return nil
+		}
 		return errors.New("an administrator already exists; use admin reset-password")
 	}
 

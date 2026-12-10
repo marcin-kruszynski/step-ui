@@ -27,6 +27,7 @@ type CertBundle struct {
 
 type StepClient struct {
 	CAURL               string
+	PublicURL           string
 	CARootFingerprint   string
 	ProvisionerName     string
 	ProvisionerPassword string
@@ -35,6 +36,7 @@ type StepClient struct {
 func NewStepClient(caURL, caRootFingerprint, provisionerName, provisionerPassword string) *StepClient {
 	return &StepClient{
 		CAURL:               caURL,
+		PublicURL:           caURL,
 		CARootFingerprint:   caRootFingerprint,
 		ProvisionerName:     provisionerName,
 		ProvisionerPassword: provisionerPassword,

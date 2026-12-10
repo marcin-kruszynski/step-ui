@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the two Step UI images with matching OCI metadata and keep the build log.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 mkdir -p logs
 version=$(cat VERSION)
 revision=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)

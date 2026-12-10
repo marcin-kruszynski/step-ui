@@ -2,6 +2,138 @@
 
 A modern web interface for managing certificates with Smallstep Step-CA.
 
+## Start Step UI
+
+Use `./setup.sh` on Linux or macOS and `.\setup.bat` on Windows. The launchers
+take the same mode flags in either order. Docker with Compose is the only host
+dependency.
+
+| UI connection | Certificate authority | Command |
+| --- | --- | --- |
+| HTTP | Existing CA | `./setup.sh` |
+| HTTP | Bundled CA | `./setup.sh --with-ca` |
+| HTTPS | Existing CA | `./setup.sh --https` |
+| HTTPS | Bundled CA | `./setup.sh --https --with-ca` |
+
+For an existing CA, the first run creates `.env` from `example.env` if needed.
+Fill in the [CA settings](#configuration) and repeat the command. For HTTPS,
+set `STEP_UI_HOST` and provide the [Caddy certificate and key](#https-with-caddy).
+On first interactive startup the launcher prompts for the UI administrator
+and prints the configured browser URL. In automation, start the services and
+run the `admin` action in a terminal to create the account.
+
+Use the same mode flags for subsequent commands. When switching variants
+in the same project, run `down` with the old flags first. For example:
+
+```bash
+./setup.sh --https --with-ca status
+./setup.sh --https --with-ca logs
+./setup.sh --https --with-ca down
+```
+
+| Action or option | Effect |
+| --- | --- |
+| `up` (default) | Build and start the selected stack. |
+| `admin` | Create the first UI administrator interactively. |
+| `status`, `logs` | Show the selected project's containers or recent logs. |
+| `stop`, `down` | Stop services, or remove their containers and networks while preserving data. |
+| `pull`, `up --no-build` | Pull selected release images, or start the locally available images. |
+| `--override FILE` | Apply an additional Compose file last. Relative paths start at the project directory. |
+| `fingerprint` | Print the CA root fingerprint configured in the running backend. |
+| `test-issuance` | Explicitly issue a real test certificate for `test.example.com` and revoke its serial at the selected CA. This diagnostic bypasses the inventory. |
+
+### Published ports
+
+Set these in the project's `.env`, then repeat the launch command. A bundled
+installation can use a `.env` containing just port settings.
+
+```dotenv
+STEP_UI_PORT=3100
+STEP_UI_API_PORT=8181
+STEP_UI_HTTPS_PORT=8443
+BUNDLED_CA_PORT=9100
+```
+
+Choose available, distinct ports for services published together. The defaults
+are **3000** for HTTP, **8080** for the HTTP API, **443** for HTTPS
+and **9000** for the bundled CA. HTTP binds the UI and API to loopback by default. HTTPS
+publishes the UI through Caddy and keeps the backend on the private network.
+The API address and the browser origin used for login follow the published
+ports. Internal container ports stay fixed. For an external CA, specify its
+port in `CA_URL`.
+
+Explicit `API_URL` (or legacy `NEXT_PUBLIC_API_URL`) and `STEP_UI_ORIGIN`
+take precedence where applicable. If an older `.env` contains the sample
+`API_URL=http://localhost:8080`, comment it out to follow `STEP_UI_API_PORT`.
+For a private HTTPS interface, use e.g.
+`STEP_UI_HTTPS_BIND=127.0.0.1:${STEP_UI_HTTPS_PORT}`; a full bind value
+takes precedence over `STEP_UI_HTTPS_PORT`.
+
+### Start Step UI with its own CA
+
+From the project directory, run:
+
+```bash
+./setup.sh --with-ca
+```
+
+In a terminal the helper prompts for your first UI administrator's username
+and password. Open the printed UI URL (default **http://localhost:3000**), sign in, and choose **Issue Certificate**
+with the default lifetime. Future runs reuse your account and CA. Docker with
+Compose is the only prerequisite for this mode.
+
+The equivalent commands, also available on Windows and for scripted deployments, are:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.ca.yml exec backend ./main admin create --if-missing
+```
+
+Account creation is interactive on the first run. The CA creates its root,
+intermediate, a JWK provisioner for the UI and an ACME provisioner. It generates
+separate random passwords for its keys and the UI provisioner. The backend
+uses the local root fingerprint and reaches the CA at `https://step-ca:9000`.
+On the host, the CA listens at **https://localhost:9000**. To obtain the public
+root for a client, copy it from the running CA and display the fingerprint
+configured in Step UI:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ca.yml cp step-ca:/home/step/pki/certs/root_ca.crt ./step-ui-root.crt
+./setup.sh --with-ca fingerprint
+```
+
+Verify the copied certificate's SHA-256 fingerprint on the client before
+trusting it. With the Smallstep CLI, use `step certificate fingerprint ./step-ui-root.crt`.
+
+**Stopping and switching modes.** Use the same Compose files to manage the
+stack. `./setup.sh --with-ca down`
+stops the local full stack and preserves its data. Stop the previous mode
+before switching. The bundled CA uses its own UI inventory and administrator
+account. The external-CA mode continues to use `./data`.
+
+**Persistence and backup.** Keep the same Compose project name across restarts.
+Back up the matching `ca-state`, `ca-ui-data` and `ca-client` project volumes
+with the stack stopped. They hold the CA keys and issuance database, the UI
+database, and the UI provisioner connection, respectively. Protect the backup
+because the CA state includes the passwords required for unattended startup. Restore
+the volumes together. **`down -v` deletes the bundled PKI and inventory.**
+
+**Optional network access.** By default the CA port is bound to loopback.
+If port 9000 is occupied, set `BUNDLED_CA_PORT` in `.env`. To serve other
+machines, set `BUNDLED_CA_HOST` to a hostname they can resolve and
+`BUNDLED_CA_BIND` to the desired host interface. Configure the hostname
+before the first start so it is included in the CA's TLS names. On an existing
+CA, use a name present in `dnsNames` in its configuration. The bundled CA keeps
+its keys on the Docker host. For an independently managed or offline root,
+use the default external-CA setup.
+
+For the [HTTPS UI](#https-with-caddy), supply the UI hostname and TLS files
+as usual and run `./setup.sh --https --with-ca`.
+You can issue a PEM bundle for the UI hostname from the local panel, then
+use its `fullchain.pem` and `privkey.pem` for Caddy.
+Reuse both flags for subsequent launcher actions. Configure a
+reachable `BUNDLED_CA_HOST` if remote clients will use the CA directly.
+
 ## Features
 
 - Issue certificates with custom SANs
@@ -18,10 +150,11 @@ A modern web interface for managing certificates with Smallstep Step-CA.
 
 - Docker with the Compose plugin (`docker compose`). The HTTPS file uses
   `!reset` to remove the local port mappings.
-- A running Step-CA instance
-- Step-CA provisioner credentials
+- For the default external-CA mode, a running Step CA and its provisioner credentials.
 
 ## Configuration
+
+Use these settings to connect the default UI-only deployment to an existing CA.
 
 ### 1. Get the CA Root Fingerprint
 
@@ -30,7 +163,7 @@ The CA root fingerprint is required for secure communication with Step-CA. You c
 **Option A: From the Step-CA server directly**
 ```bash
 # SSH into your Step-CA server and run:
-step certificate fingerprint $(step path)/certs/root_ca.crt
+step certificate fingerprint "$(step path)/certs/root_ca.crt"
 ```
 
 **Option B: From the Step-CA logs**
@@ -42,12 +175,17 @@ Root fingerprint: 1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u2v3w4x5y6z7a8b9c0d1e
 **From a trusted copy of the root certificate**
 
 ```bash
-./get-ca-fingerprint.sh /path/to/root_ca.crt
+step certificate fingerprint /path/to/root_ca.crt
 ```
 
-For a CA whose TLS endpoint is already trusted by the host, the helper also
-accepts its HTTPS URL. Confirm the fingerprint with the CA administrator when
-establishing trust for the first time.
+With Docker and a trusted copy of the root certificate, you can also run the
+Smallstep CLI in a container:
+
+```bash
+docker run --rm -i --network none --entrypoint step smallstep/step-cli:0.31.0 certificate fingerprint < root_ca.crt
+```
+
+Confirm the fingerprint with the CA administrator when establishing trust for the first time.
 
 ### 2. Create Environment File
 
@@ -68,7 +206,7 @@ PROVISIONER_PASSWORD=your_provisioner_password
 - `PROVISIONER_PASSWORD`: Your provisioner password
 
 The frontend reads `API_URL` when its server runs. Set it to the backend URL
-as seen by the browser. Use `/` when a reverse proxy serves the UI and API on
+as seen by the browser if the deployment needs an explicit override. Use `/` when a reverse proxy serves the UI and API on
 the same origin. The local Compose and development defaults use
 `http://localhost:8080`. Recreate the frontend container after changing its
 environment. The existing `NEXT_PUBLIC_API_URL` setting also works.
@@ -85,35 +223,31 @@ Save the password that's generated - you'll need it for the `PROVISIONER_PASSWOR
 
 ## Quick Start
 
-Create `.env` from `example.env` and fill in the CA URL, root fingerprint
-and provisioner credentials. From the project directory, run:
+Fill in the CA URL, root fingerprint and provisioner credentials in
+`.env`, then run `./setup.sh` (Windows: `.\setup.bat`). Sign in at the
+printed URL. To use Compose directly:
 
 ```bash
 docker compose up -d --build
 docker compose exec backend ./main admin create
 ```
 
-The second command prompts in the terminal for the first administrator's name
-and password. Open `http://localhost:3000` and sign in. To recover access to
-a local administrator account, run `docker compose exec backend ./main admin reset-password`. If there are multiple local administrators, append the username.
-Resetting the password invalidates the account's existing sessions.
+To recover access to an existing account, run
+`docker compose exec backend ./main admin reset-password` with the same
+Compose files used to start the stack. Append the username if there are multiple
+local administrators. Resetting the password invalidates the
+account's existing sessions.
 
-`./setup.sh` (or `setup.bat` on Windows) also starts the local stack.
-The local UI and API bind to loopback. Keep the same hostname in both URLs
-so the browser can use its secure, host-only session cookie. If you change
-the UI address, set `STEP_UI_ORIGIN` to the exact browser origin, including
-the port. HTTP is supported for localhost and loopback IPs. Use HTTPS for a
-network deployment.
-
-The database stays in `./data/certs.db`. Compose initializes a new data
+In external-CA mode the database stays in `./data/certs.db`. Compose initializes a new data
 directory for the backend's UID and GID (1000 by default). For an existing
 directory owned by another user, set `STEP_UI_UID` and `STEP_UI_GID` to
 the IDs that have write access. Back up the database before upgrading.
 
 ### HTTPS with Caddy
 
-The local stack uses `docker-compose.yml`. Adding `docker-compose.https.yml`
-publishes only Caddy's HTTPS port. Caddy routes the application API and `/health` to the
+With an external CA, adding `docker-compose.https.yml` to the base stack
+publishes only Caddy's HTTPS port. The optional bundled CA has its own
+loopback endpoint. Caddy routes the application API and `/health` to the
 backend and everything else to the frontend. The backend trusts Caddy's
 reserved address when applying the per-client login limit.
 
@@ -122,22 +256,17 @@ reserved address when applying the per-client login limit.
 2. Put the server certificate followed by its intermediates in `tls/cert.pem`
    and its private key in `tls/privkey.pem`. Restrict access to the private key
    (for example, `chmod 600 tls/privkey.pem` on Linux).
-3. Start the stack. For a new database, create the first administrator after startup.
+3. Run `./setup.sh --https` (Windows: `.\setup.bat --https`). Add `--with-ca`
+   to select the bundled issuer. Open the HTTPS address printed by the launcher.
 
-   ```bash
-   ./step-ui-compose.sh up -d --build
-   ./step-ui-compose.sh exec backend ./main admin create
-   ```
-
-Open `https://step-ui.example.com` using your configured hostname. The wrapper
-is a shortcut for `docker compose -f docker-compose.yml -f docker-compose.https.yml`
-and accepts the same arguments. Both commands use the same SQLite directory
-and Compose services.
+For direct Compose commands, select `-f docker-compose.yml -f docker-compose.https.yml`
+and add `-f docker-compose.ca.yml` for the bundled CA. In Bash you can also
+pass arguments through the launcher, e.g. `./setup.sh --https -- logs -f backend`.
 
 | HTTPS setting | Default | When to change it |
 | --- | --- | --- |
-| `STEP_UI_HTTPS_BIND` | `443` | Change the published port or interface, e.g. `127.0.0.1:8443`. |
-| `STEP_UI_ORIGIN` | `https://${STEP_UI_HOST}` | Set the exact browser origin when the public HTTPS port differs from 443. |
+| `STEP_UI_HTTPS_BIND` | Value of `STEP_UI_HTTPS_PORT` | Override the published interface and port, e.g. `127.0.0.1:8443`. |
+| `STEP_UI_ORIGIN` | HTTPS hostname and published port | Override it when another reverse proxy changes the browser-facing address. Older prebuilt backends need an explicit origin for nonstandard HTTPS ports. |
 | `STEP_UI_PROXY_PREFIX` | `10.241.10` | Choose the first three octets of an unused private IPv4 range if subnets overlap. Existing installations can retain their previous prefix. The stack reserves its first /29 and assigns .2 to Caddy. |
 
 #### Private CA hostname
@@ -155,8 +284,7 @@ services:
 ```
 
 The default local Compose command loads this override automatically. For HTTPS,
-include it after the two deployment files each time, for example
-`./step-ui-compose.sh -f docker-compose.override.yml up -d --build`.
+select it each time with `./setup.sh --https --override docker-compose.override.yml`.
 
 #### Prebuilt releases and rollback
 
@@ -167,9 +295,16 @@ immutable digests for releases. The HTTPS defaults are `step-ui-backend:latest`,
 the release.
 
 ```bash
-./step-ui-compose.sh pull
-./step-ui-compose.sh up -d --no-build --pull never
+./setup.sh --https pull
+./setup.sh --https up --no-build
 ```
+
+For a new database, use the `admin` action after starting prebuilt images.
+
+The following backup example is for the external-CA deployment. For the
+bundled CA, also keep its pinned Smallstep image, select its overlay and back
+up its project volumes as
+described in [Start Step UI with its own CA](#start-step-ui-with-its-own-ca).
 
 Before upgrading a local build, save the **running** image IDs under unique
 tags while the old containers are still up. In a maintenance window, stop
@@ -183,11 +318,11 @@ snapshot=$(mktemp -d ../step-ui-backup.XXXXXXXX)
   set -eu
   tag=$(basename "$snapshot")
   for service in backend frontend caddy; do
-    container=$(./step-ui-compose.sh ps -q "$service")
+    container=$(./setup.sh --https -- ps -q "$service")
     image=$(docker inspect --format '{{.Image}}' "$container")
     docker image tag "$image" "step-ui-rollback/$service:$tag"
   done
-  ./step-ui-compose.sh stop
+  ./setup.sh --https stop
   cp -a data "$snapshot/data"
 )
 ```
@@ -206,7 +341,7 @@ tag=$(basename "$snapshot")
 export STEP_UI_BACKEND_IMAGE="step-ui-rollback/backend:$tag"
 export STEP_UI_FRONTEND_IMAGE="step-ui-rollback/frontend:$tag"
 export STEP_UI_CADDY_IMAGE="step-ui-rollback/caddy:$tag"
-./step-ui-compose.sh up -d --no-build --pull never
+./setup.sh --https up --no-build
 ```
 
 Restoring SQLite rewinds the UI inventory and audit history. Reconcile any
@@ -305,7 +440,7 @@ A failed channel can retry without resending to channels that already accepted
 the alert. SMTP and MQTT support private CA trust when configured. Back up
 `settings.key` together with the database to preserve encrypted credentials.
 
-Both images provide a Docker health check. `./build.sh` builds using `VERSION`,
+Both images provide a Docker health check. `./scripts/build.sh` builds using `VERSION`,
 the Git revision and the UTC build date as OCI labels and saves the build log
 under `logs/`. Its default build project is `step-ui-build`, preserving its original image names. Set `COMPOSE_PROJECT_NAME` to build for a different project. It accepts Compose build arguments and individual service names.
 Settings shows the two running image identities and their Go, Node and Next.js
@@ -386,7 +521,10 @@ This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env
 ## Development
 
 Run `python3 tests/test_compose.py` to check the HTTP and HTTPS configurations,
-port bindings and proxy network with Docker Compose.
+port bindings and proxy network with Docker Compose. `python3 tests/test_launcher.py`
+checks the setup actions and mode flags. Run
+`bash tests/test_bundled_bootstrap.sh` for the one-time initialization and
+recovery tests in disposable Docker volumes.
 
 ### Backend
 
