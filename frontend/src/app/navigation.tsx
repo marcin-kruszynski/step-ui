@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Shield, FileText, List, Settings, Home, Bell, Archive, LogOut } from 'lucide-react'
+import { Shield, FileText, List, Settings, Home, Bell, Archive, Download, LogOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNavigationGuardMessage } from '@/lib/navigation-guard'
@@ -17,6 +17,7 @@ const navigation = [
   { name: 'Archive', href: '/archive', icon: Archive },
   { name: 'Alerts', href: '/alerts', icon: Bell },
   { name: 'Settings', href: '/settings', icon: Settings },
+  { name: 'Root CA', href: '/root-ca', icon: Download },
 ]
 
 export default function Navigation() {
@@ -51,13 +52,14 @@ export default function Navigation() {
               <Shield className="h-8 w-8 text-blue-600" />
               <span className="ml-2 text-xl font-bold text-gray-900">Step-CA Web UI</span>
             </div>
-            <div className="hidden xl:ml-6 xl:flex xl:space-x-5">
+            <div className="hidden xl:ml-6 xl:flex xl:gap-3">
               {links.map((item) => {
                 const Icon = item.icon
                 return (
                   <Link
                     key={item.name}
                     href={item.href}
+                    aria-current={pathname === item.href ? 'page' : undefined}
                     className={cn(
                       pathname === item.href
                         ? 'border-blue-500 text-blue-600'
@@ -75,7 +77,7 @@ export default function Navigation() {
 
           <div className="flex items-center gap-3 pl-4">
             {admin && (
-              <span className="hidden lg:inline text-sm text-gray-500">
+              <span className="hidden max-w-32 truncate lg:inline text-sm text-gray-500">
                 {admin.username} · {admin.role}
               </span>
             )}
@@ -88,7 +90,7 @@ export default function Navigation() {
               aria-label="Sign out"
             >
               <LogOut className="h-4 w-4" />
-              <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+              <span className="xl:sr-only 2xl:not-sr-only">{signingOut ? 'Signing out…' : 'Sign out'}</span>
             </button>
 
             {logoutError && (
@@ -99,7 +101,7 @@ export default function Navigation() {
           </div>
         </div>
         <div className="flex flex-wrap gap-3 pb-3 xl:hidden">
-          {links.map(item => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className="text-sm text-blue-700">{item.name}</Link>)}
+          {links.map(item => <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined} className="text-sm text-blue-700 aria-[current=page]:font-semibold aria-[current=page]:underline">{item.name}</Link>)}
         </div>
       </div>
     </nav>

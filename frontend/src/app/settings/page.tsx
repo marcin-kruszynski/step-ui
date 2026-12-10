@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react'
 import { certificateApi, CASettings } from '@/lib/api'
-import { Copy, AlertCircle } from 'lucide-react'
+import { Copy } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
 import { useAuth } from '@/contexts/AuthContext'
@@ -11,15 +11,13 @@ import UserManagement from './user-management'
 import ChangePassword from './change-password'
 import SSOSettingsCard from './sso-settings'
 import SystemInfo from './system-info'
-import TrustCommands from './trust-commands'
+import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
 export default function Settings() {
   const { admin } = useAuth()
   const canEdit = admin?.role === 'admin'
-  const [rootsURL, setRootsURL] = useState('')
   const [settings, setSettings] = useState<CASettings | null>(null)
   const [loading, setLoading] = useState(true)
-  const [testHost, setTestHost] = useState('')
   const [defaultDNSSuffix, setDefaultDNSSuffix] = useState('')
   const [appendDNSSuffix, setAppendDNSSuffix] = useState(false)
   const [retainCertificates, setRetainCertificates] = useState(false)
@@ -32,7 +30,6 @@ export default function Settings() {
       setDefaultDNSSuffix(response.default_dns_suffix || '')
       setAppendDNSSuffix(response.append_dns_suffix || false)
       setRetainCertificates(response.retain_certificates || false)
-      setTestHost('')
     } catch (error) {
       console.error('Failed to load CA settings:', error)
       toast.error('Failed to load CA settings')
@@ -42,7 +39,6 @@ export default function Settings() {
   }
 
   useEffect(() => {
-    setRootsURL(new URL('/roots.pem', window.location.origin).href)
     loadSettings()
   }, [])
 
@@ -74,38 +70,6 @@ export default function Settings() {
     }
   }
 
-  const copyToClipboard = async (text: string) => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        throw new Error('Clipboard API unavailable')
-      }
-      toast.success('Copied to clipboard!')
-    } catch {
-      const textarea = document.createElement('textarea')
-      textarea.value = text
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.focus()
-      textarea.select()
-
-      try {
-        const copied = document.execCommand('copy')
-        if (!copied) {
-          throw new Error('Fallback copy failed')
-        }
-        toast.success('Copied to clipboard!')
-      } catch (error) {
-        console.error('Failed to copy to clipboard:', error)
-        toast.error('Failed to copy to clipboard')
-      } finally {
-        document.body.removeChild(textarea)
-      }
-    }
-  }
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -128,7 +92,7 @@ export default function Settings() {
             </Link>
           </div>
           <h1 className="mt-4 text-3xl font-bold text-gray-900">CA Settings</h1>
-          <p className="mt-2 text-gray-600">Certificate Authority configuration and trust instructions</p>
+          <p className="mt-2 text-gray-600">Certificate Authority configuration and system information</p>
         </div>
 
         <div className="space-y-8">
@@ -288,132 +252,6 @@ export default function Settings() {
           </div>
 
           <SystemInfo />
-          {/* Trust Installation */}
-          <div className="bg-white rounded-lg shadow">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-medium text-gray-900">Trust Installation</h2>
-            </div>
-            <div className="p-6 space-y-6">
-              <div className="bg-blue-50 border border-blue-200 rounded-md p-4">
-                <div className="flex">
-                  <AlertCircle className="h-5 w-5 text-blue-400" />
-                  <div className="ml-3">
-                    <h3 className="text-sm font-medium text-blue-800">Important</h3>
-                    <p className="mt-1 text-sm text-blue-700">
-                      To trust certificates issued by this CA, you need to install the root CA certificate
-                      on client systems. This allows browsers and applications to verify the certificate chain.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <a href="/roots.pem" download="roots.pem" className="text-blue-700 underline">Download roots.pem</a>
-              <p className="text-sm text-gray-600">
-                Before installing a trust anchor, compare the SHA-256 fingerprint shown above with
-                the value from your CA administrator or setup terminal. The Linux and macOS commands
-                verify the first certificate against that fingerprint before installing it.
-              </p>
-              {settings && rootsURL && <TrustCommands url={rootsURL} fingerprint={settings.root_fingerprint}
-                onCopy={copyToClipboard} />}
-              {/* iOS/iPadOS Instructions */}
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-3">iOS / iPadOS</h3>
-                <div className="bg-gray-50 rounded-md p-4">
-                  <ol className="text-sm text-gray-800 space-y-2">
-                    <li>1. Download the root CA certificate from <a className="text-blue-700 underline" href="/roots.pem">{rootsURL}</a></li>
-                    <li>2. Open Settings and install the downloaded certificate profile when prompted</li>
-                    <li>3. Go to Settings → General → About → Certificate Trust Settings</li>
-                    <li>4. Under &quot;Enable Full Trust for Root Certificates&quot;, enable trust for the installed root CA</li>
-                    <li>5. Confirm the warning to enable full trust</li>
-                    <li>6. Return to Safari or the application using the CA-issued certificate and verify that it is trusted</li>
-                  </ol>
-                  <p className="mt-3 text-xs text-gray-600">
-                    On managed devices, profile installation or trust settings may be controlled by your administrator or MDM.
-                  </p>
-                </div>
-              </div>
-
-              {/* Android Instructions */}
-              <div>
-                <h3 className="text-lg font-medium text-gray-900 mb-3">Android</h3>
-                <div className="bg-gray-50 rounded-md p-4">
-                  <ol className="text-sm text-gray-800 space-y-2">
-                    <li>1. Download the root CA certificate to your device</li>
-                    <li>2. Go to Settings → Security → Encryption & credentials</li>
-                    <li>3. Tap &quot;Install a certificate&quot; → &quot;CA certificate&quot;</li>
-                    <li>4. Select the downloaded .pem file</li>
-                    <li>5. Give the certificate a name and tap &quot;OK&quot;</li>
-                    <li>6. The certificate is now trusted for all apps</li>
-                  </ol>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Verification */}
-          <div className="bg-white rounded-lg shadow">
-            <div className="px-6 py-4 border-b border-gray-200">
-              <h2 className="text-lg font-medium text-gray-900">Verification</h2>
-            </div>
-            <div className="p-6">
-              <div className="bg-gray-50 rounded-md p-4">
-                <h3 className="text-sm font-medium text-gray-900 mb-3">Test Certificate Trust</h3>
-
-                <label htmlFor="tls_test_host" className="block text-sm font-medium text-gray-700">
-                  TLS Host to Test
-                </label>
-                <input
-                  id="tls_test_host"
-                  type="text"
-                  value={testHost}
-                  onChange={(event) => setTestHost(event.target.value)}
-                  placeholder="service.example.com"
-                  className="mt-1 block w-full bg-white border-2 border-gray-400 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                />
-                <p className="mt-1 text-sm text-gray-500">
-                  Enter a hostname serving HTTPS on port 443 with a certificate issued by this CA. The command below updates automatically.
-                </p>
-
-                <div className="mt-5">
-                  <h4 className="text-sm font-medium text-gray-900">Live TLS Endpoint</h4>
-                  <p className="mt-1 text-sm text-gray-500">
-                    Shows the certificate chain presented by the server. Trust verification also depends on whether your local OpenSSL trusts the issuing root CA.
-                  </p>
-                  <pre className="mt-2 text-sm text-gray-800 whitespace-pre-wrap">
-{`openssl s_client -connect ${testHost || 'service.example.com'}:443 -servername ${testHost || 'service.example.com'} -showcerts`}
-                  </pre>
-                  <button
-                    onClick={() => copyToClipboard(`openssl s_client -connect ${testHost || 'service.example.com'}:443 -servername ${testHost || 'service.example.com'} -showcerts`)}
-                    className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
-                  >
-                    <Copy className="h-4 w-4 mr-1" />
-                    Copy Command
-                  </button>
-                </div>
-
-                <div className="mt-6">
-                  <h4 className="text-sm font-medium text-gray-900">Downloaded PEM Bundle</h4>
-                  <p className="mt-1 text-sm text-gray-500">
-                    Run these commands from the directory containing the extracted certificate bundle and roots.pem.
-                  </p>
-                  <pre className="mt-2 text-sm text-gray-800 whitespace-pre-wrap">
-{`# Verify the downloaded leaf certificate and intermediate chain
-openssl verify -CAfile roots.pem -untrusted chain.pem cert.pem
-
-# Inspect the downloaded leaf certificate
-openssl x509 -in cert.pem -text -noout`}
-                  </pre>
-                  <button
-                    onClick={() => copyToClipboard(`openssl verify -CAfile roots.pem -untrusted chain.pem cert.pem\nopenssl x509 -in cert.pem -text -noout`)}
-                    className="mt-2 inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-blue-700 bg-blue-100 hover:bg-blue-200"
-                  >
-                    <Copy className="h-4 w-4 mr-1" />
-                    Copy Commands
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </div>

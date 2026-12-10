@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"net"
@@ -106,17 +107,26 @@ func main() {
 	// Setup routes
 	handlers.SetBearerToken(cfg.APIAuthToken)
 	trust := catrust.New(cfg.CAURL, cfg.CARootFingerprint)
-	r.GET("/roots.pem", func(c *gin.Context) {
+	serveRoots := func(c *gin.Context) {
 		roots, err := trust.RootsPEM(c.Request.Context())
 		if err != nil {
 			log.Printf("Fetch public CA roots: %v", err)
 			c.String(http.StatusBadGateway, "Could not retrieve verified roots from the configured Step CA.")
 			return
 		}
-		c.Header("Content-Disposition", `attachment; filename="roots.pem"`)
 		c.Header("Cache-Control", "no-store")
+		if c.FullPath() == "/root.cer" {
+			// RootsPEM validates the bundle and puts the fingerprint-pinned root first.
+			root, _ := pem.Decode(roots)
+			c.Header("Content-Disposition", `attachment; filename="root.cer"`)
+			c.Data(http.StatusOK, "application/x-x509-ca-cert", root.Bytes)
+			return
+		}
+		c.Header("Content-Disposition", `attachment; filename="roots.pem"`)
 		c.Data(http.StatusOK, "application/x-pem-file", roots)
-	})
+	}
+	r.GET("/roots.pem", serveRoots)
+	r.GET("/root.cer", serveRoots)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {

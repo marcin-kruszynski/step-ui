@@ -155,7 +155,8 @@ CA policies remain under their administrator's control.
 
 The public `/roots.pem` path on the **UI address** serves the configured CA's
 root bundle, including rotation roots. Clients only need access to the panel.
-Settings includes fingerprint-checked installation commands for Debian/Ubuntu,
+**Root CA** includes a QR code linking directly to the pinned root certificate
+at `/root.cer` (DER), plus fingerprint-checked installation commands for Debian/Ubuntu,
 Arch, Fedora, macOS and Windows. Confirm the fingerprint independently
 from the setup terminal before the first installation.
 
