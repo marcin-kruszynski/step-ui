@@ -463,8 +463,12 @@ only. Certificates actually issued or revoked by the CA remain so.
 ## Accounts, alerts and system information
 
 Administrators can add users, change roles, reset passwords and delete accounts
-from Settings. Viewers can inspect inventory, archived certificates, retained
-public PEM and alert status. Writes require an administrator. The last local
+from Settings. Local administrators and viewers can use **Settings → Change my password**
+to change their own password by confirming the current one. This keeps the current
+session and signs out their other sessions. SSO users manage their password at their
+identity provider. An administrator's password reset signs out all sessions of the
+affected account. Viewers can inspect inventory, archived certificates, retained
+public PEM and alert status. Certificate and configuration changes require an administrator. The last local
 administrator is protected so recovery remains available when the identity
 provider is offline. For automated first installation, set
 `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` (at least 12 characters)

@@ -8,6 +8,7 @@ import { toast } from 'react-hot-toast'
 import Link from 'next/link'
 import { useAuth } from '@/contexts/AuthContext'
 import UserManagement from './user-management'
+import ChangePassword from './change-password'
 import SSOSettingsCard from './sso-settings'
 import SystemInfo from './system-info'
 import TrustCommands from './trust-commands'
@@ -197,6 +198,7 @@ export default function Settings() {
             </div>
           </div>
 
+          {admin?.auth_source === 'local' && <ChangePassword />}
           {canEdit && <><UserManagement /><SSOSettingsCard /></>}
           {/* Certificate Issuance Defaults */}
           <div className="bg-white rounded-lg shadow">

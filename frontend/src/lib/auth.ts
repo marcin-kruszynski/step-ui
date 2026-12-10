@@ -30,6 +30,13 @@ export const authApi = {
     return response.data
   },
 
+  changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {
+    await api.post('/api/auth/change-password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    })
+  },
+
   logout: async (): Promise<void> => {
     await api.post('/api/auth/logout')
   },

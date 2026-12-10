@@ -57,6 +57,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	signed.Use(handlers.sessionWithRole(""))
 	signed.GET("/auth/me", handlers.GetCurrentAdmin)
 	signed.POST("/auth/logout", handlers.LogoutAdmin)
+	signed.POST("/auth/change-password", NewLoginLimiter().Middleware(), handlers.ChangeOwnPassword)
 	signed.GET("/certs", handlers.ListCertificates)
 	signed.GET("/certs/summary", handlers.CertificateSummary)
 	signed.GET("/certs/archived", handlers.ListArchivedCertificates)

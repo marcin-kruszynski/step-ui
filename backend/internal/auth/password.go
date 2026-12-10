@@ -20,9 +20,11 @@ const (
 	saltLen      = 16
 )
 
+var ErrPasswordTooShort = errors.New("password must contain at least 12 characters")
+
 func HashPassword(password string) (string, error) {
 	if len(password) < 12 {
-		return "", errors.New("password must contain at least 12 characters")
+		return "", ErrPasswordTooShort
 	}
 
 	return hashPassword(password)

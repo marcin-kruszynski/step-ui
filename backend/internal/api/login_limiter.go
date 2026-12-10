@@ -88,7 +88,7 @@ func (l *LoginLimiter) Middleware() gin.HandlerFunc {
 
 			c.Header("Retry-After", strconv.Itoa(seconds))
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error": "Too many login attempts. Please try again later.",
+				"error": "Too many attempts. Please try again later.",
 			})
 			return
 		}
