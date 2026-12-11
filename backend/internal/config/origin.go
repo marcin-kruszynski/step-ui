@@ -15,6 +15,9 @@ func (c *Config) BrowserOrigin() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid browser origin: %w", err)
 	}
+	if u.Scheme == "http" && os.Getenv("STEP_UI_LAN_REQUESTED") == "1" && IsLoopbackHost(u.Hostname()) {
+		return "", fmt.Errorf("set STEP_UI_HOST to the server's LAN DNS name or IP, or run setup configure")
+	}
 	// The HTTPS overlay supplies the configured site origin and the actual
 	// published binding (a port, address:port, or [IPv6]:port).
 	port := u.Port()
@@ -42,4 +45,9 @@ func (c *Config) BrowserOrigin() (string, error) {
 		}
 	}
 	return u.String(), nil
+}
+
+func IsLoopbackHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
 }

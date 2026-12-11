@@ -78,6 +78,9 @@ func (m *SSOManager) load() (SSOSettings, bool, error) {
 // options turns stored settings into a usable configuration, decrypting
 // the client secret.
 func (m *SSOManager) options(s SSOSettings) (OIDCOptions, error) {
+	if !validURL(m.frontendURL) {
+		return OIDCOptions{}, errors.New("use HTTPS for single sign-on over the network")
+	}
 	if !validURL(s.IssuerURL) || !validURL(s.RedirectURL) {
 		return OIDCOptions{}, errors.New("use HTTPS for the issuer and callback, or HTTP loopback for local development")
 	}

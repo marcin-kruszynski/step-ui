@@ -13,6 +13,7 @@ import UserManagement from './user-management'
 import ChangePassword from './change-password'
 import SSOSettingsCard from './sso-settings'
 import SystemInfo from './system-info'
+import UITLSSettings from './ui-tls'
 import { saveTheme } from '@/lib/theme'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
@@ -83,6 +84,7 @@ export default function Settings() {
         <nav className="section-links" aria-label="Settings sections">
           <a href="#authority">Authority</a>
           <a href="#issuance">Issuance defaults</a>
+          {settings?.ui_tls && <a href="#ui-tls">HTTPS certificate</a>}
           {admin?.auth_source === 'local' && <a href="#account">My account</a>}
           {canEdit && <><a href="#users">Users</a><a href="#sso">Single sign-on</a></>}
           <a href="#appearance">Appearance</a>
@@ -265,6 +267,7 @@ export default function Settings() {
             </form>
           </div>
 
+          {settings?.ui_tls && <UITLSSettings initial={settings.ui_tls} canEdit={canEdit} />}
           {admin?.auth_source === 'local' && <div id="account"><ChangePassword /></div>}
           {canEdit && <><div id="users"><UserManagement /></div><div id="sso"><SSOSettingsCard /></div></>}
           <section id="appearance" className="panel p-4">

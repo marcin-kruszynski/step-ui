@@ -40,7 +40,8 @@ services:
       - DB_PATH=/app/data/certs.db
       - PORT=8080
       - STEPPATH=/tmp/step
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:${STEP_UI_PORT:-3000}}}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
+      - STEP_UI_LAN_REQUESTED=${STEP_UI_LAN_REQUESTED:-}
       - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
       - INITIAL_ADMIN_USERNAME=${INITIAL_ADMIN_USERNAME:-}
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
@@ -71,9 +72,9 @@ services:
       - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:3000"
     environment:
       - INTERNAL_BACKEND_URL=http://backend:8080
-      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:${STEP_UI_API_PORT:-8080}}}
+      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_API_PORT:-8080}}}
       - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://localhost:${STEP_UI_PORT:-3000}}}
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
     depends_on:
       backend:
         condition: service_healthy

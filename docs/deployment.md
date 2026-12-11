@@ -39,20 +39,24 @@ PROVISIONER_PASSWORD=your_provisioner_password
 
 On a fresh interactive installation the launcher opens the wizard. For a scripted start, prepare `.env` first. The external CA requires the settings above. The bundled CA can start with an empty file.
 
-| UI connection | Certificate authority | Command |
+| UI connection | Existing Step CA | Bundled Step CA |
 | --- | --- | --- |
-| HTTP | Existing Step CA | `./setup.sh` |
-| HTTP | Bundled Step CA container | `./setup.sh --with-ca` |
-| HTTPS | Existing Step CA | `./setup.sh --https` |
-| HTTPS | Bundled Step CA container | `./setup.sh --https --with-ca` |
+| Loopback HTTP | `./setup.sh --loopback` | `./setup.sh --with-ca --loopback` |
+| Loopback HTTPS | `./setup.sh --loopback --https` | `./setup.sh --with-ca --loopback --https` |
+| LAN HTTP | `./setup.sh --lan` | `./setup.sh --with-ca --lan` |
+| LAN HTTPS | `./setup.sh --lan --https` | `./setup.sh --with-ca --lan --https` |
 
-To publish HTTPS on the LAN, add `--lan` and set `STEP_UI_HOST` to the server's reachable name or IPv4 address. With a bundled CA, set `BUNDLED_CA_BIND=127.0.0.1` to keep its own port local while sharing the UI.
+For LAN access, set `STEP_UI_HOST` to the server's reachable name or IPv4 address and use that address in the browser. With a bundled CA, set `BUNDLED_CA_BIND=127.0.0.1` to keep its own port local while sharing the UI. The UI's protocol choice is separate from the Step CA connection, which uses HTTPS.
+
+LAN HTTP supports local accounts. HTTP sends passwords, sessions and downloads without TLS encryption. Use HTTPS for single sign-on over the network and for one-time terminal downloads.
 
 After an unattended start, run the launcher with the same flags and the `admin` action in a terminal, or [configure an initial administrator](administration.md#accounts-and-single-sign-on) before startup. A noninteractive start with an existing CA and no configuration copies `example.env` to `.env` and exits so you can fill it in.
 
 If you select modes using explicit flags, repeat them for subsequent commands.
-When manually switching variants, run `down` with the old flags first. The
-wizard stops deselected project services for you and preserves their volumes.
+A launch without mode flags reuses the wizard's saved Compose files, including
+HTTPS if selected. Starting a different
+variant removes its deselected optional containers from the same project and
+preserves their volumes. Rerun `configure` to change the saved default.
 
 ```bash
 ./setup.sh --https --with-ca status
@@ -64,7 +68,9 @@ wizard stops deselected project services for you and preserves their volumes.
 | --- | --- |
 | `up` (default) | Build and start the selected stack. |
 | `configure` | Select or edit the deployment, save it in `.env`, then start it. |
-| `--lan` | Select HTTPS and publish it on all IPv4 interfaces. Set `STEP_UI_HOST` for unattended use. |
+| `--https` | Run the built-in Caddy HTTPS proxy. |
+| `--lan` | Publish the UI on all IPv4 interfaces. Set `STEP_UI_HOST` for unattended use. |
+| `--loopback` | Publish the UI on IPv4 loopback. Defaults the browser hostname to `localhost`. |
 | `admin` | Create the first UI administrator interactively. |
 | `status`, `logs` | Show container status or the last 100 log lines per service. |
 | `stop`, `down` | Stop services, or remove their containers and networks while preserving data. |
@@ -98,7 +104,7 @@ Choose available, distinct ports for services published together. The defaults
 are **3000** for HTTP, **8080** for the HTTP API, **443** for HTTPS
 and **9000** for the bundled CA. All published ports bind to loopback by
 default (`STEP_UI_BIND_ADDRESS=127.0.0.1`). The wizard's LAN option sets
-`STEP_UI_BIND_ADDRESS=0.0.0.0` and uses HTTPS. Only Caddy publishes a UI
+`STEP_UI_BIND_ADDRESS=0.0.0.0`. Only Caddy publishes a UI
 port in HTTPS mode. The wizard asks separately about sharing the bundled CA.
 For a manual configuration, the CA inherits the common address unless
 `BUNDLED_CA_BIND` selects a different interface.
@@ -177,8 +183,19 @@ With Step CA issuance, the backend checks the CA root fingerprint, the
 certificate chain and the UI hostname. It saves the pair in the project's
 `proxy-certs` volume. After two thirds of the certificate's lifetime it
 requests a replacement. Caddy loads it without a restart. A valid cached
-pair survives service restarts and temporary CA outages. The launcher prints
-the public root's fingerprint and the command to copy it on the Docker host:
+pair survives service restarts and temporary CA outages.
+
+In **Settings → HTTPS certificate**, administrators can choose the CA
+maximum when known, the CA default, or a custom duration in days. Managed
+HTTPS defaults to the bundled provisioner's configured maximum. An external
+CA starts with its default lifetime and enforces its own policy on custom
+requests. Saving a change queues a replacement. Step UI keeps serving the
+current pair until the issuer returns a verified replacement. The section
+appears when the browser connects through the built-in Caddy HTTPS proxy
+using a certificate managed by Step UI.
+
+The launcher prints the public root's fingerprint and the command to copy
+it on the Docker host:
 
 ```bash
 docker compose cp backend:/managed/leaf/root.crt ./step-ui-root.crt

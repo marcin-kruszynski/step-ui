@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/step"
+	"step-ca-webui/internal/uitls"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -20,11 +22,14 @@ import (
 )
 
 type Handlers struct {
-	terminal    *terminalDownloads
-	sso         *SSOManager
-	bearerToken string
-	db          *db.Database
-	stepClient  *step.StepClient
+	terminal         *terminalDownloads
+	sso              *SSOManager
+	uiTLS            *uitls.Manager
+	plainHTTPSession bool
+	caddyIP          net.IP
+	bearerToken      string
+	db               *db.Database
+	stepClient       *step.StepClient
 }
 
 func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
@@ -541,6 +546,10 @@ func (h *Handlers) respondCASettings(c *gin.Context, preferences *db.CASettings)
 		"append_dns_suffix":   preferences.AppendDNSSuffix,
 		"retain_certificates": preferences.RetainCertificates,
 		"retain_private_keys": false,
+	}
+
+	if h.managesRequestHTTPS(c) {
+		settings["ui_tls"] = h.uiTLS.Status()
 	}
 
 	if h.stepClient.MaxDuration > 0 {

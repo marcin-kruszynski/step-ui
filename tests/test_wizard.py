@@ -25,7 +25,7 @@ class WizardTests(unittest.TestCase):
 
     def run_wizard(self, answers, passwords=(), **flags):
         opts = SimpleNamespace(
-            **({"with_ca": False, "https": False, "lan": False, "override": None} | flags)
+            **({"with_ca": False, "https": False, "lan": False, "loopback": False, "override": None} | flags)
         )
         output = io.StringIO()
         with (
@@ -87,7 +87,7 @@ class WizardTests(unittest.TestCase):
         self.path.write_text(
             "STEP_UI_HTTPS_PORT=9443\nSTEP_UI_HTTPS_BIND=127.0.0.1:${STEP_UI_HTTPS_PORT}\n"
         )
-        ok, _ = self.run_wizard(["y", "y", "127.0.0.1", "10.9.8.7", "", "", "y", "", "", "90", ""])
+        ok, _ = self.run_wizard(["y", "y", "y", "127.0.0.1", "10.9.8.7", "", "", "y", "", "", "90", ""])
         self.assertTrue(ok)
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
         self.assertEqual(conf["caddy"]["ports"][0]["host_ip"], "0.0.0.0")
@@ -105,7 +105,7 @@ class WizardTests(unittest.TestCase):
 
     def test_new_lan_wizard_only_shares_the_ui_by_default(self):
         ok, _ = self.run_wizard(
-            ["", "", "ui.example.test", "", "", "", "", "", "", ""], with_ca=True, lan=True
+            ["", "", "", "ui.example.test", "", "", "", "", "", "", ""], with_ca=True, lan=True, https=True
         )
         self.assertTrue(ok)
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
@@ -117,7 +117,7 @@ class WizardTests(unittest.TestCase):
             "COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=docker-compose.yml|docker-compose.https.yml|docker-compose.ca.yml\n"
             "STEP_UI_HOST=ui.example.test\nSTEP_UI_HTTPS_BIND=0.0.0.0:8443\n"
         )
-        self.assertTrue(self.run_wizard([""] * 10)[0])
+        self.assertTrue(self.run_wizard([""] * 11)[0])
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
         self.assertEqual(conf["caddy"]["ports"][0]["published"], "8443")
         self.assertEqual(conf["step-ca"]["ports"][0]["host_ip"], "127.0.0.1")
@@ -130,6 +130,20 @@ class WizardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed"):
             wizard.save(self.path, "previous", "", {"NEW": "abc"})
         self.assertEqual(self.path.read_text(), original)
+
+    def test_wizard_can_save_lan_http_without_caddy(self):
+        self.path.write_text(
+            "COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=docker-compose.yml|docker-compose.https.yml|docker-compose.ca.yml\n"
+            "STEP_UI_HOST=ui.example.test\nSTEP_UI_BIND_ADDRESS=0.0.0.0\n"
+        )
+        ok, output = self.run_wizard([""] * 11, lan=True)
+        self.assertTrue(ok)
+        self.assertIn("UI http://ui.example.test:3000", output)
+        self.assertNotIn(wizard.HTTPS, self.path.read_text())
+        services = self.config(wizard.BASE, wizard.CA)["services"]
+        self.assertEqual(services["frontend"]["ports"][0]["host_ip"], "0.0.0.0")
+        self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], "http://ui.example.test:3000")
+        self.assertEqual(services["frontend"]["environment"]["API_URL"], "http://ui.example.test:8080")
 
     def test_auto_rejects_an_incomplete_manual_pair(self):
         tls = self.root / "tls"

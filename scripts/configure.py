@@ -199,13 +199,14 @@ def configure(directory, args):
     if (
         bind not in ("127.0.0.1", "0.0.0.0")
         and not args.lan
+        and not args.loopback
         and yes(f"Keep the current interface binding {bind}?", True)
     ):
         lan = was_remote
     else:
-        lan = yes("Allow other devices to connect to this server?", args.lan or was_remote)
+        lan = yes("Allow other devices to connect to this server?", args.lan or (was_remote and not args.loopback))
         bind = "0.0.0.0" if lan else "127.0.0.1"
-    https = lan or yes("Use HTTPS for the UI?", args.https or HTTPS in files)
+    https = yes("Use HTTPS for the UI?", args.https or (not args.lan and not args.loopback and HTTPS in files))
     used_ports = set()
 
     def choose_port(key, label, default):
@@ -220,16 +221,15 @@ def configure(directory, args):
 
     edits["STEP_UI_BIND_ADDRESS"] = bind
     host = "localhost"
-    if https:
-        if lan:
-            print("LAN browser access uses HTTPS. Use the same name or IP when opening the UI.")
+    if https or lan:
         default = values.get("STEP_UI_HOST") or ("" if lan else "localhost")
-        if lan and default in ("localhost", "127.0.0.1"):
+        if lan and default and (loopback(default) or default.lower().endswith(".localhost")):
             default = ""
         if was_remote and not lan:
             default = "localhost"
         host = ask("UI hostname or IP", default, remote_host if lan else hostname)
-        edits["STEP_UI_HOST"] = host
+    edits["STEP_UI_HOST"] = host if https or lan else None
+    if https:
         choose_port(
             "STEP_UI_HTTPS_PORT",
             "Published HTTPS port",
@@ -359,7 +359,7 @@ def configure(directory, args):
     else:
         edits.update(COMPOSE_PATH_SEPARATOR=None, COMPOSE_FILE=None)
     # Custom reverse-proxy URLs remain an explicit operator choice.
-    network_changed = any(
+    network_changed = https != (HTTPS in files) or any(
         key in edits and values.get(key) != edits[key]
         for key in (
             "STEP_UI_HOST",
@@ -380,7 +380,7 @@ def configure(directory, args):
     target = (
         f"https://{host}:{edits['STEP_UI_HTTPS_PORT']}"
         if https
-        else f"http://localhost:{edits['STEP_UI_PORT']}"
+        else f"http://{host}:{edits['STEP_UI_PORT']}"
     )
     target = next(
         (
@@ -418,7 +418,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--with-ca", action="store_true")
     parser.add_argument("--https", action="store_true")
-    parser.add_argument("--lan", action="store_true")
+    bind = parser.add_mutually_exclusive_group()
+    bind.add_argument("--lan", action="store_true")
+    bind.add_argument("--loopback", action="store_true")
     parser.add_argument("--override")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         sys.exit("Run configure in an interactive terminal.")

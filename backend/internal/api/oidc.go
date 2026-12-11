@@ -528,7 +528,7 @@ func (h *Handlers) startSession(c *gin.Context, user *db.AdminUser) error {
 		return tx.Create(&db.AuditEvent{Who: user.Username, Action: "oidc.login", Timestamp: time.Now().UTC()}).Error
 	})
 	if err == nil {
-		setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
+		h.setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
 	}
 	return err
 }

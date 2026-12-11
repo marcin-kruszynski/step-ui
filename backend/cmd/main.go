@@ -90,14 +90,15 @@ func main() {
 	// Proxy headers are untrusted unless a specific proxy IP is configured.
 	// The trusted address must identify Caddy's direct TCP connection.
 	var trustedProxies []string
+	var caddyIP net.IP
 
 	if proxy := os.Getenv("STEP_UI_TRUSTED_PROXY"); proxy != "" {
-		ip := net.ParseIP(proxy)
-		if ip == nil {
+		caddyIP = net.ParseIP(proxy)
+		if caddyIP == nil {
 			log.Fatalf("Invalid STEP_UI_TRUSTED_PROXY: expected an IP address")
 		}
 
-		trustedProxies = []string{ip.String()}
+		trustedProxies = []string{caddyIP.String()}
 	}
 
 	if err := r.SetTrustedProxies(trustedProxies); err != nil {
@@ -129,11 +130,6 @@ func main() {
 	r.GET("/root.cer", serveRoots)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
-		if err := uitls.Start(ctx, dir, os.Getenv("STEP_UI_TLS_HOST"), stepClient, trust); err != nil {
-			log.Fatalf("Prepare UI HTTPS: %v", err)
-		}
-	}
 	var extensions []api.RouteExtension
 	store, err := settings.Open(database.DB, cfg.SettingsKeyFile, filepath.Dir(cfg.DBPath))
 	if err != nil {
@@ -151,6 +147,13 @@ func main() {
 		}
 		notifications.Start(ctx)
 		extensions = append(extensions, notifications.Routes())
+	}
+	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
+		manager, err := uitls.Start(ctx, dir, os.Getenv("STEP_UI_TLS_HOST"), stepClient, trust, store)
+		if err != nil {
+			log.Fatalf("Prepare UI HTTPS: %v", err)
+		}
+		handlers.SetUITLS(manager, caddyIP)
 	}
 	api.SetupRoutes(r, handlers, trustedOrigin, extensions...)
 

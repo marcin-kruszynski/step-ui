@@ -82,7 +82,18 @@ export interface CertBundle {
   mime_type: string
 }
 
+export interface UITLSStatus {
+  host: string
+  not_after: string
+  days: number
+  max_days?: number
+  can_edit: boolean
+  pending: boolean
+  error?: string
+}
+
 export interface CASettings extends UpdateCASettingsRequest {
+  ui_tls?: UITLSStatus
   max_validity_days?: number
   ca_url: string
   root_fingerprint: string
@@ -256,6 +267,11 @@ export const certificateApi = {
   },
 
   // Update CA UI preferences
+  updateUITLS: async (days: number) => {
+    const response = await api.put<UITLSStatus>('/api/settings/ui-tls', { days })
+    return response.data
+  },
+
   updateCASettings: async (data: UpdateCASettingsRequest) => {
     const response = await api.put<CASettings>('/api/settings/ca', data)
     return response.data
