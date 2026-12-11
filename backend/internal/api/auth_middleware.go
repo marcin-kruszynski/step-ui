@@ -14,7 +14,7 @@ const authenticatedAdminKey = "authenticatedAdmin"
 // A blank role admits any signed-in account. Role checks use the current database record.
 func (h *Handlers) sessionWithRole(role db.Role) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		cookie, err := c.Request.Cookie(sessionCookieName)
+		cookie, err := c.Request.Cookie(h.sessionCookieName())
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": "Authentication required",

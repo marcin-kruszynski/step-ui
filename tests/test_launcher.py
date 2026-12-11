@@ -27,6 +27,10 @@ class LauncherTests(unittest.TestCase):
             "#!/usr/bin/env python3\nimport json, os, sys\n"
             "with open(os.environ['CALL_LOG'], 'a') as f: "
             "f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:][-2:] == ['config', '--services']: "
+            "print(os.environ.get('SELECTED_SERVICES', ''))\n"
+            "if 'ps' in sys.argv and '--orphans' in sys.argv: "
+            "print(os.environ.get('PROJECT_CONTAINERS', ''))\n"
         )
         docker.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "CALL_LOG": str(self.log)}
@@ -61,6 +65,8 @@ class LauncherTests(unittest.TestCase):
                         prefix.extend(["-f", name])
                 self.assertEqual(self.invoke(*flags), [
                     ["compose", "version"],
+                    [*prefix, "config", "--services"],
+                    [*prefix, "ps", "-a", "--orphans", "--no-trunc", "--format", "{{.ID}} {{.Service}}"],
                     [*prefix, "up", "-d", "--build"],
                     [*prefix, "exec", "backend", "./main", "setup"],
                 ])
@@ -68,7 +74,7 @@ class LauncherTests(unittest.TestCase):
     def test_first_start_and_bad_options(self):
         self.assertEqual(self.invoke(), [["compose", "version"]])
         self.assertEqual((self.root / ".env").read_bytes(), (self.root / "example.env").read_bytes())
-        self.assertIn("up", self.invoke("--https")[1])
+        self.assertIn("up", self.invoke("--https")[-2])
         for args in [["--bad"], ["--override"], ["down", "up"], ["--no-build", "down"]]:
             self.assertEqual(self.invoke(*args, code=2), [])
 
@@ -82,15 +88,35 @@ class LauncherTests(unittest.TestCase):
                          [[*args, "down"]])
 
     def test_guided_run_and_lan_flag(self):
-        calls = self.invoke("--lan", "--with-ca", "configure")
+        self.assertEqual(self.invoke("--lan", "--loopback", code=2), [])
+        calls = self.invoke("--lan", "--https", "--with-ca", "configure")
         self.assertEqual(calls[0][:2], ["run", "--rm"])
         self.assertEqual(calls[0][-4:], ["scripts/configure.py", "--with-ca", "--https", "--lan"])
         self.assertEqual(calls[-2:], [
             ["compose", "up", "-d", "--build"], ["compose", "exec", "backend", "./main", "setup"],
         ])
-        self.assertEqual(self.invoke("--lan", "--with-ca", "status"),
+        self.assertEqual(self.invoke("--lan", "--https", "--with-ca", "status"),
                          [["compose", "-f", "docker-compose.yml", "-f", "docker-compose.https.yml",
                            "-f", "docker-compose.ca.yml", "ps", "-a"]])
+
+    def test_explicit_interface_and_https_flags_are_independent(self):
+        for interface in ("--lan", "--loopback"):
+            for https in (False, True):
+                with self.subTest(interface=interface, https=https):
+                    flags = [interface] + (["--https"] if https else [])
+                    command = ["compose", "-f", "docker-compose.yml"]
+                    if https:
+                        command.extend(["-f", "docker-compose.https.yml"])
+                    self.assertEqual(self.invoke(*flags, "status"), [[*command, "ps", "-a"]])
+
+    def test_http_start_retires_only_the_deselected_optional_services(self):
+        (self.root / ".env").touch()
+        self.env["SELECTED_SERVICES"] = "backend\nfrontend\ninit-ca\nstep-ca"
+        self.env["PROJECT_CONTAINERS"] = (
+            "one caddy\ntwo init-tls\nthree step-ca\nfour init-ca\nfive custom-service\nsix backend"
+        )
+        calls = self.invoke("--with-ca", "--no-build")
+        self.assertEqual(calls[-3:-1], [["stop", "one", "two"], ["rm", "one", "two"]])
 
     def test_raw_compose_after_mode_selection(self):
         site = str(self.root / "private CA.yml")

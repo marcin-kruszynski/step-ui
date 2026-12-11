@@ -4,7 +4,10 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
+
+	"step-ca-webui/internal/config"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +40,8 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	// Every API request passes through the same-origin CSRF boundary.
 	api := r.Group("/api")
 	api.Use(RequireSameOrigin(trustedOrigin))
+	origin, _ := url.Parse(trustedOrigin)
+	handlers.plainHTTPSession = origin.Scheme == "http" && !config.IsLoopbackHost(origin.Hostname())
 
 	// Only enabled for deployments with an HTTPS browser origin. A terminal
 	// presents its one-time key instead of the administrator's session.
@@ -76,6 +81,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	admin.POST("/certs/:id/archive", handlers.ArchiveCertificate)
 	admin.POST("/certs/:id/restore", handlers.RestoreCertificate)
 	admin.PUT("/settings/ca", handlers.UpdateCASettings)
+	admin.PUT("/settings/ui-tls", handlers.UpdateUITLS)
 	admin.GET("/users", handlers.ListUsers)
 	admin.POST("/users", handlers.CreateUser)
 	admin.PUT("/users/:id", handlers.ChangeUser)

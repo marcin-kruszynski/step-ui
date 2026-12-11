@@ -21,8 +21,8 @@ existing deployment. Kyle's contribution is described in [issue #4](https://gith
    supported. `STEP_UI_ORIGIN` and `API_URL` take precedence. A reverse proxy on
    the same host can reach the default loopback ports. If the proxy connects over
    a private interface, set `STEP_UI_BIND_ADDRESS` to the address it reaches.
-   For a LAN installation previously using plain HTTP, use the [HTTPS setup](deployment.md#https-with-caddy)
-   before signing in. HTTP loopback remains available for local use.
+   For LAN HTTP, configure the hostname clients open and sign in with a local
+   account. See the [deployment modes](deployment.md#start-without-the-wizard).
 4. Start the new images. A v2 or feature-branch database is detected
    automatically. On first upgrade Step UI writes
    `certs.db.before-kyle-upgrade.bak` beside the database before migrating it.

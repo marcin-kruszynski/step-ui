@@ -7,6 +7,9 @@ case "$STEP_UI_HTTPS_BIND" in
             echo 'STEP_UI_HTTPS_BIND selects loopback. Remove it or choose a LAN binding.' >&2; exit 1
         fi ;;
     *)
+        if [ "${STEP_UI_LOOPBACK_REQUESTED:-}" = 1 ]; then
+            echo 'STEP_UI_HTTPS_BIND selects a LAN binding. Remove it or choose loopback.' >&2; exit 1
+        fi
         case "$STEP_UI_HOST" in
             localhost|*.localhost|127.*|0.0.0.0|::1|'[::1]')
                 echo 'Set STEP_UI_HOST to the server DNS name or LAN IP, or run setup configure.' >&2; exit 1 ;;

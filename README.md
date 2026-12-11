@@ -32,13 +32,14 @@ Pick a command for your **first start**. Each opens the wizard with the correspo
 
 | Where will you open the UI? | Start a Step CA container with the UI | Use your existing Step CA |
 | --- | --- | --- |
-| This computer · HTTP | `./setup.sh --with-ca configure` | `./setup.sh configure` |
-| This computer · HTTPS | `./setup.sh --with-ca --https configure` | `./setup.sh --https configure` |
-| Another device on the LAN · HTTPS | `./setup.sh --with-ca --lan configure` | `./setup.sh --lan configure` |
+| This computer · HTTP | `./setup.sh --with-ca --loopback configure` | `./setup.sh --loopback configure` |
+| This computer · HTTPS | `./setup.sh --with-ca --loopback --https configure` | `./setup.sh --loopback --https configure` |
+| Another device on the LAN · HTTP | `./setup.sh --with-ca --lan configure` | `./setup.sh --lan configure` |
+| Another device on the LAN · HTTPS | `./setup.sh --with-ca --https --lan configure` | `./setup.sh --https --lan configure` |
 
 **Using your own Step CA?** Answer **No** to **Run a bundled Step CA?** Enter your instance’s HTTPS URL (reachable from the UI backend container), trusted root fingerprint, and JWK provisioner name and password. [Find your Step CA settings](docs/deployment.md#connect-an-existing-step-ca).
 
-**HTTPS and LAN.** Enter the name or LAN IP you’ll open in the browser, such as `https://192.168.1.50` (enter just `192.168.1.50` in setup). The CA port can stay local. Caddy uses your TLS files if supplied, or gets a certificate from Step CA. For the latter, follow the printed command to copy the public root, verify its fingerprint and install it on the client. [HTTPS and client trust](docs/deployment.md#https-with-caddy).
+**LAN access.** Enter the name or LAN IP you’ll open in the browser, such as `192.168.1.50`. The CA port can stay local. With HTTPS enabled, Caddy uses your TLS files or gets a certificate from Step CA. For the latter, follow the printed command to copy the public root, verify its fingerprint and install it on the client. [HTTPS and client trust](docs/deployment.md#https-with-caddy).
 
 Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, stop it with `./setup.sh down` (data is preserved), and start it again with `./setup.sh`. Rerun `configure` to change settings.
 

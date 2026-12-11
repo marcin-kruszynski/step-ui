@@ -14,14 +14,14 @@ import (
 )
 
 const sessionCookieName = "__Host-step_ui_session"
+const plainHTTPSessionCookieName = "step_ui_http_session"
 
 type loginRequest struct {
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required"`
 }
 
-// LoginAdmin authenticates an administrator and issues a secure,
-// host-only session cookie.
+// LoginAdmin authenticates an administrator and issues a host-only session cookie.
 func (h *Handlers) LoginAdmin(c *gin.Context) {
 	var request loginRequest
 
@@ -61,12 +61,22 @@ func (h *Handlers) LoginAdmin(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load signed-in account"})
 		return
 	}
-	setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
+	h.setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
 	respondIdentity(c, user)
 }
 
-func setSessionCookie(c *gin.Context, token string, age int) {
-	http.SetCookie(c.Writer, &http.Cookie{Name: sessionCookieName, Value: token, Path: "/", MaxAge: age, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+func (h *Handlers) sessionCookieName() string {
+	if h.plainHTTPSession {
+		return plainHTTPSessionCookieName
+	}
+	return sessionCookieName
+}
+
+func (h *Handlers) setSessionCookie(c *gin.Context, token string, age int) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: h.sessionCookieName(), Value: token, Path: "/", MaxAge: age,
+		Secure: !h.plainHTTPSession, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func respondIdentity(c *gin.Context, user *db.AdminUser) {
@@ -98,7 +108,7 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 		return
 	}
 
-	token, err := c.Cookie(sessionCookieName)
+	token, err := c.Cookie(h.sessionCookieName())
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"error": "Authentication required",
@@ -126,7 +136,7 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 		return
 	}
 
-	setSessionCookie(c, "", -1)
+	h.setSessionCookie(c, "", -1)
 
 	c.JSON(http.StatusOK, gin.H{
 		"authenticated": false,
@@ -135,7 +145,7 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 
 func (h *Handlers) ChangeOwnPassword(c *gin.Context) {
 	user, ok := CurrentAdmin(c)
-	token, err := c.Cookie(sessionCookieName)
+	token, err := c.Cookie(h.sessionCookieName())
 	if !ok || err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in again to change your password."})
 		return

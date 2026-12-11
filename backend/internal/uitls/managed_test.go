@@ -60,9 +60,9 @@ func TestManagedIdentityAndAtomicReplacement(t *testing.T) {
 	other, otherPair, _ := testPEM(t, now)
 	pool := x509.NewCertPool()
 	pool.AddCert(pinnedRoot(append(bytes.Clone(root), other...), fp))
-	m := manager{host: "ui.example.test", path: filepath.Join(t.TempDir(), "site.pem"), roots: pool,
-		issue: func(context.Context) ([]byte, error) { return pair, nil }}
-	if _, err := m.replace(context.Background()); err != nil {
+	m := Manager{host: "ui.example.test", path: filepath.Join(t.TempDir(), "site.pem"), roots: pool,
+		issue: func(context.Context, int) ([]byte, error) { return pair, nil }}
+	if err := m.replace(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(m.path)
@@ -86,12 +86,12 @@ func TestManagedIdentityAndAtomicReplacement(t *testing.T) {
 		}
 	}
 	m.host = "ui.example.test"
-	for _, issue := range []func(context.Context) ([]byte, error){
-		func(context.Context) ([]byte, error) { return nil, errors.New("issuer offline") },
-		func(context.Context) ([]byte, error) { return otherPair, nil },
+	for _, issue := range []func(context.Context, int) ([]byte, error){
+		func(context.Context, int) ([]byte, error) { return nil, errors.New("issuer offline") },
+		func(context.Context, int) ([]byte, error) { return otherPair, nil },
 	} {
 		m.issue = issue
-		if _, err := m.replace(context.Background()); err == nil {
+		if err := m.replace(context.Background()); err == nil {
 			t.Fatal("unexpected replacement")
 		}
 		data, err := os.ReadFile(m.path)
@@ -115,13 +115,13 @@ func TestRestartReusesVerifiedCertificateWithoutCA(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Empty CA URL makes a network fetch or new issuance fail immediately.
-	if err := Start(ctx, dir, "ui.example.test", step.NewStepClient("", fp, "", ""), catrust.New("", fp)); err != nil {
+	if _, err := Start(ctx, dir, "ui.example.test", step.NewStepClient("", fp, "", ""), catrust.New("", fp), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("files"), 0444); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(ctx, dir, "", nil, nil); err != nil {
+	if manager, err := Start(ctx, dir, "", nil, nil, nil); err != nil || manager != nil {
 		t.Fatal(err)
 	}
 }
@@ -131,15 +131,16 @@ func TestMaintainRenewsAnOverdueCertificate(t *testing.T) {
 	root, pair, fp := testPEM(t, now)
 	roots := x509.NewCertPool()
 	roots.AddCert(pinnedRoot(root, fp))
-	m := manager{
+	m := Manager{
 		host: "ui.example.test", path: filepath.Join(t.TempDir(), "site.pem"), roots: roots,
-		issue: func(context.Context) ([]byte, error) { return pair, nil },
+		issue: func(context.Context, int) ([]byte, error) { return pair, nil },
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	m.leaf = &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Minute)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.maintain(ctx, &x509.Certificate{NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Minute)}, false)
+		m.maintain(ctx)
 	}()
 	defer func() { cancel(); <-done }()
 	ticker := time.NewTicker(20 * time.Millisecond)
