@@ -33,6 +33,33 @@ def render(*overlays, via_setup=False, **settings):
 
 
 class ComposeTests(unittest.TestCase):
+    def test_file_secrets(self):
+        paths = {name + "_FILE": "/run/secrets/" + name.lower() for name in (
+            "PROVISIONER_PASSWORD", "API_AUTH_TOKEN", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",
+        )}
+        services = render(**paths)["services"]
+        frontend = services["frontend"]["environment"]
+        for key, path in paths.items():
+            self.assertEqual(services["backend"]["environment"][key], path)
+            if key == "API_AUTH_TOKEN_FILE":
+                self.assertEqual(frontend[key], path)
+            else:
+                self.assertNotIn(key, frontend)
+
+    def test_example_secret_mounts(self):
+        services = render("docker-compose.secrets.example.yml", API_AUTH_TOKEN="old",
+                          PROVISIONER_PASSWORD="old")["services"]
+        for name in ("backend", "frontend"):
+            env = services[name]["environment"]
+            self.assertEqual(env["API_AUTH_TOKEN"], "")
+            self.assertEqual(env["API_AUTH_TOKEN_FILE"], "/run/secrets/api_auth_token")
+            mounts = {item["source"] for item in services[name]["secrets"]}
+            self.assertEqual(mounts, {"api_auth_token", "provisioner_password"}
+                             if name == "backend" else {"api_auth_token"})
+        backend = services["backend"]["environment"]
+        self.assertEqual(backend["PROVISIONER_PASSWORD"], "")
+        self.assertEqual(backend["PROVISIONER_PASSWORD_FILE"], "/run/secrets/provisioner_password")
+
     def test_local_ports_use_loopback(self):
         services = render()["services"]
         self.assertEqual(set(services), {"init-data", "backend", "frontend"})
@@ -189,6 +216,7 @@ class ComposeTests(unittest.TestCase):
             "docker-compose.ca.yml",
             CA_URL="https://external.example.test",
             PROVISIONER_PASSWORD="external-test-password",
+            PROVISIONER_PASSWORD_FILE="/run/secrets/external",
         )
         services = config["services"]
         ca = services["step-ca"]
@@ -198,6 +226,7 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(services["init-ca"]["network_mode"], "none")
         self.assertEqual(backend["environment"]["CA_URL"], "https://step-ca:9000")
         self.assertEqual(backend["environment"]["PROVISIONER_PASSWORD"], "")
+        self.assertEqual(backend["environment"]["PROVISIONER_PASSWORD_FILE"], "")
         self.assertEqual(backend["environment"]["CA_PUBLIC_URL"], "https://localhost:9000")
         mounts = {v["source"]: v for v in backend["volumes"]}
         self.assertEqual(set(mounts), {"ca-ui-data", "ca-client"})

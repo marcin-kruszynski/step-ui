@@ -3,6 +3,10 @@ package config
 import "testing"
 
 func TestBrowserOrigin(t *testing.T) {
+	// Container secret mounts may be unavailable on the test host.
+	for _, name := range []string{"PROVISIONER_PASSWORD", "API_AUTH_TOKEN", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET"} {
+		t.Setenv(name+"_FILE", "")
+	}
 	for _, tc := range []struct {
 		name, origin, bind, want string
 		explicit                 bool
@@ -28,7 +32,11 @@ func TestBrowserOrigin(t *testing.T) {
 				t.Setenv("STEP_UI_ORIGIN_EXPLICIT", "1")
 			}
 			t.Setenv("STEP_UI_PUBLISHED_HTTPS", tc.bind)
-			got, err := Load().BrowserOrigin()
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := cfg.BrowserOrigin()
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
 			}

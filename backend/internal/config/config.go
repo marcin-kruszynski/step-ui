@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -71,25 +72,27 @@ func (c *Config) OIDCEnabled() bool {
 	return c.OIDCIssuerURL != "" && c.OIDCClientID != "" && c.OIDCClientSecret != "" && c.OIDCRedirectURL != ""
 }
 
-func Load() *Config {
+func Port() int {
 	port, _ := strconv.Atoi(getEnv("PORT", "8080"))
 
-	return &Config{
+	return port
+}
+
+func DBPath() string { return getEnv("DB_PATH", "./data/certs.db") }
+
+func Load() (*Config, error) {
+	cfg := &Config{
 		CAURL:                getEnv("CA_URL", ""),
 		CARootFingerprint:    getEnv("CA_ROOT_FINGERPRINT", ""),
 		ProvisionerName:      getEnv("PROVISIONER_NAME", "ui-admin"),
-		ProvisionerPassword:  getEnv("PROVISIONER_PASSWORD", ""),
-		DBPath:               getEnv("DB_PATH", "./data/certs.db"),
-		Port:                 port,
-		APIAuthToken:         getEnv("API_AUTH_TOKEN", ""),
+		DBPath:               DBPath(),
+		Port:                 Port(),
 		CORSAllowedOrigin:    getEnv("STEP_UI_ORIGIN", getEnv("CORS_ALLOWED_ORIGIN", "http://localhost:3000")),
 		InitialAdminUsername: getEnv("INITIAL_ADMIN_USERNAME", ""),
-		InitialAdminPassword: getEnv("INITIAL_ADMIN_PASSWORD", ""),
 		SettingsKeyFile:      getEnv("SETTINGS_KEY_FILE", ""),
 
 		OIDCIssuerURL:     getEnv("OIDC_ISSUER_URL", ""),
 		OIDCClientID:      getEnv("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:  getEnv("OIDC_CLIENT_SECRET", ""),
 		OIDCRedirectURL:   getEnv("OIDC_REDIRECT_URL", ""),
 		OIDCAdminGroup:    getEnv("OIDC_ADMIN_GROUP", ""),
 		OIDCViewerGroup:   getEnv("OIDC_VIEWER_GROUP", ""),
@@ -99,6 +102,43 @@ func Load() *Config {
 		OIDCProviderName:  getEnv("OIDC_PROVIDER_NAME", "SSO"),
 		OIDCCAFile:        getEnv("OIDC_CA_FILE", ""),
 	}
+	// Compose supplies empty strings for unset variables. Only nonempty
+	// direct values take precedence over a mounted secret.
+	for _, secret := range []struct {
+		name  string
+		value *string
+	}{
+		{"PROVISIONER_PASSWORD", &cfg.ProvisionerPassword},
+		{"API_AUTH_TOKEN", &cfg.APIAuthToken},
+		{"INITIAL_ADMIN_PASSWORD", &cfg.InitialAdminPassword},
+		{"OIDC_CLIENT_SECRET", &cfg.OIDCClientSecret},
+	} {
+		if secret.name == "PROVISIONER_PASSWORD" && os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+			continue // LoadBundledCA supplies this credential.
+		}
+		if err := loadSecret(secret.name, secret.value); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+func loadSecret(name string, value *string) error {
+	*value = os.Getenv(name)
+	fileVar := name + "_FILE"
+	path := os.Getenv(fileVar)
+	if *value != "" || path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("cannot read %s", fileVar)
+	}
+	*value = strings.TrimRight(string(data), "\r\n")
+	if *value == "" {
+		return fmt.Errorf("%s is empty", fileVar)
+	}
+	return nil
 }
 
 func getEnv(key, defaultValue string) string {

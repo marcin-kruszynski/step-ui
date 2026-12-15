@@ -37,7 +37,10 @@ func runCommand(args []string) error {
 	case args[0] == "admin":
 		return runAdminCLI(args[1:])
 	case len(args) == 1 && args[0] == "setup":
-		cfg := config.Load()
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
 		origin, err := cfg.BrowserOrigin()
 		if err != nil {
 			return err
@@ -70,7 +73,11 @@ func runCommand(args []string) error {
 		}
 		return nil
 	case len(args) == 1 && (args[0] == "fingerprint" || args[0] == "test-issuance"):
-		client, err := configuredStepClient(config.Load())
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		client, err := configuredStepClient(cfg)
 		if err != nil {
 			return err
 		}

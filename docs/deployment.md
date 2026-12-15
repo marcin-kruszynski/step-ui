@@ -35,6 +35,31 @@ PROVISIONER_NAME=ui-admin
 PROVISIONER_PASSWORD=your_provisioner_password
 ```
 
+## Docker Compose secrets
+
+For an existing CA, keep the URL, fingerprint and provisioner name in `.env`. Remove the example password and any plaintext API token. Put the provisioner password and a shared API token in two files outside the checkout, at `../step-ui-secrets/provisioner_password` and `../step-ui-secrets/api_auth_token`. Restrict access to the files while allowing the backend (UID 1000 by default) to read both and the frontend (UID 1001) to read the token.
+
+The [example overlay](../docker-compose.secrets.example.yml) mounts the files and explicitly clears the corresponding direct values. Run from the checkout and include the same overlay on subsequent Compose commands.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.secrets.example.yml up -d --build
+```
+
+For custom mounts, the base Compose file forwards these container paths from `.env`. Setting a path alone does not mount a file.
+
+| Variable | Where to mount it | Purpose |
+| --- | --- | --- |
+| `PROVISIONER_PASSWORD_FILE` | Backend | Existing CA only. The bundled CA uses its generated connection file. |
+| `API_AUTH_TOKEN_FILE` | Backend and frontend | Both services need the same token. Next.js signs short-lived browser tickets on the server. |
+| `INITIAL_ADMIN_PASSWORD_FILE` | Backend | Pair with `INITIAL_ADMIN_USERNAME` to bootstrap an empty installation. |
+| `OIDC_CLIENT_SECRET_FILE` | Backend | Legacy one-time SSO import. Manage subsequent changes in Settings. |
+
+A nonempty direct value wins, even if a file is configured. Empty or unset direct values allow file lookup. An empty or unset file path preserves the previous defaults, including the frontend's legacy `NEXT_PUBLIC_API_AUTH_TOKEN` fallback. Keep new secrets out of `NEXT_PUBLIC_*` variables.
+
+Only trailing CR and LF bytes are removed from files. Spaces are preserved. An unreadable file or one empty after trimming stops backend startup. If Next.js cannot load the token, `/config` returns HTTP 500 without issuing a ticket. The backend reads files at startup and Next.js reads the token on each request. Recreate both services together when rotating the token. Remove unused bootstrap or import paths when removing their mounts.
+
+`SETTINGS_KEY_FILE` remains a separate path to the settings encryption key. Keep the original key when changing secret mounts.
+
 ## Start without the wizard
 
 On a fresh interactive installation the launcher opens the wizard. For a scripted start, prepare `.env` first. The external CA requires the settings above. The bundled CA can start with an empty file.
