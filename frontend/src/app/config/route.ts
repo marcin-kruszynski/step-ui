@@ -1,14 +1,33 @@
 import { createHmac } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { env } from 'node:process'
-import { NextResponse, type NextRequest } from 'next/server'
+import { NextResponse, type NextRequest } from 'next/server.js'
 
 export const dynamic = 'force-dynamic'
 
-export function GET(request: NextRequest) {
+async function apiToken() {
+  if (env.API_AUTH_TOKEN) return env.API_AUTH_TOKEN
+  if (!env.API_AUTH_TOKEN_FILE) return env['NEXT_PUBLIC_API_AUTH_TOKEN']
+
+  // Match Go's byte handling, including for non-UTF-8 signing keys.
+  const data = await readFile(env.API_AUTH_TOKEN_FILE)
+  let end = data.length
+  while (end && (data[end - 1] === 13 || data[end - 1] === 10)) end--
+  if (!end) throw new Error('Empty API token file')
+  return data.subarray(0, end)
+}
+
+export async function GET(request: NextRequest) {
   const localDefault = env.NODE_ENV === 'development' ? 'http://localhost:8080' : '/'
   const apiUrl = env.API_URL || env.NEXT_PUBLIC_API_URL || localDefault
   const headers = { 'Cache-Control': 'private, no-store' }
-  const secret = env.API_AUTH_TOKEN || env['NEXT_PUBLIC_API_AUTH_TOKEN']
+  let secret
+  try {
+    secret = await apiToken()
+  } catch {
+    console.error('API_AUTH_TOKEN_FILE is unreadable or empty')
+    return NextResponse.json({ error: 'API configuration unavailable' }, { status: 500, headers })
+  }
   if (!secret) return NextResponse.json({ apiUrl }, { headers })
 
   // Only short-lived, audience-bound credentials leave the frontend server.

@@ -65,6 +65,7 @@ services:
       CA_ROOT_FINGERPRINT: ""
       PROVISIONER_NAME: step-ui
       PROVISIONER_PASSWORD: ""
+      PROVISIONER_PASSWORD_FILE: ""
       BUNDLED_CA_MAX_CERT_DAYS: "${BUNDLED_CA_MAX_CERT_DAYS:-}"
       BUNDLED_CA_CONNECTION: /run/step-ui-ca/connection.json
     volumes:

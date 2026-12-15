@@ -34,7 +34,7 @@ func main() {
 	if len(os.Args) > 1 {
 		if os.Args[1] == "healthcheck" {
 			client := http.Client{Timeout: 3 * time.Second}
-			response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", config.Load().Port))
+			response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", config.Port()))
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -51,7 +51,10 @@ func main() {
 	}
 
 	// Load configuration
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
 	stepClient, err := configuredStepClient(cfg)
 	if err != nil {
 		log.Fatal(err)
