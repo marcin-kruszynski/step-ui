@@ -146,9 +146,10 @@ func main() {
 		handlers.SetSSO(sso)
 		notifications, err := alerts.New(database, store, trust, trustedOrigin)
 		if err != nil {
-			log.Fatalf("Open expiry alerts: %v", err)
+			log.Fatalf("Open certificate alerts: %v", err)
 		}
 		notifications.Start(ctx)
+		database.OnCertificate = notifications.Notify
 		extensions = append(extensions, notifications.Routes())
 	}
 	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {

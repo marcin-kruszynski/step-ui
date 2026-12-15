@@ -2,7 +2,7 @@
 
 import { PageTitle } from '@/app/navigation'
 
-// Expiry alerts: settings, destinations, status and history. Self-contained
+// Certificate alerts: settings, destinations, status and history. Self-contained
 // (with lib/alerts-api.ts) so the feature can be removed cleanly. Admins
 // edit; viewers get the same page read-only, never seeing secret values.
 
@@ -278,7 +278,7 @@ export default function AlertsPage() {
     )
   }
 
-  if (!draft) return <div role="alert" className="error-panel">Could not load expiry alerts. <button onClick={() => location.reload()}>Retry</button></div>
+  if (!draft) return <div role="alert" className="error-panel">Could not load certificate alerts. <button onClick={() => location.reload()}>Retry</button></div>
 
   const readOnly = !isAdmin
 
@@ -286,7 +286,7 @@ export default function AlertsPage() {
     <div className="bg-canvas">
       <div className={`page-shell max-w-4xl ${isAdmin && dirty ? 'pb-28' : ''}`}>
         <header className="page-heading">
-          <PageTitle>Expiry Alerts</PageTitle>
+          <PageTitle>Certificate Alerts</PageTitle>
           {readOnly && (
             <p className="record-count">Read-only access.</p>
           )}
@@ -312,7 +312,7 @@ export default function AlertsPage() {
                     )}
                   </h2>
                   <p className="mt-1 text-sm text-subtle">
-                    Checked every {status?.check_interval_minutes ?? 60} minutes. Last check:{' '}
+                    Expiry checked every {status?.check_interval_minutes ?? 60} minutes. Last check:{' '}
                     {relativeTime(status?.last_check ?? null)}
                     {status?.last_result ? ` — ${status.last_result}` : ''}
                   </p>
@@ -463,7 +463,7 @@ export default function AlertsPage() {
             <div className="px-4 py-2.5 border-b border-line">
               <h2 className="text-base font-semibold text-ink">Where to send alerts</h2>
               <p className="mt-1 text-sm text-subtle">
-                Add as many as you like. Each alert run sends one combined message to every enabled destination.
+                Every enabled destination receives expiry alerts. Choose additional events for each destination below.
                 Secrets are stored encrypted and never shown again.
               </p>
             </div>
@@ -474,6 +474,16 @@ export default function AlertsPage() {
               )}
               {draft.destinations.map((dest) => {
                 const s = schemaFor(dest.type)
+                const events = s?.fields.filter((f) => f.key.startsWith('notify_')) ?? []
+                const renderField = (f: AlertField) => (
+                  <FieldInput
+                    key={f.key}
+                    field={f}
+                    dest={dest}
+                    readOnly={readOnly}
+                    onChange={(fn) => updateDest(dest.localKey, fn)}
+                  />
+                )
                 const ds = status?.destinations.find((x) => x.id === dest.id)
                 return (
                   <div key={dest.localKey} className="px-4 py-3">
@@ -550,16 +560,22 @@ export default function AlertsPage() {
                     {s && <p className="mt-2 text-xs text-subtle">{s.description}</p>}
 
                     <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {s?.fields.map((f) => (
-                        <FieldInput
-                          key={f.key}
-                          field={f}
-                          dest={dest}
-                          readOnly={readOnly}
-                          onChange={(fn) => updateDest(dest.localKey, fn)}
-                        />
-                      ))}
+                      {s?.fields.filter((f) => !events.includes(f) && f.key !== 'hide_names').map(renderField)}
                     </div>
+                    {events.length > 0 && (
+                      <fieldset className="mt-5 border-t border-line">
+                        <legend className="pr-3 text-sm font-medium text-ink">Additional certificate events</legend>
+                        <p className="mt-1 text-xs text-subtle">
+                          Each saved change sends one notification. Failed deliveries are not retried.
+                        </p>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+                          {events.map(renderField)}
+                        </div>
+                        <div className="mt-4">
+                          {s?.fields.filter((f) => f.key === 'hide_names').map(renderField)}
+                        </div>
+                      </fieldset>
+                    )}
                   </div>
                 )
               })}
@@ -593,10 +609,10 @@ export default function AlertsPage() {
           {/* History */}
           <div className="panel">
             <div className="px-4 py-2.5 border-b border-line">
-              <h2 className="text-base font-semibold text-ink">Recent alerts</h2>
+              <h2 className="text-base font-semibold text-ink">Recent expiry alerts</h2>
             </div>
             {!status || status.recent.length === 0 ? (
-              <p className="px-4 py-3 text-sm text-subtle">No alerts sent yet.</p>
+              <p className="px-4 py-3 text-sm text-subtle">No expiry alerts sent yet.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table role="table" className="record-table min-w-full divide-y divide-line">
