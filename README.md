@@ -60,7 +60,7 @@ Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, st
 | Get a certificate onto another machine | **Issue Certificate** exports PEM or password-protected PFX. Over HTTPS, copy a one-time download command for Linux, macOS or PowerShell. It expires after five minutes. |
 | Keep the private key on an appliance or server | **Sign CSR** accepts a certificate signing request by paste or file upload. Download the signed certificate and chain for the device. |
 | Find and rotate certificates | **Dashboard** shows upcoming expirations. In **Inventory**, search by hostname, renew a keypair or revoke a serial. Move expired or revoked records to **Archive** and restore them later. |
-| Get an expiry reminder | **Alerts** checks the local inventory hourly when enabled. Set thresholds for delivery via email, webhook (including ntfy and Discord), Pushover or MQTT. |
+| [Get certificate notifications](docs/administration.md#certificate-events-and-ntfy) | **Alerts** checks the local inventory hourly when enabled. Set thresholds for delivery via email, webhook (including ntfy and Discord), Pushover or MQTT. Opt in to issuance, CSR signing, renewal and revocation per destination. |
 | Give the team access | In **Settings**, create administrators or read-only viewers, or map identity-provider groups to those roles with OpenID Connect. |
 | Set defaults and trust the CA | **Settings** includes DNS suffix and public PEM retention defaults, root installation commands, and version information for both running services. |
 

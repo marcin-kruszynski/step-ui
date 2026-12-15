@@ -15,7 +15,24 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// CertificateEvent contains only public inventory metadata from a committed change.
+type CertificateEvent struct {
+	Action    string    `json:"event"`
+	CN        string    `json:"cn,omitempty"`
+	Serial    string    `json:"serial"`
+	NotAfter  time.Time `json:"not_after"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+func (d *Database) certificateCommitted(cert *Certificate, event *AuditEvent) {
+	if d.OnCertificate != nil {
+		d.OnCertificate(CertificateEvent{Action: event.Action, CN: cert.CN, Serial: cert.Serial, NotAfter: cert.NotAfter, Timestamp: event.Timestamp})
+	}
+}
+
 type Database struct {
+	// Optional nonblocking observer, set once before serving requests.
+	OnCertificate   func(CertificateEvent)
 	DB              *gorm.DB
 	SessionLifetime time.Duration
 }

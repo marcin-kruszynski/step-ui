@@ -1,4 +1,4 @@
-// Package alerts sends certificate expiry warnings -- at configurable
+// Package alerts sends certificate events and expiry warnings -- at configurable
 // thresholds before expiry (30, 7 and 1 days by default) and once on expiry
 // -- to Pushover, MQTT, webhooks and email.
 //
@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"step-ca-webui/internal/catrust"
@@ -73,7 +74,10 @@ type Service struct {
 	defaultLink string
 	httpTimeout time.Duration
 
-	checkMu sync.Mutex // one check at a time
+	events        chan queuedEvent
+	configMu      sync.Mutex // Publish settings and their version together for the event worker.
+	configVersion atomic.Uint64
+	checkMu       sync.Mutex // one check at a time
 
 	mu         sync.Mutex
 	lastCheck  *time.Time
@@ -90,7 +94,7 @@ func New(database *db.Database, store *settings.Store, trust *catrust.Fetcher, d
 		return nil, fmt.Errorf("migrating alert history table: %w", err)
 	}
 	s := &Service{
-		db: database.DB, store: store, trust: trust,
+		events: make(chan queuedEvent, 64), db: database.DB, store: store, trust: trust,
 		defaultLink: strings.TrimRight(defaultLink, "/"), httpTimeout: 20 * time.Second,
 		destStates: map[string]*destState{}, now: time.Now,
 	}
@@ -120,9 +124,9 @@ func (s *Service) loadConfig() (Config, error) {
 	return cfg, nil
 }
 
-// Start runs checks in the background until ctx is cancelled. A disabled
-// feature costs one settings read per hour.
+// Start runs expiry checks and event delivery until ctx is cancelled.
 func (s *Service) Start(ctx context.Context) {
+	go s.runEvents(ctx)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -325,7 +329,8 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 				continue
 			}
 			sctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			err := send(sctx, d, s.compose(batch, cfg), s.env(sctx, cfg, d, snap))
+			out, snapshot, public := forDestination(d, batch, snap, cfg)
+			err := send(sctx, d, s.compose(out, public), s.env(sctx, cfg, d, snapshot))
 			cancel()
 			s.recordDest(d.ID, err)
 			if err != nil {
@@ -510,12 +515,12 @@ func (s *Service) Test(ctx context.Context, id string) error {
 			continue
 		}
 		link := ""
-		if cfg.StepUIURL != "" {
+		if cfg.StepUIURL != "" && d.setting("hide_names") != "true" {
 			link = cfg.StepUIURL + "/alerts"
 		}
 		msg := Message{
 			Title: "step-ui: test alert",
-			Body:  fmt.Sprintf("This is a test from step-ui's expiry alerts. If you can read this, the destination \"%s\" is set up correctly.", d.Name),
+			Body:  fmt.Sprintf("This is a test from step-ui's certificate alerts. If you can read this, the destination \"%s\" is set up correctly.", d.Name),
 			Link:  link, Test: true,
 		}
 		sctx, cancel := context.WithTimeout(ctx, 45*time.Second)

@@ -170,6 +170,18 @@ var schemas = []TypeSchema{
 	},
 }
 
+func init() {
+	for i := range schemas {
+		schemas[i].Fields = append(schemas[i].Fields,
+			Field{Key: "notify_issued", Label: "Certificate issued", Kind: "checkbox"},
+			Field{Key: "notify_signed_csr", Label: "CSR signed", Kind: "checkbox"},
+			Field{Key: "notify_renewed", Label: "Certificate renewed", Kind: "checkbox"},
+			Field{Key: "notify_revoked", Label: "Certificate revoked", Kind: "checkbox"},
+			Field{Key: "hide_names", Label: "Hide certificate names and step-ui links in all notifications", Kind: "checkbox"},
+		)
+	}
+}
+
 func schemaFor(typ string) (TypeSchema, bool) {
 	for _, s := range schemas {
 		if s.Type == typ {

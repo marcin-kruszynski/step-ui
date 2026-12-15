@@ -1,4 +1,4 @@
-// API client for the expiry alerts feature. Kept in its own file (with its
+// API client for certificate alerts. Kept in its own file (with its
 // page under app/alerts) so the feature can be removed without touching
 // the rest of the frontend beyond one navigation entry.
 import api from './api'

@@ -91,7 +91,13 @@ func (s *Service) handlePutConfig(c *gin.Context) {
 	}
 	event := db.AuditEvent{Who: actor(c), Action: "alerts_settings_changed", Timestamp: time.Now(),
 		Details: fmt.Sprintf("alerts %s; thresholds %v; destinations: %s", onOff, next.Thresholds, strings.Join(names, ", "))}
-	if err := s.store.PutAudited(settingsKey, next, event); err != nil {
+	s.configMu.Lock()
+	err = s.store.PutAudited(settingsKey, next, event)
+	if err == nil {
+		s.configVersion.Add(1) // Never route queued events to newly configured recipients.
+	}
+	s.configMu.Unlock()
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save alert settings"})
 		return
 	}

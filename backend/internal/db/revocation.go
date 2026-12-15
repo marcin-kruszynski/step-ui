@@ -37,7 +37,8 @@ func (cert Certificate) RevocationSerial() (string, error) {
 
 // ConfirmRevocation records a confirmed CA result only once, including on retry.
 func (d *Database) ConfirmRevocation(cert *Certificate, who string) error {
-	return d.DB.Transaction(func(tx *gorm.DB) error {
+	var event *AuditEvent
+	err := d.DB.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&Certificate{}).
 			Where("id = ? AND serial = ? AND status <> ?", cert.ID, cert.Serial, "revoked").
 			Update("status", "revoked")
@@ -48,12 +49,17 @@ func (d *Database) ConfirmRevocation(cert *Certificate, who string) error {
 			var existing Certificate
 			return tx.Select("id").Where("id = ? AND serial = ? AND status = ?", cert.ID, cert.Serial, "revoked").First(&existing).Error
 		}
-		return tx.Create(&AuditEvent{
+		event = &AuditEvent{
 			CertID: cert.ID, Who: who, Action: "revoked",
 			Details:   "CA confirmed revocation for serial " + cert.Serial,
 			Timestamp: time.Now().UTC(),
-		}).Error
+		}
+		return tx.Create(event).Error
 	})
+	if err == nil && event != nil {
+		d.certificateCommitted(cert, event)
+	}
+	return err
 }
 
 // RevocationSerial uses a retained public leaf to disambiguate older records.

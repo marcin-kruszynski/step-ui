@@ -45,7 +45,7 @@ func (d *Database) CreateCertificateWithArtifact(
 		}
 	}
 
-	return d.DB.Transaction(func(tx *gorm.DB) error {
+	err := d.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(cert).Error; err != nil {
 			return err
 		}
@@ -58,4 +58,8 @@ func (d *Database) CreateCertificateWithArtifact(
 
 		return tx.Create(event).Error
 	})
+	if err == nil {
+		d.certificateCommitted(cert, event)
+	}
+	return err
 }

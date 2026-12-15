@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"step-ca-webui/internal/db"
+
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
@@ -35,6 +37,7 @@ type Item struct {
 // Message is one notification: usually several Items from one check run,
 // so ten certificates expiring at once means one notification, not ten.
 type Message struct {
+	Event  *db.CertificateEvent
 	Title  string
 	Body   string // plain text, one line per item
 	Items  []Item
@@ -180,6 +183,9 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 		headers["Title"] = msg.Title
 		headers["Priority"] = "default"
 		headers["Tags"] = "warning"
+		if msg.Event != nil {
+			headers["Tags"] = "information_source"
+		}
 		if msg.Urgent {
 			headers["Priority"] = "high"
 			headers["Tags"] = "rotating_light"
@@ -199,7 +205,7 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 		if items == nil {
 			items = []Item{}
 		}
-		body, _ = json.Marshal(map[string]any{
+		payload := map[string]any{
 			"event":   "certificate_expiry",
 			"test":    msg.Test,
 			"title":   msg.Title,
@@ -207,7 +213,13 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 			"urgent":  msg.Urgent,
 			"link":    msg.Link,
 			"alerts":  items,
-		})
+		}
+		if msg.Event != nil {
+			delete(payload, "alerts")
+			payload["event"] = msg.Event.Action
+			payload["certificate"] = msg.Event
+		}
+		body, _ = json.Marshal(payload)
 		headers["Content-Type"] = "application/json"
 	}
 
@@ -221,18 +233,23 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}
-	resp, err := env.http.Do(req)
+	client := *env.http
+	// Keep the existing expiry-only redirect behavior. For opted-in
+	// destinations, tests and alerts must reach the configured URL directly.
+	for action := range eventTitles {
+		if d.setting("notify_"+action) == "true" {
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			break
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		// Don't echo the URL back: it's treated as a secret.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return fmt.Errorf("webhook: %v", ue.Err)
-		}
-		return fmt.Errorf("webhook: %v", err)
+		return errors.New("webhook request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("webhook: HTTP %d: %s", resp.StatusCode, readErrorBody(resp))
+		return fmt.Errorf("webhook: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -399,6 +416,10 @@ func sendMQTT(ctx context.Context, d Destination, msg Message, env sendEnv) erro
 
 	if msg.Test {
 		return publish(prefix+"/test", map[string]any{"title": msg.Title, "message": msg.Body, "sent_at": time.Now()}, false)
+	}
+
+	if msg.Event != nil {
+		return publish(prefix+"/alerts", msg.Event, false)
 	}
 
 	// One event per alerting certificate.

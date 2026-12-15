@@ -30,6 +30,39 @@ A failed channel can retry without resending to channels that already accepted
 the alert. SMTP and MQTT support private CA trust when configured. Back up
 `settings.key` together with the database to preserve encrypted credentials.
 
+### Certificate events and ntfy
+
+In **Alerts**, turn alerts on and add or edit a destination. Under **Additional
+certificate events**, select issuance, CSR signing, renewal or revocation.
+All four start off for every destination, including existing ones. A renewal
+sends only the renewal event. Expiry checks still apply to every enabled
+destination.
+
+For ntfy, choose **Webhook**, set **Format** to **ntfy**, and enter the full
+HTTPS topic URL such as `https://ntfy.example.com/step-ui-certs`. Use the
+final URL because destinations with events enabled reject redirects. For a protected topic, enter
+`Bearer <token>` in **Authorization header**. Save and click **Test**.
+Alerts encrypts both fields. No additional Compose or `NTFY_*` settings are
+needed. Use a private topic with access controls.
+
+Events include the action, timestamp, serial, expiry and common name when
+available. They omit SANs, CSR contents, keys and audit details. **Hide
+certificate names and step-ui links** removes the common name and link for
+that destination and uses serials in expiry messages and retained MQTT topics.
+Previously retained MQTT messages remain on the broker until cleared.
+Inventory and local expiry history keep their names.
+
+Generic JSON webhooks identify the action in `event` (`issued`, `signed_csr`,
+`renewed` or `revoked`) and include metadata under `certificate`. MQTT sends
+the event on `<prefix>/alerts` without retention. The expiry payload is unchanged.
+
+Step UI queues events after committing the inventory and audit changes.
+Operations performed directly on the CA are outside this scope. Delivery
+runs in the background and failures appear on the destination. Events have
+no retries or delivery history. Restarting, saving alert settings or filling
+the 64-event queue can drop pending notifications. Use the audit log for
+the permanent record.
+
 ## API access
 
 An existing optional `API_AUTH_TOKEN` adds a bearer check to the API while
