@@ -28,7 +28,11 @@ func TestBrowserOrigin(t *testing.T) {
 				t.Setenv("STEP_UI_ORIGIN_EXPLICIT", "1")
 			}
 			t.Setenv("STEP_UI_PUBLISHED_HTTPS", tc.bind)
-			got, err := Load().BrowserOrigin()
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := cfg.BrowserOrigin()
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
 			}

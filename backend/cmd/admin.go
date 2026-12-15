@@ -24,9 +24,7 @@ func runAdminCLI(args []string) error {
 		return errors.New("usage: main admin create [--if-missing] | main admin reset-password [username]")
 	}
 
-	cfg := config.Load()
-
-	database, err := db.NewDatabase(cfg.DBPath)
+	database, err := db.NewDatabase(config.DBPath())
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
