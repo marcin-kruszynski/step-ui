@@ -68,6 +68,7 @@ type destState struct {
 }
 
 type Service struct {
+	mqttBusy    sync.Map // mqttIdentity -> channel closed when the connection is released
 	db          *gorm.DB
 	store       *settings.Store
 	trust       *catrust.Fetcher
@@ -223,9 +224,12 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
 
-	cfg, err := s.loadConfig()
+	cfg, version, err := s.deliveryConfig()
 	if err != nil {
 		return CheckResult{}, err
+	}
+	if !manual && !cfg.Enabled {
+		return CheckResult{}, nil
 	}
 	now := s.now()
 
@@ -272,7 +276,7 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 		default:
 			snap.Active++
 		}
-		snap.Certs = append(snap.Certs, CertStatus{CN: c.CN, Serial: c.Serial, NotAfter: c.NotAfter, DaysLeft: dl, Status: st})
+		snap.Certs = append(snap.Certs, CertStatus{CertID: c.ID, CN: c.CN, Serial: c.Serial, NotAfter: c.NotAfter, DaysLeft: dl, Status: st})
 
 		level, due := levelFor(c.NotAfter, now, cfg.Thresholds)
 		if !due {
@@ -330,15 +334,18 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 			}
 			sctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			out, snapshot, public := forDestination(d, batch, snap, cfg)
-			err := send(sctx, d, s.compose(out, public), s.env(sctx, cfg, d, snapshot))
+			err := s.dispatch(sctx, cfg, version, d, s.compose(out, public), snapshot)
 			cancel()
+			if errors.Is(err, errSettingsChanged) {
+				continue
+			}
+			delivered[d.ID] = err == nil
 			s.recordDest(d.ID, err)
 			if err != nil {
 				log.Printf("alerts: %s (%s) failed: %v", d.Name, d.Type, err)
 				res.Failed++
 			} else {
 				res.Sent++
-				delivered[d.ID] = true
 			}
 		}
 	}
@@ -348,8 +355,10 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 		res.Summary = fmt.Sprintf("Checked %d active certificates; no new alerts.", len(certs))
 	case len(enabled) == 0:
 		res.Summary = fmt.Sprintf("%d alert(s) due, but no destinations are enabled -- nothing sent.", len(items))
+	case len(delivered) == 0:
+		res.Summary = "Alert settings changed before delivery. Pending alerts will be checked again."
 	case res.Sent == 0:
-		res.Summary = fmt.Sprintf("%d alert(s) due, but every destination failed; will retry at the next check.", len(items))
+		res.Summary = fmt.Sprintf("%d alert(s) due, but every attempted delivery failed; will retry at the next check.", len(items))
 	default:
 		res.Summary = fmt.Sprintf("Sent %d alert(s) to %d destination(s)", len(items), res.Sent)
 		if res.Failed > 0 {
@@ -372,7 +381,11 @@ func (s *Service) Check(ctx context.Context, manual bool) (CheckResult, error) {
 			if !waiting[d.ID] {
 				continue
 			}
-			if delivered[d.ID] {
+			ok, attempted := delivered[d.ID]
+			if !attempted {
+				continue
+			}
+			if ok {
 				delete(waiting, d.ID)
 				accepted = true
 				results = append(results, d.Name+": ok")
@@ -506,7 +519,7 @@ func (s *Service) compose(items []Item, cfg Config) Message {
 
 // Test sends a test message to one saved destination.
 func (s *Service) Test(ctx context.Context, id string) error {
-	cfg, err := s.loadConfig()
+	cfg, version, err := s.deliveryConfig()
 	if err != nil {
 		return err
 	}
@@ -525,7 +538,10 @@ func (s *Service) Test(ctx context.Context, id string) error {
 		}
 		sctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		err := send(sctx, d, msg, s.env(sctx, cfg, d, nil))
+		err := s.dispatch(sctx, cfg, version, d, msg, nil)
+		if errors.Is(err, errSettingsChanged) {
+			return err
+		}
 		s.recordDest(d.ID, err)
 		return err
 	}

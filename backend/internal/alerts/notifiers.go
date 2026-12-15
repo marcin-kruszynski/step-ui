@@ -48,6 +48,7 @@ type Message struct {
 
 // CertStatus is one certificate's state, for MQTT's retained status topics.
 type CertStatus struct {
+	CertID   string    `json:"-"`
 	CN       string    `json:"cn"`
 	Serial   string    `json:"serial"`
 	NotAfter time.Time `json:"not_after"`
@@ -371,14 +372,19 @@ func topicName(s string) string {
 	return strings.NewReplacer("/", "_", "+", "_", "#", "_", "*", "_", " ", "_").Replace(s)
 }
 
+func mqttBroker(d Destination) string {
+	broker := d.setting("broker")
+	// paho understands tcp/ssl/tls/ws/wss; accept mqtt/mqtts too.
+	broker = strings.Replace(strings.Replace(broker, "mqtts://", "ssl://", 1), "mqtt://", "tcp://", 1)
+	return broker
+}
+
 func sendMQTT(ctx context.Context, d Destination, msg Message, env sendEnv) error {
 	password, err := env.secret("password")
 	if err != nil {
 		return err
 	}
-	broker := d.setting("broker")
-	// paho understands tcp/ssl/tls/ws/wss; accept mqtt/mqtts too.
-	broker = strings.Replace(strings.Replace(broker, "mqtts://", "ssl://", 1), "mqtt://", "tcp://", 1)
+	broker := mqttBroker(d)
 
 	prefix := strings.Trim(d.setting("topic_prefix"), "/")
 	opts := mqtt.NewClientOptions().

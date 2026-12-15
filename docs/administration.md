@@ -49,6 +49,7 @@ Events include the action, timestamp, serial, expiry and common name when
 available. They omit SANs, CSR contents, keys and audit details. **Hide
 certificate names and step-ui links** removes the common name and link for
 that destination and uses serials in expiry messages and retained MQTT topics.
+For older records without a serial, Step UI uses the inventory ID instead.
 Previously retained MQTT messages remain on the broker until cleared.
 Inventory and local expiry history keep their names.
 
@@ -62,6 +63,9 @@ runs in the background and failures appear on the destination. Events have
 no retries or delivery history. Restarting, saving alert settings or filling
 the 64-event queue can drop pending notifications. Use the audit log for
 the permanent record.
+
+If settings change during an expiry check, pending sends to changed destinations
+wait for the next eligible check. A notification already in transit cannot be recalled.
 
 ## API access
 

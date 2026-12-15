@@ -104,7 +104,7 @@ func TestAsyncNtfyFailureAndPrivacy(t *testing.T) {
 		dest.Settings["hide_names"] = "true"
 		dest.Settings["format"] = "ntfy"
 	}
-	cfg := h.configure(ConfigUpdate{Enabled: true, Thresholds: []int{1}, StepUIURL: "https://admin.test", Destinations: []DestinationUpdate{fail, d}})
+	cfg := h.configure(ConfigUpdate{Enabled: true, TimeZone: "UTC", Thresholds: []int{1}, StepUIURL: "https://admin.test", Destinations: []DestinationUpdate{fail, d}})
 	h.db.OnCertificate = h.svc.Notify
 	h.svc.Start(t.Context())
 	cert := &db.Certificate{ID: "one", CN: "hidden.test", Serial: "123", Status: "active", NotAfter: h.clock}
@@ -175,13 +175,14 @@ func TestPrivateExpiryAndEventSelection(t *testing.T) {
 		t.Fatal("expiry changed")
 	}
 	snap := &Snapshot{Certs: []CertStatus{{CN: "hidden.test", Serial: "42"}}}
-	_, out, _ := forDestination(cfg.Destinations[0], nil, snap, cfg)
+	mqtt := Destination{Type: "mqtt", Settings: map[string]string{"hide_names": "true"}}
+	_, out, _ := forDestination(mqtt, nil, snap, cfg)
 	if out.Certs[0].CN != "Serial 42" || snap.Certs[0].CN != "hidden.test" {
 		t.Fatal("retained MQTT name")
 	}
 }
 
-func TestEventRollbackAndPendingSettingsChange(t *testing.T) {
+func TestEventRollback(t *testing.T) {
 	h := newHarness(t)
 	h.db.OnCertificate = h.svc.Notify
 	first := &db.Certificate{ID: "first", Status: "active"}
@@ -189,7 +190,7 @@ func TestEventRollbackAndPendingSettingsChange(t *testing.T) {
 	if err := h.db.CreateCertificateWithArtifact(first, nil, audit); err != nil {
 		t.Fatal(err)
 	}
-	pending := <-h.svc.events
+	<-h.svc.events
 	// Reusing the audit primary key fails after the inventory insert.
 	second := &db.Certificate{ID: "second", Status: "active"}
 	audit.CertID = second.ID
@@ -200,14 +201,33 @@ func TestEventRollbackAndPendingSettingsChange(t *testing.T) {
 		t.Fatal("rolled-back certificate was stored or notified")
 	}
 
+}
+
+func TestPendingSettingsChange(t *testing.T) {
+	h := newHarness(t)
+	event := db.CertificateEvent{Action: "issued"}
+	h.svc.Notify(event)
+	pending := <-h.svc.events
 	sink := newSink(t)
 	d := webhookDest(sink.srv.URL)
 	d.Settings["notify_issued"] = "true"
-	h.configure(ConfigUpdate{Enabled: true, Thresholds: []int{1}, Destinations: []DestinationUpdate{d}})
-	h.svc.configVersion.Add(1)
+	up := ConfigUpdate{Enabled: true, Thresholds: []int{1}, Destinations: []DestinationUpdate{d}}
+	h.putConfig(up, http.StatusOK)
 	h.svc.deliverEvent(t.Context(), pending)
 	if sink.count() != 0 {
 		t.Fatal("new recipient received a past event")
+	}
+	h.svc.Notify(event)
+	h.svc.deliverEvent(t.Context(), <-h.svc.events)
+	if sink.count() != 1 {
+		t.Fatal("new event missing")
+	}
+	h.svc.Notify(event)
+	up.Thresholds = []int{-1}
+	h.putConfig(up, http.StatusBadRequest)
+	h.svc.deliverEvent(t.Context(), <-h.svc.events)
+	if sink.count() != 2 {
+		t.Fatal("rejected save invalidated queued event")
 	}
 }
 

@@ -48,9 +48,6 @@ func (s *Service) deliverEvent(ctx context.Context, job queuedEvent) {
 	if !ok {
 		return
 	}
-	// Serialize with checks so an MQTT client ID never displaces a check.
-	s.checkMu.Lock()
-	defer s.checkMu.Unlock()
 	s.configMu.Lock()
 	cfg, err := s.loadConfig()
 	s.configMu.Unlock()
@@ -82,8 +79,11 @@ func (s *Service) deliverEvent(ctx context.Context, job queuedEvent) {
 		}
 		msg := Message{Event: &event, Title: "step-ui: " + title, Body: body, Link: link}
 		sendCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		err := send(sendCtx, d, msg, s.env(sendCtx, cfg, d, nil))
+		err := s.dispatch(sendCtx, cfg, job.version, d, msg, nil)
 		cancel()
+		if errors.Is(err, errSettingsChanged) {
+			return
+		}
 		if err != nil {
 			// Upstream errors can echo credentials, URLs or certificate names.
 			err = errors.New("certificate notification failed")
@@ -102,12 +102,22 @@ func forDestination(d Destination, items []Item, snap *Snapshot, cfg Config) ([]
 	cfg.StepUIURL = ""
 	items = slices.Clone(items)
 	for i := range items {
-		items[i].CN = "Serial " + items[i].Serial
+		items[i].CN = privateLabel(items[i].Serial, items[i].CertID)
+	}
+	if d.Type != "mqtt" || d.setting("publish_status") == "false" {
+		return items, nil, cfg
 	}
 	redacted := *snap
 	redacted.Certs = slices.Clone(snap.Certs)
 	for i := range redacted.Certs {
-		redacted.Certs[i].CN = "Serial " + redacted.Certs[i].Serial
+		redacted.Certs[i].CN = privateLabel(redacted.Certs[i].Serial, redacted.Certs[i].CertID)
 	}
 	return items, &redacted, cfg
+}
+
+func privateLabel(serial, id string) string {
+	if serial != "" {
+		return "Serial " + serial
+	}
+	return "Certificate " + id
 }
