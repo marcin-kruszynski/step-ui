@@ -9,12 +9,18 @@ import (
 
 func TestSecretFiles(t *testing.T) {
 	t.Setenv("BUNDLED_CA_CONNECTION", "")
-	path := filepath.Join(t.TempDir(), "private-path")
+	dir := t.TempDir()
 	const secret = "  test\nvalue "
-	if err := os.WriteFile(path, []byte(secret+"\r\n\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"PROVISIONER_PASSWORD", "API_AUTH_TOKEN", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET"} {
+	for name, contents := range map[string]string{
+		"PROVISIONER_PASSWORD":   "provisioner",
+		"API_AUTH_TOKEN":         secret + "\r\n\n",
+		"INITIAL_ADMIN_PASSWORD": "admin",
+		"OIDC_CLIENT_SECRET":     "oidc",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv(name, "")
 		t.Setenv(name+"_FILE", path)
 	}
@@ -23,13 +29,16 @@ func TestSecretFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ProvisionerPassword != secret || cfg.APIAuthToken != secret || cfg.InitialAdminPassword != secret || cfg.OIDCClientSecret != secret || cfg.SettingsKeyFile != "key-path" {
+	if cfg.ProvisionerPassword != "provisioner" || cfg.APIAuthToken != secret ||
+		cfg.InitialAdminPassword != "admin" || cfg.OIDCClientSecret != "oidc" ||
+		cfg.SettingsKeyFile != "key-path" {
 		t.Fatal("incorrect file configuration")
 	}
 
-	t.Setenv("PROVISIONER_PASSWORD_FILE", path+".missing")
+	path := filepath.Join(dir, "private-path")
+	t.Setenv("PROVISIONER_PASSWORD_FILE", path)
 	t.Setenv("BUNDLED_CA_CONNECTION", "connection.json")
-	t.Setenv("API_AUTH_TOKEN_FILE", path+".missing")
+	t.Setenv("API_AUTH_TOKEN_FILE", path)
 	t.Setenv("API_AUTH_TOKEN", "direct")
 	cfg, err = Load()
 	if err != nil || cfg.APIAuthToken != "direct" {
@@ -38,7 +47,7 @@ func TestSecretFiles(t *testing.T) {
 	t.Setenv("API_AUTH_TOKEN", "")
 	for _, contents := range []string{"missing", "", "\r\n"} {
 		if contents != "missing" {
-			if err := os.WriteFile(path+".missing", []byte(contents), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
