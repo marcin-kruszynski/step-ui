@@ -400,11 +400,14 @@ func sendMQTT(ctx context.Context, d Destination, msg Message, env sendEnv) erro
 		SetCleanSession(true)
 	client := mqtt.NewClient(opts)
 	tok := client.Connect()
+	// Errors end up in the history and in API responses, so never print the
+	// broker URL as saved: an older setting may still contain credentials.
+	shown := redactBroker(broker)
 	if !tok.WaitTimeout(15 * time.Second) {
-		return fmt.Errorf("mqtt: timed out connecting to %s", broker)
+		return fmt.Errorf("mqtt: timed out connecting to %s", shown)
 	}
 	if err := tok.Error(); err != nil {
-		return fmt.Errorf("mqtt: connecting to %s: %w", broker, err)
+		return fmt.Errorf("mqtt: connecting to %s: %s", shown, strings.ReplaceAll(err.Error(), broker, shown))
 	}
 	defer client.Disconnect(250)
 
