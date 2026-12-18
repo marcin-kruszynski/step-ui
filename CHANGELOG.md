@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.0 — 2026-12-18
+
+### Deployment and upgrades
+
+- **Check your launch flags.** On Linux, macOS and Windows, `--lan` now enables LAN access without automatically enabling HTTPS. Use `--lan --https` to keep LAN HTTPS, or `--loopback` for local access. Launching without mode flags reuses the saved configuration. Switching modes removes deselected optional containers but keeps their volumes. LAN HTTP supports local accounts with separate session cookies and sends credentials in clear text. Use HTTPS for network SSO and one-time terminal downloads. [PR #21](https://github.com/marcin-kruszynski/step-ui/pull/21)
+- Administrators can check the managed Caddy certificate in **Settings → HTTPS certificate** and choose the CA default, the known maximum or a custom lifetime. The bundled CA defaults to its provisioner maximum. Step UI keeps the current certificate until it verifies a replacement and can fall back to the CA default at initial issuance or renewal.
+- Docker secrets can supply the existing CA provisioner password, shared API token, initial admin password and legacy OIDC client secret via `*_FILE`. Nonempty direct values take precedence. Mount the same API token in both services and recreate them together when rotating it. Keep the existing settings encryption key. Unreadable or empty secret files stop backend startup or cause the frontend to return HTTP 500 without issuing a browser ticket. [Deployment guide](https://github.com/marcin-kruszynski/step-ui/blob/v3.1.0/docs/deployment.md#docker-compose-secrets) · [PR #24](https://github.com/marcin-kruszynski/step-ui/pull/24)
+
+### Certificate alerts
+
+- Opt in per destination, including ntfy webhooks, to notifications when Step UI issues a certificate, signs a CSR, renews or revokes a certificate. All four events default to off. Renewals send one event. Delivery runs after changes are committed, without retries or delivery history. Use the final webhook URL because event-enabled destinations reject redirects. [Alerts guide](https://github.com/marcin-kruszynski/step-ui/blob/v3.1.0/docs/administration.md#certificate-events-and-ntfy) · [PR #25](https://github.com/marcin-kruszynski/step-ui/pull/25)
+- Expiry checks revalidate pending deliveries after settings changes. MQTT sends sharing a broker and client ID no longer disconnect each other. Hiding names and links uses inventory IDs for older records without serials. Previously retained MQTT messages remain on the broker. Webhook errors omit URLs and response bodies.
+
+[Compare v3.0.0 to v3.1.0](https://github.com/marcin-kruszynski/step-ui/compare/v3.0.0...v3.1.0)
+
 ## 3.0.0 — 2026-12-11
 
 Step UI began in October 2025. While the upstream project was quiet, users kept running it, finding bugs and developing features of their own. This first tagged upstream release brings that work back together. You can now start a CA from scratch, give your team access, and take a certificate from first issuance through delivery, expiry alerts, rotation and revocation in one place.
