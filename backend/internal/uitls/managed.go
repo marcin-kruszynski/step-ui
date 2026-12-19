@@ -109,7 +109,7 @@ func Start(ctx context.Context, dir, host string, client *step.StepClient, trust
 		}
 	}
 	m.issue = func(ctx context.Context, days int) ([]byte, error) {
-		bundle, err := client.IssueCertificateContext(ctx, host, []string{host}, days, keyType)
+		bundle, err := client.IssueCertificate(ctx, host, []string{host}, days, keyType)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +197,8 @@ func (m *Manager) replace(ctx context.Context) error {
 	days := m.effectiveDays(policy.Days)
 	data, leaf, err := m.issueVerified(ctx, days)
 	var preferenceError error
-	if err != nil && days > 0 && allowFallback && ctx.Err() == nil {
+	var denied *step.ValidityError
+	if days > 0 && allowFallback && ctx.Err() == nil && errors.As(err, &denied) {
 		// Keep the panel reachable if the CA no longer accepts the configured validity.
 		preferenceError = err
 		data, leaf, err = m.issueVerified(ctx, 0)

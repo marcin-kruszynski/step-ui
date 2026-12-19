@@ -8,7 +8,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -67,146 +66,82 @@ func keyArguments(keyType string) ([]string, error) {
 	}
 }
 
-func (s *StepClient) IssueCertificate(cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
-	return s.IssueCertificateContext(context.Background(), cn, sans, notAfterDays, keyType)
+// Each CA operation shares one deadline across root, token and the final command.
+const operationTimeout = time.Minute
+
+// authorization returns the common flags for the final CA command.
+func (s *StepClient) authorization(ctx context.Context, dir, subject string, sans []string, revoke bool) ([]string, error) {
+	rootPath := filepath.Join(dir, "root.crt")
+	rootArgs := []string{"ca", "root", rootPath, "--ca-url", s.CAURL}
+	if s.CARootFingerprint != "" {
+		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
+	}
+	if _, err := runStep(ctx, rootArgs...); err != nil {
+		return nil, err
+	}
+
+	passwordFile := filepath.Join(dir, "password.txt")
+	if err := os.WriteFile(passwordFile, []byte(s.ProvisionerPassword), 0600); err != nil {
+		return nil, fmt.Errorf("failed to write password file: %w", err)
+	}
+	defer os.Remove(passwordFile)
+
+	args := []string{
+		"ca", "token", subject,
+		"--ca-url", s.CAURL, "--root", rootPath,
+		"--provisioner", s.ProvisionerName, "--provisioner-password-file", passwordFile,
+	}
+	if revoke {
+		args = append(args, "--revoke")
+	}
+	for _, san := range sans {
+		args = append(args, "--san", san)
+	}
+	output, err := runStep(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	// The CLI may print informational text before the JWT.
+	for _, line := range strings.Split(string(output), "\n") {
+		if token := strings.TrimSpace(line); strings.HasPrefix(token, "ey") {
+			return []string{"--token", token, "--ca-url", s.CAURL, "--root", rootPath}, nil
+		}
+	}
+	return nil, fmt.Errorf("failed to extract JWT token from step ca token output")
 }
 
-func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
+func (s *StepClient) IssueCertificate(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
 
 	keyArgs, err := keyArguments(keyType)
 	if err != nil {
 		return nil, err
 	}
-
-	// Create temporary directory for certificate files
-	tempDir, err := os.MkdirTemp("", "step-cert-*")
+	dir, err := os.MkdirTemp("", "step-cert-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tempDir)
+	defer os.RemoveAll(dir)
 
-	certPath := filepath.Join(tempDir, "cert.crt")
-	keyPath := filepath.Join(tempDir, "cert.key")
-	passwordFile := filepath.Join(tempDir, "password.txt")
-	rootPath := filepath.Join(tempDir, "root.crt")
-
-	// Write password to file
-	if err := os.WriteFile(passwordFile, []byte(s.ProvisionerPassword), 0600); err != nil {
-		return nil, fmt.Errorf("failed to write password file: %w", err)
-	}
-
-	// Download root certificate
-	rootArgs := []string{
-		"ca", "root",
-		rootPath,
-		"--ca-url", s.CAURL,
-	}
-	if s.CARootFingerprint != "" {
-		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
-	}
-	rootCmd := exec.CommandContext(ctx, "step", rootArgs...)
-	rootOutput, err := rootCmd.CombinedOutput()
+	auth, err := s.authorization(ctx, dir, cn, sans, false)
 	if err != nil {
-		return nil, fmt.Errorf("step root command failed: %s, error: %w", string(rootOutput), err)
+		return nil, err
 	}
-
-	// First, generate a token
-	// Note: --not-after for token is token validity (default 5m), not certificate validity
-	tokenArgs := []string{
-		"ca", "token",
-		cn,
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-		"--provisioner", s.ProvisionerName,
-		"--provisioner-password-file", passwordFile,
-	}
-
-	// Add SANs to token command if provided
-	for _, san := range sans {
-		tokenArgs = append(tokenArgs, "--san", san)
-	}
-
-	// Execute token command
-	tokenCmd := exec.CommandContext(ctx, "step", tokenArgs...)
-	tokenOutput, err := tokenCmd.CombinedOutput()
+	certPath := filepath.Join(dir, "cert.crt")
+	keyPath := filepath.Join(dir, "cert.key")
+	args := []string{"ca", "certificate", cn, certPath, keyPath}
+	args = append(args, auth...)
+	args = append(args, keyArgs...)
+	bundle, err := s.sign(ctx, args, certPath, notAfterDays)
 	if err != nil {
-		return nil, fmt.Errorf("step token command failed: %w", err)
+		return nil, err
 	}
-
-	// Extract JWT token from output (it's the line starting with "ey")
-	// The step CLI outputs colored/formatted text before the actual token
-	token := ""
-	for _, line := range strings.Split(string(tokenOutput), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "ey") {
-			token = trimmed
-			break
-		}
-	}
-
-	if token == "" {
-		return nil, fmt.Errorf("failed to extract JWT token from step ca token output")
-	}
-
-	// Now use the token to issue certificate
-	certArgs := []string{
-		"ca", "certificate",
-		cn,
-		certPath,
-		keyPath,
-		"--token", token,
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-	}
-
-	if notAfterDays > 0 {
-		certArgs = append(certArgs, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
-	}
-
-	certArgs = append(certArgs, keyArgs...)
-
-	// Execute certificate command
-	cmd := exec.CommandContext(ctx, "step", certArgs...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, signingError(output, err, notAfterDays)
-	}
-
-	// Read certificate and key files
-	certPEM, err := os.ReadFile(certPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read cert file: %w", err)
-	}
-
-	keyPEM, err := os.ReadFile(keyPath)
+	bundle.KeyPEM, err = os.ReadFile(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read key file: %w", err)
 	}
-
-	// step returns the leaf followed by its intermediate chain.
-	// Split them so the download bundle has conventional semantics:
-	// cert.pem = leaf, chain.pem = intermediates, fullchain.pem = both.
-	leafPEM, chainPEM, err := splitCertificateChain(certPEM)
-	if err != nil {
-		return nil, fmt.Errorf("failed to split certificate chain: %w", err)
-	}
-
-	fullChainPEM := append(append([]byte{}, leafPEM...), chainPEM...)
-
-	// Extract serial number and expiry from certificate
-	serial, notAfter, err := s.parseCertificate(certPEM)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse certificate: %w", err)
-	}
-
-	return &CertBundle{
-		CertPEM:      leafPEM,
-		KeyPEM:       keyPEM,
-		ChainPEM:     chainPEM,
-		FullChainPEM: fullChainPEM,
-		Serial:       serial,
-		NotAfter:     notAfter,
-	}, nil
+	return bundle, nil
 }
 
 // CSRInputError identifies a request the caller can correct before signing.
@@ -214,7 +149,10 @@ type CSRInputError string
 
 func (e CSRInputError) Error() string { return string(e) }
 
-func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, error) {
+func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays int) (*CertBundle, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
 	block, _ := pem.Decode([]byte(csrPEM))
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
 		return nil, CSRInputError("Upload or paste a PEM-encoded CSR beginning with -----BEGIN CERTIFICATE REQUEST-----.")
@@ -252,88 +190,27 @@ func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, erro
 
 	csrPath := filepath.Join(tempDir, "csr.pem")
 	certPath := filepath.Join(tempDir, "cert.crt")
-	passwordFile := filepath.Join(tempDir, "password.txt")
-	rootPath := filepath.Join(tempDir, "root.crt")
-
-	// Write CSR to file
 	if err := os.WriteFile(csrPath, []byte(csrPEM), 0644); err != nil {
 		return nil, fmt.Errorf("failed to write CSR file: %w", err)
 	}
-
-	// Write password to file
-	if err := os.WriteFile(passwordFile, []byte(s.ProvisionerPassword), 0600); err != nil {
-		return nil, fmt.Errorf("failed to write password file: %w", err)
-	}
-
-	// Download root certificate
-	rootArgs := []string{
-		"ca", "root",
-		rootPath,
-		"--ca-url", s.CAURL,
-	}
-	if s.CARootFingerprint != "" {
-		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
-	}
-	rootCmd := exec.Command("step", rootArgs...)
-	rootOutput, err := rootCmd.CombinedOutput()
+	auth, err := s.authorization(ctx, tempDir, cn, sans, false)
 	if err != nil {
-		return nil, fmt.Errorf("step root command failed: %s, error: %w", string(rootOutput), err)
+		return nil, err
 	}
-
-	// Generate an issuance token whose subject matches the CSR CommonName.
-	// Note: --not-after for token is token validity (default 5m), not certificate validity.
-	tokenArgs := []string{
-		"ca", "token",
-		cn,
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-		"--provisioner", s.ProvisionerName,
-		"--provisioner-password-file", passwordFile,
-	}
-	for _, san := range sans {
-		tokenArgs = append(tokenArgs, "--san", san)
-	}
-
-	// Execute token command
-	tokenCmd := exec.Command("step", tokenArgs...)
-	tokenOutput, err := tokenCmd.CombinedOutput()
+	args := []string{"ca", "sign", csrPath, certPath}
+	bundle, err := s.sign(ctx, append(args, auth...), certPath, notAfterDays)
 	if err != nil {
-		return nil, fmt.Errorf("step token command failed: %w", err)
+		return nil, err
 	}
+	bundle.CN, bundle.SANs = cn, sans
+	return bundle, nil
+}
 
-	// Extract the JWT from step output. The CLI may emit informational or
-	// formatted text in addition to the token.
-	token := ""
-	for _, line := range strings.Split(string(tokenOutput), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "ey") {
-			token = trimmed
-			break
-		}
-	}
-
-	if token == "" {
-		return nil, fmt.Errorf("failed to extract JWT token from step ca token output")
-	}
-
-	// Now use the token to sign CSR
-	args := []string{
-		"ca", "sign",
-		csrPath,
-		certPath,
-		"--token", token,
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-	}
-
+func (s *StepClient) sign(ctx context.Context, args []string, certPath string, notAfterDays int) (*CertBundle, error) {
 	if notAfterDays > 0 {
 		args = append(args, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
 	}
-
-	// Execute step command
-	cmd := exec.Command("step", args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
+	if output, err := runStep(ctx, args...); err != nil {
 		return nil, signingError(output, err, notAfterDays)
 	}
 
@@ -365,13 +242,14 @@ func (s *StepClient) SignCSR(csrPEM string, notAfterDays int) (*CertBundle, erro
 		FullChainPEM: fullChainPEM,
 		Serial:       serial,
 		NotAfter:     notAfter,
-		CN:           cn,
-		SANs:         sans,
 	}, nil
 }
 
 // RevokeCertificate revokes a certificate at the CA.
-func (s *StepClient) RevokeCertificate(serial string) error {
+func (s *StepClient) RevokeCertificate(ctx context.Context, serial string) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
 	if serial == "" {
 		return fmt.Errorf("cannot revoke: no serial number on record for this certificate")
 	}
@@ -382,71 +260,26 @@ func (s *StepClient) RevokeCertificate(serial string) error {
 	}
 	defer os.RemoveAll(tempDir)
 
-	passwordFile := filepath.Join(tempDir, "password.txt")
-	rootPath := filepath.Join(tempDir, "root.crt")
-
-	if err := os.WriteFile(passwordFile, []byte(s.ProvisionerPassword), 0600); err != nil {
-		return fmt.Errorf("failed to write password file: %w", err)
-	}
-
-	// Download root certificate
-	rootArgs := []string{"ca", "root", rootPath, "--ca-url", s.CAURL}
-	if s.CARootFingerprint != "" {
-		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
-	}
-	if output, err := exec.Command("step", rootArgs...).CombinedOutput(); err != nil {
-		return fmt.Errorf("step root command failed: %s, error: %w", string(output), err)
-	}
-
-	// Generate a revocation token
-	tokenArgs := []string{
-		"ca", "token",
-		serial,
-		"--revoke",
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-		"--provisioner", s.ProvisionerName,
-		"--provisioner-password-file", passwordFile,
-	}
-	tokenOutput, err := exec.Command("step", tokenArgs...).CombinedOutput()
+	auth, err := s.authorization(ctx, tempDir, serial, nil, true)
 	if err != nil {
-		return fmt.Errorf("step token command failed: %w", err)
+		return err
 	}
-
-	// The step CLI may print formatted text before the token; the JWT is the
-	// line starting with "ey".
-	token := ""
-	for _, line := range strings.Split(string(tokenOutput), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "ey") {
-			token = trimmed
-			break
-		}
-	}
-	if token == "" {
-		return fmt.Errorf("failed to extract JWT token from step ca token output")
-	}
-
-	// Revoke using the token
-	args := []string{
-		"ca", "revoke",
-		serial,
-		"--token", token,
-		"--ca-url", s.CAURL,
-		"--root", rootPath,
-	}
-	if output, err := exec.Command("step", args...).CombinedOutput(); err != nil {
+	args := []string{"ca", "revoke", serial}
+	output, err := runStep(ctx, append(args, auth...)...)
+	if err != nil {
 		// A retry after a successful CA call may find the local write unfinished.
 		confirmed := fmt.Sprintf("certificate with serial number '%s' is already revoked", serial)
 		if !strings.Contains(string(output), confirmed) {
-			return fmt.Errorf("step revoke failed: %s, error: %w", string(output), err)
+			return err
 		}
 	}
-
 	return nil
 }
 
-func (s *StepClient) CreatePFX(certPEM, keyPEM, chainPEM, password string) ([]byte, error) {
+func (s *StepClient) CreatePFX(ctx context.Context, certPEM, keyPEM, chainPEM, password string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
 	// Create temporary directory
 	tempDir, err := os.MkdirTemp("", "step-pfx-*")
 	if err != nil {
@@ -487,11 +320,8 @@ func (s *StepClient) CreatePFX(certPEM, keyPEM, chainPEM, password string) ([]by
 		args = append(args, "--ca", chainPath)
 	}
 
-	// Execute step command
-	cmd := exec.Command("step", args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("step p12 command failed: %s, error: %w", string(output), err)
+	if _, err := runStep(ctx, args...); err != nil {
+		return nil, err
 	}
 
 	// Read PFX file
@@ -549,7 +379,10 @@ func (s *StepClient) parseCertificate(certPEM []byte) (string, time.Time, error)
 	return cert.SerialNumber.String(), cert.NotAfter, nil
 }
 
-func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfxPassword string) ([]byte, error) {
+func (s *StepClient) CreateDownloadBundle(ctx context.Context, bundle *CertBundle, format string, pfxPassword string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	zipWriter := zip.NewWriter(&buf)
 
@@ -573,7 +406,7 @@ func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfx
 
 	// Add PFX if requested
 	if format == "pfx" && len(bundle.KeyPEM) > 0 {
-		pfxData, err := s.CreatePFX(string(bundle.CertPEM), string(bundle.KeyPEM), string(bundle.ChainPEM), pfxPassword)
+		pfxData, err := s.CreatePFX(ctx, string(bundle.CertPEM), string(bundle.KeyPEM), string(bundle.ChainPEM), pfxPassword)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create PFX: %w", err)
 		}
