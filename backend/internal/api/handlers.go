@@ -108,6 +108,7 @@ type DownloadResponse struct {
 func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 	max := h.stepClient.MaxDuration
 	if max > 0 && days > int(max/(24*time.Hour)) {
+		c.Set("certificateFailureReason", "validity")
 		limit := step.FormatValidity(max)
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Requested %d days. The CA allows up to %s. Choose CA default or a shorter validity period.", days, limit)})
 		return false
@@ -115,23 +116,26 @@ func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 	return true
 }
 
-func signingFailure(c *gin.Context, err error, action string) {
+func signingFailure(c *gin.Context, err error, reason string) {
 	var input step.CSRInputError
 	if errors.As(err, &input) {
+		c.Set("certificateFailureReason", "invalid_csr")
 		c.JSON(http.StatusBadRequest, gin.H{"error": input.Error()})
 		return
 	}
 	var denied *step.ValidityError
 	if errors.As(err, &denied) {
+		c.Set("certificateFailureReason", "validity")
 		c.JSON(http.StatusBadRequest, gin.H{"error": denied.Error()})
 		return
 	}
-	log.Printf("Failed to %s: %v", action, err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to %s: %v", action, err)})
+	c.Set("certificateFailureReason", reason)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": failureReasons[reason]})
 }
 
 // IssueCertificate issues a new certificate
 func (h *Handlers) IssueCertificate(c *gin.Context) {
+	defer h.auditCertificateFailure(c, "issue_failed")
 	var req IssueRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -174,7 +178,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	// A parsed leaf means issuance succeeded, even if step could not provide the key.
 	bundle, deliveryErr := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	if bundle == nil {
-		signingFailure(c, deliveryErr, "issue certificate")
+		signingFailure(c, deliveryErr, "ca_issue")
 		return
 	}
 
@@ -220,16 +224,16 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		cert.KeyDelivery = "failed"
 		action = "delivery_failed"
 		details = "Private key bundle unavailable for serial " + cert.Serial + ", stage: " + step.DeliveryStage(deliveryErr)
+		if renewedFrom != "" {
+			details += ", previous certificate ID: " + renewedFrom
+		}
 	} else {
 		cert.KeyDelivery = "prepared"
 		action = "issued"
 		if renewedFrom != "" {
 			action = "renewed"
+			details = "Previous certificate ID: " + renewedFrom
 		}
-		details = fmt.Sprintf("CN: %s, SANs: %v", req.CN, req.SANs)
-	}
-	if renewedFrom != "" {
-		details += ", previous certificate ID: " + renewedFrom
 	}
 	auditEvent := &db.AuditEvent{
 		CertID:    certID,
@@ -247,13 +251,13 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		return
 	}
 
+	// The transaction recorded the outcome, including any delivery failure.
+	c.Set("certificateAuditRecorded", true)
 	response := certificateResponse(*cert, db.ArtifactAvailability{
 		HasCertificate: artifact != nil,
 		HasChain:       artifact != nil && artifact.ChainPEM != "",
 	})
 	if deliveryErr != nil {
-		// The audit middleware must not record a second failure after this commit.
-		c.Set("certificateAuditRecorded", true)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":        "delivery_failed",
 			"certificate": response,
@@ -281,6 +285,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 
 // SignCSR signs a certificate signing request
 func (h *Handlers) SignCSR(c *gin.Context) {
+	defer h.auditCertificateFailure(c, "sign_failed")
 	var req SignCSRRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -293,7 +298,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	// Sign CSR using step CLI
 	bundle, err := h.stepClient.SignCSR(req.CSRPEM, req.NotAfterDays)
 	if err != nil {
-		signingFailure(c, err, "sign CSR")
+		signingFailure(c, err, "ca_sign")
 		return
 	}
 
@@ -336,13 +341,14 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		CertID:    certID,
 		Who:       cert.OwnerUser,
 		Action:    "signed_csr",
-		Details:   fmt.Sprintf("CN: %s", cn),
 		Timestamp: time.Now(),
 	}
 	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
 		return
 	}
+
+	c.Set("certificateAuditRecorded", true)
 
 	// Return certificate info
 	response := CertResponse{
@@ -428,12 +434,9 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 
 // RenewCertificate renews a certificate
 func (h *Handlers) RenewCertificate(c *gin.Context) {
-	certID := c.Param("id")
-
-	// Get existing certificate
-	cert, err := h.db.GetCertificate(certID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+	defer h.auditCertificateFailure(c, "renew_failed")
+	cert := h.certificateForOperation(c)
+	if cert == nil {
 		return
 	}
 
@@ -480,12 +483,9 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 
 // RevokeCertificate revokes a certificate
 func (h *Handlers) RevokeCertificate(c *gin.Context) {
-	certID := c.Param("id")
-
-	// Get certificate
-	cert, err := h.db.GetCertificate(certID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+	defer h.auditCertificateFailure(c, "revoke_failed")
+	cert := h.certificateForOperation(c)
+	if cert == nil {
 		return
 	}
 
@@ -496,17 +496,20 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 	// Certificates issued before serial numbers were recorded can't be revoked
 	// by serial; say so rather than silently marking them revoked.
 	if cert.Serial == "" {
+		c.Set("certificateFailureReason", "serial")
 		c.JSON(http.StatusConflict, gin.H{"error": "No serial number on record for this certificate (issued before serial tracking); revoke it with the step CLI instead"})
 		return
 	}
 
 	serial, err := h.db.RevocationSerial(cert)
 	if err != nil {
+		c.Set("certificateFailureReason", "serial")
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
 	if err := h.stepClient.RevokeCertificate(serial); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("CA revocation failed: %v", err)})
+		c.Set("certificateFailureReason", "ca_revoke")
+		c.JSON(http.StatusBadGateway, gin.H{"error": failureReasons["ca_revoke"]})
 		return
 	}
 	if err := h.db.ConfirmRevocation(cert, administratorName(c)); err != nil {
@@ -514,6 +517,7 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
+	c.Set("certificateAuditRecorded", true)
 	c.JSON(http.StatusOK, gin.H{"message": "Certificate revoked successfully"})
 }
 

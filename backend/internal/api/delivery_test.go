@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"step-ca-webui/internal/auth"
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/step"
 )
@@ -40,6 +42,7 @@ type deliveryResponse struct {
 type deliveryTest struct {
 	*Handlers
 	router        *gin.Engine
+	cookie        *http.Cookie
 	recorded      bool
 	notifications []string
 	calls         string
@@ -76,13 +79,22 @@ func setupDelivery(t *testing.T) *deliveryTest {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Use a real session so the deferred failure audit runs on these routes.
+	admin := db.AdminUser{Username: "operator", Role: db.RoleAdmin}
+	if err := database.DB.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.CreateSession(database.DB, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		_ = sql.Close()
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Error(err)
 		}
-		for _, marker := range []string{"PRIVATE KEY-----", "test-export", "test-provisioner", "test-pfx", "privkey.pem", "cert.p12", "sensitive diagnostic", dir} {
+		for _, marker := range []string{token, "eyTest", "PRIVATE KEY-----", "test-export", "test-provisioner", "test-pfx", "privkey.pem", "cert.p12", "sensitive diagnostic", dir} {
 			if bytes.Contains(data, []byte(marker)) {
 				t.Error("private material or bundle found in inventory database")
 			}
@@ -128,9 +140,10 @@ esac
 	h := NewHandlers(database, &step.StepClient{ProvisionerPassword: "test-provisioner"})
 	h.terminal = newTerminalDownloads(time.Minute)
 	r := gin.New()
-	f := &deliveryTest{Handlers: h, router: r, calls: os.Getenv("CALLS")}
+	f := &deliveryTest{Handlers: h, router: r, calls: os.Getenv("CALLS"),
+		cookie: &http.Cookie{Name: sessionCookieName, Value: token}}
 	database.OnCertificate = func(event db.CertificateEvent) { f.notifications = append(f.notifications, event.Action) }
-	r.Use(func(c *gin.Context) { c.Next(); f.recorded = c.GetBool("certificateAuditRecorded") })
+	r.Use(h.RequireAdmin(), func(c *gin.Context) { c.Next(); f.recorded = c.GetBool("certificateAuditRecorded") })
 	r.POST("/issue", h.IssueCertificate)
 	r.POST("/:id/renew", h.RenewCertificate)
 	r.POST("/:id/revoke", h.RevokeCertificate)
@@ -143,7 +156,9 @@ esac
 func (f *deliveryTest) request(t *testing.T, method, path, body string, status int) deliveryResponse {
 	t.Helper()
 	w := httptest.NewRecorder()
-	f.router.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.AddCookie(f.cookie)
+	f.router.ServeHTTP(w, req)
 	if w.Code != status || strings.Contains(w.Body.String(), "test-export") || strings.Contains(w.Body.String(), "sensitive diagnostic") {
 		t.Fatalf("%s %s: unexpected response or leaked diagnostic (HTTP %d)", method, path, w.Code)
 	}
@@ -167,17 +182,26 @@ func (f *deliveryTest) checkFailureAudit(t *testing.T, certID, stage, previousID
 	if previousID != "" {
 		want += ", previous certificate ID: " + previousID
 	}
-	if err != nil || len(events) != 1 || events[0].CertID != certID || events[0].Action != "delivery_failed" || events[0].Details != want {
+	if err != nil || len(events) != 1 || events[0].Who != "operator" || events[0].CertID != certID || events[0].Action != "delivery_failed" || events[0].Details != want {
 		t.Fatal("expected a single delivery failure with only the serial, stage and optional previous ID")
+	}
+	entry := publicAuditEntry(events[0])
+	reasons := map[string]string{"key_read": "Could not read a matching private key", "pfx_create": "Could not create PFX"}
+	if entry.Result != "failure" || entry.Reason != reasons[stage] {
+		t.Fatal("missing or unsafe delivery failure reason")
 	}
 }
 
 func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
-	for _, path := range []string{"/issue", "/original/renew"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct{ path, failure, stage string }{
+		{"/issue", "pfx", "pfx_create"},
+		{"/original/renew", "pfx", "pfx_create"},
+		{"/original/renew", "missing", "key_read"},
+	} {
+		t.Run(tc.path+"/"+tc.failure, func(t *testing.T) {
 			f := setupDelivery(t)
 			previousID := ""
-			if path != "/issue" {
+			if tc.path != "/issue" {
 				previousID = "original"
 				original := db.Certificate{
 					ID: previousID, CN: "old.test", SANs: "[]", KeyStrategy: "server",
@@ -187,8 +211,8 @@ func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			t.Setenv("FAIL_AT", "pfx")
-			result := f.request(t, "POST", path, deliveryRequest, 500)
+			t.Setenv("FAIL_AT", tc.failure)
+			result := f.request(t, "POST", tc.path, deliveryRequest, 500)
 			cert := result.Certificate
 			if result.Code != "delivery_failed" || result.Download != nil || len(f.terminal.pending) != 0 {
 				t.Fatal("unexpected response or terminal ticket after failure")
@@ -196,7 +220,7 @@ func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 			if cert.ID == "" || cert.ID == "original" || cert.Serial != "123456" || cert.Status != "active" || cert.KeyDelivery != "failed" || !cert.HasRetainedCertificate {
 				t.Fatal("unexpected certificate after delivery failure")
 			}
-			f.checkFailureAudit(t, cert.ID, "pfx_create", previousID)
+			f.checkFailureAudit(t, cert.ID, tc.stage, previousID)
 			if previousID != "" {
 				original, err := f.db.GetCertificate(previousID)
 				if err != nil || original.Serial != "11" || original.Status != "active" || original.KeyDelivery != "" {
@@ -293,6 +317,10 @@ func TestDeliveryAuditRollback(t *testing.T) {
 	if err != nil || len(artifacts) != 0 {
 		t.Fatal("artifact survived rollback")
 	}
+	events, err := f.db.GetAuditEvents("", 10)
+	if err != nil || len(events) != 1 || events[0].Action != "issue_failed" || events[0].Details != "inventory" || events[0].CertID != "" {
+		t.Fatal("rollback should leave only the failed inventory attempt")
+	}
 }
 
 func TestDeliveryPreparedWithTerminalFallback(t *testing.T) {
@@ -332,6 +360,12 @@ func TestDeliveryPreparedWithTerminalFallback(t *testing.T) {
 			(format == "pfx" && (files["cert.p12"] != "test-pfx" || files["privkey.pem"] != "")) {
 			t.Errorf("wrong %s contents", format)
 		}
+	}
+	var events []db.AuditEvent
+	if err := f.db.DB.Order("id").Find(&events).Error; err != nil || len(events) != 2 ||
+		events[0].Action != "issued" || events[0].Details != "" || events[1].Action != "renewed" ||
+		events[1].Details != "Previous certificate ID: "+events[0].CertID || events[1].CertID != result.Certificate.ID {
+		t.Fatal("expected exactly one issuance and one renewal without request data")
 	}
 	if strings.Join(f.notifications, ",") != "issued,renewed" {
 		t.Fatal("missing issuance or renewal notification")
