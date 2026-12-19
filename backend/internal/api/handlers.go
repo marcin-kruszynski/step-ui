@@ -220,7 +220,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	if deliveryErr != nil {
 		cert.KeyDelivery = "failed"
 		action = "delivery_failed"
-		details = "Private key bundle unavailable for serial " + cert.Serial
+		details = "Private key bundle unavailable for serial " + cert.Serial + ", stage: " + step.DeliveryStage(deliveryErr)
 	} else {
 		cert.KeyDelivery = "prepared"
 		action = "issued"

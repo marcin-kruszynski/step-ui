@@ -82,7 +82,7 @@ func setupDelivery(t *testing.T) *deliveryTest {
 		if err != nil {
 			t.Error(err)
 		}
-		for _, marker := range []string{"PRIVATE KEY-----", "test-export", "test-provisioner", "test-pfx", "privkey.pem", "cert.p12"} {
+		for _, marker := range []string{"PRIVATE KEY-----", "test-export", "test-provisioner", "test-pfx", "privkey.pem", "cert.p12", "sensitive diagnostic", dir} {
 			if bytes.Contains(data, []byte(marker)) {
 				t.Error("private material or bundle found in inventory database")
 			}
@@ -157,14 +157,30 @@ func (f *deliveryTest) request(t *testing.T, method, path, body string, status i
 	return result
 }
 
+func (f *deliveryTest) checkFailureAudit(t *testing.T, certID, stage, previousID string) {
+	t.Helper()
+	if !f.recorded || len(f.notifications) != 0 {
+		t.Fatal("missing failure marker or unexpected success notification")
+	}
+	events, err := f.db.GetAuditEvents("", 10)
+	want := "Private key bundle unavailable for serial 123456, stage: " + stage
+	if previousID != "" {
+		want += ", previous certificate ID: " + previousID
+	}
+	if err != nil || len(events) != 1 || events[0].CertID != certID || events[0].Action != "delivery_failed" || events[0].Details != want {
+		t.Fatal("expected a single delivery failure with only the serial, stage and optional previous ID")
+	}
+}
+
 func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 	for _, path := range []string{"/issue", "/original/renew"} {
 		t.Run(path, func(t *testing.T) {
 			f := setupDelivery(t)
-			renew := path != "/issue"
-			if renew {
+			previousID := ""
+			if path != "/issue" {
+				previousID = "original"
 				original := db.Certificate{
-					ID: "original", CN: "old.test", SANs: "[]", KeyStrategy: "server",
+					ID: previousID, CN: "old.test", SANs: "[]", KeyStrategy: "server",
 					Serial: "11", Status: "active", NotAfter: time.Now().Add(time.Hour),
 				}
 				if err := f.db.CreateCertificate(&original); err != nil {
@@ -174,22 +190,15 @@ func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 			t.Setenv("FAIL_AT", "pfx")
 			result := f.request(t, "POST", path, deliveryRequest, 500)
 			cert := result.Certificate
-			if !f.recorded || result.Code != "delivery_failed" || result.Download != nil || len(f.terminal.pending) != 0 || len(f.notifications) != 0 {
-				t.Fatal("missing failure marker or unexpected success side effects")
+			if result.Code != "delivery_failed" || result.Download != nil || len(f.terminal.pending) != 0 {
+				t.Fatal("unexpected response or terminal ticket after failure")
 			}
 			if cert.ID == "" || cert.ID == "original" || cert.Serial != "123456" || cert.Status != "active" || cert.KeyDelivery != "failed" || !cert.HasRetainedCertificate {
-				t.Fatalf("unexpected certificate: %+v", cert)
+				t.Fatal("unexpected certificate after delivery failure")
 			}
-			events, err := f.db.GetAuditEvents(cert.ID, 10)
-			want := "Private key bundle unavailable for serial 123456"
-			if renew {
-				want += ", previous certificate ID: original"
-			}
-			if err != nil || len(events) != 1 || events[0].Action != "delivery_failed" || events[0].Details != want {
-				t.Fatalf("unexpected delivery history: %v, %v", events, err)
-			}
-			if renew {
-				original, err := f.db.GetCertificate("original")
+			f.checkFailureAudit(t, cert.ID, "pfx_create", previousID)
+			if previousID != "" {
+				original, err := f.db.GetCertificate(previousID)
 				if err != nil || original.Serial != "11" || original.Status != "active" || original.KeyDelivery != "" {
 					t.Fatal("original changed")
 				}
@@ -255,13 +264,16 @@ func TestDeliveryMissingOutput(t *testing.T) {
 				t.Setenv("LEAF", leaf)
 			}
 			body := `{"cn":"leaf.test"}`
+			stage := "key_read"
 			if failure == "empty-pfx" {
 				body = deliveryRequest
+				stage = "pfx_create"
 			}
 			result := f.request(t, "POST", "/issue", body, 500)
 			if result.Code != "delivery_failed" || result.Certificate.Serial != "123456" || result.Download != nil || result.Certificate.HasRetainedCertificate != (failure == "empty-pfx") {
 				t.Fatal("missing key or PFX was not handled")
 			}
+			f.checkFailureAudit(t, result.Certificate.ID, stage, "")
 		})
 	}
 }

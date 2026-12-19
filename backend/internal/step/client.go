@@ -7,7 +7,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,7 +207,7 @@ func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, san
 	// Once the leaf is known, preserve its serial even if the key is unavailable.
 	bundle.KeyPEM, err = os.ReadFile(keyPath)
 	if err != nil {
-		return bundle, fmt.Errorf("failed to read key file: %w", err)
+		return bundle, errKeyRead
 	}
 	return bundle, nil
 }
@@ -553,57 +555,74 @@ func (s *StepClient) parseCertificate(certPEM []byte) (string, time.Time, error)
 	return cert.SerialNumber.String(), cert.NotAfter, nil
 }
 
+var (
+	errKeyRead   = errors.New("could not read a matching private key")
+	errPFXCreate = errors.New("could not create PFX")
+	errZIPPack   = errors.New("could not package ZIP")
+)
+
+// DeliveryStage returns only fixed audit labels, never CLI or filesystem diagnostics.
+func DeliveryStage(err error) string {
+	switch {
+	case errors.Is(err, errKeyRead):
+		return "key_read"
+	case errors.Is(err, errPFXCreate):
+		return "pfx_create"
+	case errors.Is(err, errZIPPack):
+		return "zip_pack"
+	default:
+		return "unknown"
+	}
+}
+
 func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfxPassword string) ([]byte, error) {
 	if _, err := tls.X509KeyPair(bundle.CertPEM, bundle.KeyPEM); err != nil {
-		return nil, fmt.Errorf("invalid certificate key pair: %w", err)
+		return nil, errKeyRead
 	}
-	var buf bytes.Buffer
-	zipWriter := zip.NewWriter(&buf)
-
-	// Add certificate files
-	if err := s.addFileToZip(zipWriter, "cert.pem", bundle.CertPEM); err != nil {
-		return nil, err
-	}
-	if err := s.addFileToZip(zipWriter, "chain.pem", bundle.ChainPEM); err != nil {
-		return nil, err
-	}
-	if err := s.addFileToZip(zipWriter, "fullchain.pem", bundle.FullChainPEM); err != nil {
-		return nil, err
-	}
-
 	keyName, keyData := "privkey.pem", bundle.KeyPEM
 	if format == "pfx" {
 		var err error
 		keyName = "cert.p12"
 		keyData, err = s.CreatePFX(string(bundle.CertPEM), string(bundle.KeyPEM), string(bundle.ChainPEM), pfxPassword)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create PFX: %w", err)
+			return nil, errPFXCreate
 		}
 	}
-	if err := s.addFileToZip(zipWriter, keyName, keyData); err != nil {
+
+	var buf bytes.Buffer
+	err := writeBundleZIP(&buf, []bundleFile{
+		{"cert.pem", bundle.CertPEM},
+		{"chain.pem", bundle.ChainPEM},
+		{"fullchain.pem", bundle.FullChainPEM},
+		{keyName, keyData},
+		{"README.txt", []byte(bundleInstructions(format))},
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	// Add README with installation instructions
-	readme := bundleInstructions(format)
-	if err := s.addFileToZip(zipWriter, "README.txt", []byte(readme)); err != nil {
-		return nil, err
-	}
-
-	if err := zipWriter.Close(); err != nil {
-		return nil, fmt.Errorf("failed to close zip writer: %w", err)
-	}
-
 	return buf.Bytes(), nil
 }
 
-func (s *StepClient) addFileToZip(zipWriter *zip.Writer, filename string, data []byte) error {
-	fileWriter, err := zipWriter.Create(filename)
-	if err != nil {
-		return err
+type bundleFile struct {
+	name string
+	data []byte
+}
+
+func writeBundleZIP(dst io.Writer, files []bundleFile) error {
+	archive := zip.NewWriter(dst)
+	for _, file := range files {
+		entry, err := archive.Create(file.name)
+		if err != nil {
+			return errZIPPack
+		}
+		if _, err := entry.Write(file.data); err != nil {
+			return errZIPPack
+		}
 	}
-	_, err = fileWriter.Write(data)
-	return err
+	if err := archive.Close(); err != nil {
+		return errZIPPack
+	}
+	return nil
 }
 
 func bundleInstructions(format string) string {
