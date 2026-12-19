@@ -15,11 +15,8 @@ import (
 	"time"
 )
 
-// Exercise the CLI used by the production image, including a root-signed leaf.
-func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
-	if _, err := exec.LookPath("step"); err != nil {
-		t.Skip("requires Smallstep CLI")
-	}
+func testCertBundle(t *testing.T) *CertBundle {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +35,15 @@ func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
 	if err != nil || len(intermediates) != 0 {
 		t.Fatalf("leaf without intermediates: %v", err)
 	}
-	bundle := &CertBundle{CertPEM: certPEM, FullChainPEM: leaf, KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}
+	return &CertBundle{CertPEM: certPEM, FullChainPEM: leaf, KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}
+}
+
+// Exercise the CLI used by the production image, including a root-signed leaf.
+func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
+	if _, err := exec.LookPath("step"); err != nil {
+		t.Skip("requires Smallstep CLI")
+	}
+	bundle := testCertBundle(t)
 	const password = "test-only-export-password"
 	client := &StepClient{}
 	raw, err := client.CreateDownloadBundle(t.Context(), bundle, "pfx", password)

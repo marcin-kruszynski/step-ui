@@ -121,3 +121,83 @@ echo eySecretToken
 		t.Fatalf("known revocation not recognized: %v", err)
 	}
 }
+
+func TestStepWaitDelay(t *testing.T) {
+	// The CLI exits immediately, but its child keeps stdout open past WaitDelay.
+	dir := fakeStep(t, `
+case "$2" in
+  root) exit 0 ;;
+  token)
+    if [ "$MODE" = partial ]; then
+      printf eyPartial
+    else
+      echo eyTest
+      exit 0
+    fi ;;
+  certificate)
+    case "$MODE" in
+      missing) ;;
+      corrupt) echo invalid > "$4" ;;
+      *) /bin/cat "$PATH/leaf" > "$4" ;;
+    esac
+    /bin/cat "$PATH/key" > "$5" ;;
+  revoke) ;;
+  *) exit 1 ;;
+esac
+/bin/sleep 2 &
+if [ "$MODE" = failed ]; then exit 1; fi
+exit 0
+`)
+	bundle := testCertBundle(t)
+	for name, data := range map[string][]byte{"leaf": bundle.CertPEM, "key": bundle.KeyPEM} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := StepClient{}
+	for _, mode := range []string{"issued", "missing", "corrupt", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("MODE", mode)
+			got, err := client.IssueCertificate(t.Context(), "host.test", nil, 0, "")
+			if mode == "issued" {
+				if err != nil || got.Serial != "3" {
+					t.Fatal("lost confirmed certificate")
+				}
+			} else if err == nil || got != nil {
+				t.Fatal("unexpected issuance success")
+			}
+		})
+	}
+	t.Run("revoked", func(t *testing.T) {
+		t.Setenv("MODE", "revoked")
+		if err := client.RevokeCertificate(t.Context(), "3"); err != nil {
+			t.Fatal("lost confirmed revocation")
+		}
+	})
+	t.Run("partial token", func(t *testing.T) {
+		t.Setenv("MODE", "partial")
+		if err := client.RevokeCertificate(t.Context(), "3"); err == nil {
+			t.Fatal("accepted incomplete token")
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+		if err != nil || !strings.HasSuffix(string(calls), "root\ntoken\n") {
+			t.Fatal("expected to stop at token generation")
+		}
+	})
+}
+
+func TestStepRejectsTruncatedToken(t *testing.T) {
+	dir := fakeStep(t, `
+if [ "$2" = token ]; then
+  printf 'ey%070000d' 1
+fi
+`)
+	client := StepClient{}
+	if err := client.RevokeCertificate(t.Context(), "3"); err == nil {
+		t.Fatal("accepted truncated token")
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil || string(calls) != "root\ntoken\n" {
+		t.Fatal("expected to stop at token generation")
+	}
+}

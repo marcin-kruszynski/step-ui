@@ -10,11 +10,18 @@ import (
 
 // Keep enough output for a token or a known CA diagnostic. Never put raw
 // output or the command line (which includes a token) in an error.
-type stepOutput []byte
+type stepOutput struct {
+	data      []byte
+	truncated bool
+}
 
 func (b *stepOutput) Write(p []byte) (int, error) {
 	const limit = 64 << 10
-	*b = append(*b, p[:min(len(p), limit-len(*b))]...)
+	n := min(len(p), limit-len(b.data))
+	b.data = append(b.data, p[:n]...)
+	if n < len(p) {
+		b.truncated = true
+	}
 	return len(p), nil
 }
 
@@ -29,14 +36,29 @@ func runStep(ctx context.Context, args ...string) ([]byte, error) {
 	var output stepOutput
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := cmd.Run()
-	// A successful exit can race cancellation. Keep the confirmed result so
-	// callers can record it before deciding whether to deliver a response.
-	if err == nil || (cmd.ProcessState != nil && cmd.ProcessState.Success() && errors.Is(err, ctx.Err())) {
-		return output, nil
+	if err == nil {
+		if args[1] == "token" && output.truncated {
+			return nil, fmt.Errorf("step token output exceeded the size limit")
+		}
+		return output.data, nil
+	}
+	delayed := errors.Is(err, exec.ErrWaitDelay)
+	if delayed {
+		// Wait closed the pipes, but a helper may still be in the process group.
+		_ = cmd.Cancel()
+	}
+	// A successful CA mutation stands even if cancellation raced the exit
+	// or a helper kept a pipe open. Signing still requires a valid certificate
+	// on disk. Never use incomplete command output as a token.
+	if cmd.ProcessState != nil && cmd.ProcessState.Success() && (delayed || errors.Is(err, ctx.Err())) {
+		switch args[1] {
+		case "certificate", "sign", "revoke":
+			return nil, nil
+		}
 	}
 	if ctx.Err() != nil {
 		// Partial output from a killed command is never confirmation.
 		return nil, fmt.Errorf("step %s command failed: %w", args[1], ctx.Err())
 	}
-	return output, fmt.Errorf("step %s command failed", args[1])
+	return output.data, fmt.Errorf("step %s command failed", args[1])
 }
