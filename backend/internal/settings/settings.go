@@ -2,7 +2,7 @@
 // change from the web UI, kept in step-ui's own database rather than in
 // environment variables. Environment variables remain for what step-ui
 // needs before it can run at all (CA connection, database path, first
-// admin, API token); everything a feature lets you tune at runtime belongs
+// admin); everything a feature lets you tune at runtime belongs
 // here instead.
 //
 // Each feature owns one key (e.g. "alerts") holding a JSON document, so
