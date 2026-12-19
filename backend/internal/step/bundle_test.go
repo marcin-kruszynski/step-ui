@@ -3,6 +3,7 @@ package step
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -33,11 +34,8 @@ func TestDeliveryStageZIPFailure(t *testing.T) {
 	}
 }
 
-// Exercise the CLI used by the production image, including a root-signed leaf.
-func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
-	if _, err := exec.LookPath("step"); err != nil {
-		t.Skip("requires Smallstep CLI")
-	}
+func testCertBundle(t *testing.T) *CertBundle {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -56,10 +54,18 @@ func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
 	if err != nil || len(intermediates) != 0 {
 		t.Fatalf("leaf without intermediates: %v", err)
 	}
-	bundle := &CertBundle{CertPEM: certPEM, FullChainPEM: leaf, KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}
+	return &CertBundle{CertPEM: certPEM, FullChainPEM: leaf, KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}
+}
+
+// Exercise the CLI used by the production image, including a root-signed leaf.
+func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
+	if _, err := exec.LookPath("step"); err != nil {
+		t.Skip("requires Smallstep CLI")
+	}
+	bundle := testCertBundle(t)
 	const password = "test-only-export-password"
 	client := &StepClient{}
-	raw, err := client.CreateDownloadBundle(bundle, "pfx", password)
+	raw, err := client.CreateDownloadBundle(t.Context(), bundle, "pfx", password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +111,9 @@ func TestDownloadBundleKeyTypes(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"certificate", "create", "local.test", cert, key, "--profile", "self-signed", "--subtle", "--no-password", "--insecure"}
-			if err := exec.Command("step", append(args, keyArgs...)...).Run(); err != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), operationTimeout)
+			defer cancel()
+			if _, err := runStep(ctx, append(args, keyArgs...)...); err != nil {
 				t.Fatal("local key generation failed")
 			}
 			leaf, err := os.ReadFile(cert)
@@ -118,7 +126,7 @@ func TestDownloadBundleKeyTypes(t *testing.T) {
 			}
 			bundle := &CertBundle{CertPEM: leaf, FullChainPEM: leaf, KeyPEM: private}
 			for _, format := range []string{"pem", "pfx"} {
-				if _, err := (&StepClient{}).CreateDownloadBundle(bundle, format, "test-only-export-password"); err != nil {
+				if _, err := (&StepClient{}).CreateDownloadBundle(t.Context(), bundle, format, "test-only-export-password"); err != nil {
 					t.Errorf("%s: %v", format, err)
 				}
 			}

@@ -67,7 +67,7 @@ func setDeliveryPair(t *testing.T, serial int64) {
 	t.Setenv("KEY", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private})))
 }
 
-func setupDelivery(t *testing.T) *deliveryTest {
+func setupDeliveryHandlers(t *testing.T) *deliveryTest {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "inventory.db")
@@ -101,10 +101,30 @@ func setupDelivery(t *testing.T) *deliveryTest {
 		}
 	})
 
+	h := NewHandlers(database, &step.StepClient{ProvisionerPassword: "test-provisioner"})
+	h.terminal = newTerminalDownloads(time.Minute)
+	r := gin.New()
+	f := &deliveryTest{Handlers: h, router: r, calls: filepath.Join(dir, "calls"),
+		cookie: &http.Cookie{Name: sessionCookieName, Value: token}}
+	database.OnCertificate = func(event db.CertificateEvent) { f.notifications = append(f.notifications, event.Action) }
+	r.Use(h.RequireAdmin(), func(c *gin.Context) { c.Next(); f.recorded = c.GetBool("certificateAuditRecorded") })
+	r.POST("/issue", h.IssueCertificate)
+	r.POST("/:id/renew", h.RenewCertificate)
+	r.POST("/:id/revoke", h.RevokeCertificate)
+	r.GET("/", h.ListCertificates)
+	r.GET("/archived", h.ListArchivedCertificates)
+	r.GET("/:id", h.GetCertificate)
+	return f
+}
+
+func setupDelivery(t *testing.T) *deliveryTest {
+	t.Helper()
+	f := setupDeliveryHandlers(t)
+	dir := filepath.Dir(f.calls)
 	// Run only our stub, even on a developer machine with a configured step CLI.
 	t.Setenv("PATH", dir)
 	t.Setenv("TMPDIR", dir)
-	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	t.Setenv("CALLS", f.calls)
 	t.Setenv("FAIL_AT", "")
 	setDeliveryPair(t, 123456)
 	const script = `#!/bin/sh
@@ -137,19 +157,6 @@ esac
 		t.Fatal(err)
 	}
 
-	h := NewHandlers(database, &step.StepClient{ProvisionerPassword: "test-provisioner"})
-	h.terminal = newTerminalDownloads(time.Minute)
-	r := gin.New()
-	f := &deliveryTest{Handlers: h, router: r, calls: os.Getenv("CALLS"),
-		cookie: &http.Cookie{Name: sessionCookieName, Value: token}}
-	database.OnCertificate = func(event db.CertificateEvent) { f.notifications = append(f.notifications, event.Action) }
-	r.Use(h.RequireAdmin(), func(c *gin.Context) { c.Next(); f.recorded = c.GetBool("certificateAuditRecorded") })
-	r.POST("/issue", h.IssueCertificate)
-	r.POST("/:id/renew", h.RenewCertificate)
-	r.POST("/:id/revoke", h.RevokeCertificate)
-	r.GET("/", h.ListCertificates)
-	r.GET("/archived", h.ListArchivedCertificates)
-	r.GET("/:id", h.GetCertificate)
 	return f
 }
 

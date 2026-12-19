@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,6 +159,29 @@ func TestMaintainRenewsAnOverdueCertificate(t *testing.T) {
 				t.Fatal("invalid renewed certificate", err)
 			}
 			return
+		}
+	}
+}
+
+func TestManagedValidityFallbackRequiresCARefusal(t *testing.T) {
+	for _, failure := range []error{context.Canceled, context.DeadlineExceeded, errors.New("step command failed"), &step.ValidityError{Days: 2, Maximum: "24h"}} {
+		var calls []int
+		m := Manager{
+			policy: validityPolicy{Days: 2},
+			issue: func(ctx context.Context, days int) ([]byte, error) {
+				calls = append(calls, days)
+				return nil, failure
+			},
+		}
+		if err := m.replace(t.Context()); !errors.Is(err, failure) {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []int{2}
+		if _, denied := failure.(*step.ValidityError); denied {
+			want = append(want, 0)
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("%v: requested validity %v, want %v", failure, calls, want)
 		}
 	}
 }
