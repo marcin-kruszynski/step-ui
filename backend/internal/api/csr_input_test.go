@@ -52,7 +52,7 @@ func TestSignCSRDifferentiatesInputAndSigningFailures(t *testing.T) {
 		{"invalid DER", encode("CERTIFICATE REQUEST", []byte("bad")), 400, "could not be parsed"},
 		{"invalid signature", encode("CERTIFICATE REQUEST", damaged), 400, "signature"},
 		{"SAN only", encode("CERTIFICATE REQUEST", makeRequest("")), 400, "Common Name"},
-		{"valid request with unavailable CLI", encode("CERTIFICATE REQUEST", valid), 500, "step root command failed"},
+		{"valid request with unavailable CLI", encode("CERTIFICATE REQUEST", valid), 500, "Failed to sign CSR"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, err := json.Marshal(SignCSRRequest{CSRPEM: tc.input})

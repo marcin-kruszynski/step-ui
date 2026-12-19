@@ -19,6 +19,24 @@ Authentik installations can keep their group and username claims, scopes and
 custom CA trust. The password login stays available. Provider identities use
 the issuer and subject together.
 
+## Audit Log
+
+Administrators can open **Administration → Audit Log** to review events, newest
+first in UTC. Search by actor or certificate ID, then filter by action and
+result. **Recorded** means the event has no reliable success or failure status,
+as with older unrecognized events and expiry alerts.
+
+The log includes failed issuance, CSR signing, renewal and revocation attempts
+after authorization. A failed renewal refers to the original certificate.
+Only committed certificate changes trigger certificate alerts. The log shows
+fixed failure reasons and omits free-form historical details. Protect database
+backups because older rows can still contain sensitive information.
+
+The admin-only `GET /api/audit` returns `events` and `has_more`. Use `limit`
+(1–100, default 25) and a nonnegative `offset` to page through matching rows.
+For example, `/api/audit?action=renew&result=failure&q=alice` finds failed
+renewals matching `alice` in the actor or certificate ID.
+
 ## Expiry alerts
 
 Open **Alerts** to enable hourly checks on the local, unarchived inventory.
