@@ -7,10 +7,17 @@ services:
     network_mode: none
     read_only: true
     volumes: *db-volume
+    # Block upgrades even with a prebuilt backend that predates the startup check.
+    environment:
+      - &retired_api_token STEP_UI_RETIRED_API_TOKEN=${API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
     command:
       - sh
       - -ec
       - |
+        if [ -n "$$STEP_UI_RETIRED_API_TOKEN" ]; then
+          echo "Shared API token removed. Restrict backend access before removing API_AUTH_TOKEN, NEXT_PUBLIC_API_AUTH_TOKEN and their _FILE variants. See docs/migration.md#api-auth-token" >&2
+          exit 1
+        fi
         if [ -z "$$(ls -A /app/data)" ]; then
           chown "$$1" /app/data
           chmod 0700 /app/data
@@ -43,8 +50,7 @@ services:
       - STEPPATH=/tmp/step
       - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
       - STEP_UI_LAN_REQUESTED=${STEP_UI_LAN_REQUESTED:-}
-      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
-      - API_AUTH_TOKEN_FILE=${API_AUTH_TOKEN_FILE:-}
+      - *retired_api_token
       - INITIAL_ADMIN_USERNAME=${INITIAL_ADMIN_USERNAME:-}
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
       - INITIAL_ADMIN_PASSWORD_FILE=${INITIAL_ADMIN_PASSWORD_FILE:-}
@@ -77,9 +83,6 @@ services:
     environment:
       - INTERNAL_BACKEND_URL=http://backend:8080
       - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_API_PORT:-8080}}}
-      - API_AUTH_TOKEN=${API_AUTH_TOKEN:-}
-      - API_AUTH_TOKEN_FILE=${API_AUTH_TOKEN_FILE:-}
-      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
     depends_on:
       backend:
         condition: service_healthy

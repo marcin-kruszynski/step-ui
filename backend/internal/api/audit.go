@@ -24,7 +24,10 @@ var failureReasons = map[string]string{
 	"not_found":       "Certificate not found",
 	"ineligible":      "Certificate is not eligible for this operation",
 	"serial":          "Missing or invalid certificate serial",
-	"ca_error":        "CA operation failed",
+	"ca_error":        "CA operation failed", // Historical entries.
+	"ca_issue":        "Failed to issue certificate",
+	"ca_sign":         "Failed to sign CSR",
+	"ca_revoke":       "CA revocation failed",
 	"inventory":       "Could not read or update inventory",
 	"timeout":         "Operation timed out",
 	"canceled":        "Operation canceled",
@@ -139,12 +142,29 @@ func publicAuditEntry(event db.AuditEvent) auditEntry {
 		entry.Action, entry.Result = "other", "recorded"
 	case "failure":
 		if entry.Action == "delivery_failed" {
-			entry.Reason = "Certificate delivery failed"
+			entry.Reason = deliveryFailureReason(event.Details)
 		} else {
 			entry.Reason = failureReasons[event.Details]
 		}
 	}
 	return entry
+}
+
+// Only translate known stages. Never return the stored serial, previous ID
+// or free-form diagnostics from older versions.
+func deliveryFailureReason(details string) string {
+	_, stage, _ := strings.Cut(details, ", stage: ")
+	stage, _, _ = strings.Cut(stage, ", previous certificate ID: ")
+	switch stage {
+	case "key_read":
+		return "Could not read a matching private key"
+	case "pfx_create":
+		return "Could not create PFX"
+	case "zip_pack":
+		return "Could not package ZIP"
+	default:
+		return "Certificate delivery failed"
+	}
 }
 
 func filterAudit(query *gorm.DB, action, result string) (*gorm.DB, bool) {

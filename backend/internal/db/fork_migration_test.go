@@ -46,7 +46,7 @@ func TestUpgradeForkKeepsIdentitiesSerialsAndRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 		serial, err := d.RevocationSerial(cert)
-		if err != nil || serial != "1234" || cert.KeyType != "ec-p256" {
+		if err != nil || serial != "1234" || cert.KeyType != "ec-p256" || cert.KeyDelivery != "" {
 			t.Fatalf("certificate: %+v, %v", cert, err)
 		}
 		if d.DB.Migrator().HasTable("sessions") {

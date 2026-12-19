@@ -53,12 +53,10 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	// OIDC uses browser redirects, with state, nonce and PKCE checked at callback.
 	api.GET("/auth/oidc/login", handlers.OIDCLogin)
 	api.GET("/auth/oidc/callback", handlers.OIDCCallback)
-	gated := api.Group("")
-	gated.Use(bearerGate(handlers.bearerToken, trustedOrigin))
-	gated.POST("/auth/login", NewLoginLimiter().Middleware(), handlers.LoginAdmin)
-	gated.GET("/auth/config", handlers.AuthConfig)
+	api.POST("/auth/login", NewLoginLimiter().Middleware(), handlers.LoginAdmin)
+	api.GET("/auth/config", handlers.AuthConfig)
 
-	signed := gated.Group("")
+	signed := api.Group("")
 	signed.Use(handlers.sessionWithRole(""))
 	signed.GET("/auth/me", handlers.GetCurrentAdmin)
 	signed.POST("/auth/logout", handlers.LogoutAdmin)

@@ -109,7 +109,6 @@ func main() {
 	}
 
 	// Setup routes
-	handlers.SetBearerToken(cfg.APIAuthToken)
 	trust := catrust.New(cfg.CAURL, cfg.CARootFingerprint)
 	serveRoots := func(c *gin.Context) {
 		roots, err := trust.RootsPEM(c.Request.Context())

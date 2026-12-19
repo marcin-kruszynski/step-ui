@@ -84,14 +84,14 @@ func TestAuditAccessAndHistory(t *testing.T) {
 			HasMore bool `json:"has_more"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || page.Events == nil || len(page.Events) != len(ids) || page.HasMore != more {
-			t.Fatalf("%s: unexpected page %s (%v)", params, w.Body, err)
+			t.Fatalf("%s: unexpected page size, pagination or encoding", params)
 		}
 		for i, entry := range page.Events {
 			if entry.ID != ids[i] || entry.Result == "" || entry.Action == "" {
-				t.Fatalf("%s: unexpected entry %+v", params, entry)
+				t.Fatalf("%s: unexpected audit entry", params)
 			}
 			if entry.ID == 3 && (entry.Reason != "CA operation failed" || entry.CertID != "cert-2" || entry.Who != "Alice") {
-				t.Fatalf("missing audit context: %+v", entry)
+				t.Fatal("missing audit context")
 			}
 		}
 	}
@@ -151,7 +151,9 @@ func auditStep(t *testing.T) string {
 	}
 	t.Setenv("TEST_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})))
 	script := `#!/bin/sh
-if [ "$TEST_FAIL" = yes ]; then echo SECRET-CLI >&2; exit 1; fi
+case "$2" in
+  certificate|sign|revoke) if [ "$TEST_FAIL" = yes ]; then echo SECRET-CLI >&2; exit 1; fi ;;
+esac
 case "$2" in
   root|revoke) exit 0 ;;
   token) echo eySECRET ;;
@@ -215,10 +217,10 @@ func TestCertificateAuditOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("legacy/revoke", "", 409, "revoke_failed", "serial", "legacy")
-	check("issue", issue, 500, "issue_failed", "ca_error", "")
-	check("sign-csr", csr, 500, "sign_failed", "ca_error", "")
-	check("source/renew", "", 500, "renew_failed", "ca_error", "source")
-	check("source/revoke", "", 502, "revoke_failed", "ca_error", "source")
+	check("issue", issue, 500, "issue_failed", "ca_issue", "")
+	check("sign-csr", csr, 500, "sign_failed", "ca_sign", "")
+	check("source/renew", "", 500, "renew_failed", "ca_issue", "source")
+	check("source/revoke", "", 502, "revoke_failed", "ca_revoke", "source")
 
 	t.Setenv("TEST_FAIL", "no")
 	// Force only the transactional success audit to fail. The inventory insert
@@ -244,21 +246,20 @@ func TestCertificateAuditOutcomes(t *testing.T) {
 	}
 }
 
-func TestAuditAlreadyRecorded(t *testing.T) {
-	database, router, token := auditServer(t)
-	h := NewHandlers(database, nil)
-	router.POST("/api/test-delivery", h.RequireAdmin(), func(c *gin.Context) {
-		defer h.auditCertificateFailure(c, "issue_failed")
-		if err := database.LogAuditEvent(&db.AuditEvent{Action: "delivery_failed", Who: administratorName(c), CertID: "leaf", Timestamp: time.Now()}); err != nil {
-			t.Fatal(err)
+func TestAuditSafeFailureReasons(t *testing.T) {
+	for _, tc := range []struct{ action, details, want string }{
+		{"issue_failed", "ca_issue", "Failed to issue certificate"},
+		{"sign_failed", "ca_sign", "Failed to sign CSR"},
+		{"revoke_failed", "ca_revoke", "CA revocation failed"},
+		{"renew_failed", "ca_error", "CA operation failed"},
+		{"sign_failed", "ca_sign SECRET", ""},
+		{"delivery_failed", "Private key bundle unavailable for serial 123, stage: zip_pack", "Could not package ZIP"},
+		{"delivery_failed", "Private key bundle unavailable for serial 123, stage: SECRET", "Certificate delivery failed"},
+	} {
+		entry := publicAuditEntry(db.AuditEvent{Action: tc.action, Details: tc.details})
+		if entry.Result != "failure" || entry.Reason != tc.want {
+			t.Errorf("%s: wrong result or unsafe reason", tc.action)
 		}
-		c.Set("certificateAuditRecorded", true)
-		c.Status(500)
-	})
-	auditRequest(t, router, token, "POST", "test-delivery", "", 500)
-	events, err := database.GetAuditEvents("", 10)
-	if err != nil || len(events) != 1 || events[0].Action != "delivery_failed" {
-		t.Fatal("duplicated delivery failure", events, err)
 	}
 }
 

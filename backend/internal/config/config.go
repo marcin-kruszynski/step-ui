@@ -16,9 +16,6 @@ type Config struct {
 	DBPath              string
 	Port                int
 
-	// APIAuthToken optionally gates API access in addition to account sessions.
-	APIAuthToken string
-
 	// CORSAllowedOrigin is the single origin allowed to call this API from
 	// a browser. Defaults to the frontend's own default address rather
 	// than "*", which previously let any website's JS make authenticated
@@ -81,6 +78,19 @@ func Port() int {
 func DBPath() string { return getEnv("DB_PATH", "./data/certs.db") }
 
 func Load() (*Config, error) {
+	// Compose signals presence only. Also check native installs and old overlays
+	// before opening any secret files or starting the API.
+	for _, name := range []string{
+		"STEP_UI_RETIRED_API_TOKEN", "API_AUTH_TOKEN", "API_AUTH_TOKEN_FILE",
+		"NEXT_PUBLIC_API_AUTH_TOKEN", "NEXT_PUBLIC_API_AUTH_TOKEN_FILE",
+	} {
+		if os.Getenv(name) != "" {
+			return nil, fmt.Errorf("shared API token support was removed. Restrict backend access before removing " +
+				"API_AUTH_TOKEN, API_AUTH_TOKEN_FILE, NEXT_PUBLIC_API_AUTH_TOKEN or NEXT_PUBLIC_API_AUTH_TOKEN_FILE. " +
+				"See docs/migration.md#api-auth-token")
+		}
+	}
+
 	cfg := &Config{
 		CAURL:                getEnv("CA_URL", ""),
 		CARootFingerprint:    getEnv("CA_ROOT_FINGERPRINT", ""),
@@ -109,7 +119,6 @@ func Load() (*Config, error) {
 		value *string
 	}{
 		{"PROVISIONER_PASSWORD", &cfg.ProvisionerPassword},
-		{"API_AUTH_TOKEN", &cfg.APIAuthToken},
 		{"INITIAL_ADMIN_PASSWORD", &cfg.InitialAdminPassword},
 		{"OIDC_CLIENT_SECRET", &cfg.OIDCClientSecret},
 	} {

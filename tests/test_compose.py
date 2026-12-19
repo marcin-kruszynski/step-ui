@@ -11,13 +11,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RETIRED = {"API_AUTH_TOKEN", "API_AUTH_TOKEN_FILE", "NEXT_PUBLIC_API_AUTH_TOKEN", "NEXT_PUBLIC_API_AUTH_TOKEN_FILE"}
 
 
 def render(*overlays, via_setup=False, **settings):
     env = {
         key: value for key, value in os.environ.items()
         if not key.startswith(("COMPOSE_", "STEP_UI_", "BUNDLED_CA_"))
-        and key not in {"API_URL", "NEXT_PUBLIC_API_URL", "CORS_ALLOWED_ORIGIN"}
+        and key not in RETIRED and key not in {"API_URL", "NEXT_PUBLIC_API_URL", "CORS_ALLOWED_ORIGIN"}
     }
     env.update(settings)
     command = ([str(ROOT / "setup.sh"), "--https", "--"] if via_setup else
@@ -35,27 +36,47 @@ def render(*overlays, via_setup=False, **settings):
 class ComposeTests(unittest.TestCase):
     def test_file_secrets(self):
         paths = {name + "_FILE": "/run/secrets/" + name.lower() for name in (
-            "PROVISIONER_PASSWORD", "API_AUTH_TOKEN", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",
+            "PROVISIONER_PASSWORD", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",
         )}
         services = render(**paths)["services"]
         frontend = services["frontend"]["environment"]
         for key, path in paths.items():
             self.assertEqual(services["backend"]["environment"][key], path)
-            if key == "API_AUTH_TOKEN_FILE":
-                self.assertEqual(frontend[key], path)
-            else:
-                self.assertNotIn(key, frontend)
+            self.assertNotIn(key, frontend)
+
+    def test_retired_tokens_signal_migration_without_forwarding_values(self):
+        for overlays in [(), ("docker-compose.https.yml",)]:
+            for key in [None, *sorted(RETIRED)]:
+                with self.subTest(overlays=overlays, key=key):
+                    settings = dict.fromkeys(RETIRED, "")
+                    if key:
+                        settings[key] = "/private/test-value"
+                    services = render(*overlays, **settings)["services"]
+                    self.assertNotIn("/private/test-value", json.dumps(services))
+                    for name in ("backend", "frontend"):
+                        self.assertTrue(RETIRED.isdisjoint(services[name]["environment"]))
+                    for name in ("init-data", "backend"):
+                        self.assertEqual(services[name]["environment"]["STEP_UI_RETIRED_API_TOKEN"],
+                                         "1" if key else "")
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell")
+    def test_retired_token_stops_compose_before_data_setup(self):
+        init = render("docker-compose.ca.yml", API_AUTH_TOKEN_FILE="/private/test-value")["services"]["init-data"]
+        command = init["command"].copy()
+        # Compose config escapes literal dollars for reuse. Never touch a real data directory.
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "existing").touch()
+            command[2] = command[2].replace("$$", "$").replace("/app/data", ".")
+            result = subprocess.run(command, cwd=directory, env=init["environment"],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("docs/migration.md#api-auth-token", result.stderr)
+            self.assertNotIn("/private/test-value", result.stdout + result.stderr)
 
     def test_example_secret_mounts(self):
-        services = render("docker-compose.secrets.example.yml", API_AUTH_TOKEN="old",
-                          PROVISIONER_PASSWORD="old")["services"]
-        for name in ("backend", "frontend"):
-            env = services[name]["environment"]
-            self.assertEqual(env["API_AUTH_TOKEN"], "")
-            self.assertEqual(env["API_AUTH_TOKEN_FILE"], "/run/secrets/api_auth_token")
-            mounts = {item["source"] for item in services[name]["secrets"]}
-            self.assertEqual(mounts, {"api_auth_token", "provisioner_password"}
-                             if name == "backend" else {"api_auth_token"})
+        services = render("docker-compose.provisioner.example.yml", PROVISIONER_PASSWORD="old")["services"]
+        self.assertFalse(services["frontend"].get("secrets"))
+        self.assertEqual([item["source"] for item in services["backend"]["secrets"]], ["provisioner_password"])
         backend = services["backend"]["environment"]
         self.assertEqual(backend["PROVISIONER_PASSWORD"], "")
         self.assertEqual(backend["PROVISIONER_PASSWORD_FILE"], "/run/secrets/provisioner_password")
@@ -75,19 +96,16 @@ class ComposeTests(unittest.TestCase):
         api_url = "https://api.example.test"
         services = render(
             API_URL="", NEXT_PUBLIC_API_URL=api_url, STEP_UI_ORIGIN="",
-            CORS_ALLOWED_ORIGIN=origin, API_AUTH_TOKEN="test-transport-credential",
+            CORS_ALLOWED_ORIGIN=origin,
             INITIAL_ADMIN_USERNAME="owner", INITIAL_ADMIN_PASSWORD="test-bootstrap-password",
             OIDC_ISSUER_URL="https://identity.example.test",
         )["services"]
         frontend = services["frontend"]
         backend = services["backend"]["environment"]
         self.assertEqual(frontend["environment"]["API_URL"], api_url)
-        self.assertEqual(frontend["environment"]["STEP_UI_ORIGIN"], origin)
         self.assertEqual(backend["STEP_UI_ORIGIN"], origin)
         self.assertEqual(backend["OIDC_ISSUER_URL"], "https://identity.example.test")
         self.assertEqual(backend["INITIAL_ADMIN_USERNAME"], "owner")
-        self.assertEqual(frontend["environment"]["API_AUTH_TOKEN"], backend["API_AUTH_TOKEN"])
-        self.assertNotIn("NEXT_PUBLIC_API_AUTH_TOKEN", frontend["environment"])
         self.assertNotIn("INITIAL_ADMIN_PASSWORD", frontend["environment"])
         self.assertNotIn("PROVISIONER_PASSWORD", frontend["environment"])
         self.assertEqual(frontend["depends_on"]["backend"]["condition"], "service_healthy")
@@ -188,15 +206,15 @@ class ComposeTests(unittest.TestCase):
             self.assertFalse(services[name].get("ports"))
         self.assertEqual(services["backend"]["environment"]["CA_PUBLIC_URL"], "https://192.0.2.10:9000")
 
-    def test_https_ticket_and_backend_share_origin_inputs(self):
+    def test_https_backend_origin_inputs(self):
         explicit = "https://public.example.test"
         for overrides in [{}, {"CORS_ALLOWED_ORIGIN": explicit},
                           {"STEP_UI_ORIGIN": explicit, "CORS_ALLOWED_ORIGIN": "https://legacy.example.test"}]:
             services = render("docker-compose.https.yml", STEP_UI_HOST="internal.example.test",
-                              STEP_UI_HTTPS_PORT="9443", API_AUTH_TOKEN="test-ticket-key", **overrides)["services"]
+                              STEP_UI_HTTPS_PORT="9443", **overrides)["services"]
             frontend, backend = (services[name]["environment"] for name in ("frontend", "backend"))
-            for key in ["API_AUTH_TOKEN", "STEP_UI_ORIGIN", "STEP_UI_ORIGIN_EXPLICIT", "STEP_UI_PUBLISHED_HTTPS"]:
-                self.assertEqual(frontend[key], backend[key])
+            for key in ["STEP_UI_ORIGIN", "STEP_UI_ORIGIN_EXPLICIT", "STEP_UI_PUBLISHED_HTTPS"]:
+                self.assertNotIn(key, frontend)
             self.assertEqual(backend["STEP_UI_ORIGIN"], explicit if overrides else "https://internal.example.test")
             self.assertEqual(bool(backend["STEP_UI_ORIGIN_EXPLICIT"]), bool(overrides))
             self.assertEqual(backend["STEP_UI_PUBLISHED_HTTPS"], "127.0.0.1:9443")

@@ -8,12 +8,30 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestDeliveryStageZIPFailure(t *testing.T) {
+	// A small archive flushes to the broken destination only on Close.
+	r, w := io.Pipe()
+	defer w.Close()
+	r.CloseWithError(errors.New("sensitive diagnostic"))
+	err := writeBundleZIP(w, []bundleFile{{"cert.pem", []byte("test")}})
+	if !errors.Is(err, errZIPPack) || DeliveryStage(fmt.Errorf("wrapped: %w", err)) != "zip_pack" {
+		t.Fatal("ZIP write failure lost its stage")
+	}
+	if DeliveryStage(errors.New(err.Error())) != "unknown" {
+		t.Fatal("an unrelated error was classified by its text")
+	}
+}
 
 // Exercise the CLI used by the production image, including a root-signed leaf.
 func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
@@ -69,5 +87,41 @@ func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
 	}
 	if !pfx {
 		t.Fatal("missing PKCS#12 bundle")
+	}
+}
+
+// Exercise the actual PEM encodings emitted by step without connecting to a CA.
+func TestDownloadBundleKeyTypes(t *testing.T) {
+	if _, err := exec.LookPath("step"); err != nil {
+		t.Skip("requires Smallstep CLI")
+	}
+	t.Setenv("STEPPATH", t.TempDir())
+	for _, keyType := range []string{"ec-p256", "ec-p384", "rsa-2048", "rsa-3072", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87"} {
+		t.Run(keyType, func(t *testing.T) {
+			dir := t.TempDir()
+			cert, key := filepath.Join(dir, "leaf.crt"), filepath.Join(dir, "leaf.key")
+			keyArgs, err := keyArguments(keyType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"certificate", "create", "local.test", cert, key, "--profile", "self-signed", "--subtle", "--no-password", "--insecure"}
+			if err := exec.Command("step", append(args, keyArgs...)...).Run(); err != nil {
+				t.Fatal("local key generation failed")
+			}
+			leaf, err := os.ReadFile(cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			private, err := os.ReadFile(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle := &CertBundle{CertPEM: leaf, FullChainPEM: leaf, KeyPEM: private}
+			for _, format := range []string{"pem", "pfx"} {
+				if _, err := (&StepClient{}).CreateDownloadBundle(bundle, format, "test-only-export-password"); err != nil {
+					t.Errorf("%s: %v", format, err)
+				}
+			}
+		})
 	}
 }

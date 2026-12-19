@@ -2,9 +2,6 @@ package api
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,13 +29,11 @@ func TestForkLoginAndRoles(t *testing.T) {
 	router := gin.New()
 	const origin = "https://ui.example.test"
 	h := NewHandlers(database, nil)
-	h.SetBearerToken("test-operator-token")
 	SetupRoutes(router, h, origin)
-	call := func(method, path, body, bearer string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	call := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", origin)
-		req.Header.Set("Authorization", "Bearer "+bearer)
 		if cookie != nil {
 			req.AddCookie(cookie)
 		}
@@ -47,14 +42,7 @@ func TestForkLoginAndRoles(t *testing.T) {
 		return r
 	}
 	login := `{"username":"legacy","password":"old-pass"}`
-	if r := call("POST", "/api/auth/login", login, "incorrect", nil); r.Code != 401 {
-		t.Fatal(r.Code)
-	}
-	exp := fmt.Sprint(time.Now().Add(4 * time.Minute).Unix())
-	mac := hmac.New(sha256.New, []byte("test-operator-token"))
-	fmt.Fprint(mac, "step-ui/browser/v1\n"+origin+"\n"+exp)
-	ticket := "ui1." + exp + "." + hex.EncodeToString(mac.Sum(nil))
-	r := call("POST", "/api/auth/login", login, ticket, nil)
+	r := call("POST", "/api/auth/login", login, nil)
 	if r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
 	}
@@ -73,7 +61,7 @@ func TestForkLoginAndRoles(t *testing.T) {
 		{"GET", "/api/users", 403}, {"GET", "/api/settings/sso", 403}, {"PUT", "/api/settings/ca", 403},
 		{"POST", "/api/certs/issue", 403}, {"POST", "/api/certs/sign-csr", 403}, {"POST", "/api/certs/x/renew", 403}, {"POST", "/api/certs/x/revoke", 403}, {"POST", "/api/certs/x/archive", 403}, {"POST", "/api/certs/x/restore", 403},
 	} {
-		if r := call(test.method, test.path, "{}", ticket, cookie); r.Code != test.code {
+		if r := call(test.method, test.path, "{}", cookie); r.Code != test.code {
 			t.Fatalf("%s: HTTP %d", test.path, r.Code)
 		}
 	}
