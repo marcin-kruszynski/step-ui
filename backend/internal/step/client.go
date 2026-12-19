@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -178,11 +179,6 @@ func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, san
 		return nil, fmt.Errorf("failed to read cert file: %w", err)
 	}
 
-	keyPEM, err := os.ReadFile(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read key file: %w", err)
-	}
-
 	// step returns the leaf followed by its intermediate chain.
 	// Split them so the download bundle has conventional semantics:
 	// cert.pem = leaf, chain.pem = intermediates, fullchain.pem = both.
@@ -194,19 +190,24 @@ func (s *StepClient) IssueCertificateContext(ctx context.Context, cn string, san
 	fullChainPEM := append(append([]byte{}, leafPEM...), chainPEM...)
 
 	// Extract serial number and expiry from certificate
-	serial, notAfter, err := s.parseCertificate(certPEM)
+	serial, notAfter, err := s.parseCertificate(leafPEM)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse certificate: %w", err)
 	}
 
-	return &CertBundle{
+	bundle := &CertBundle{
 		CertPEM:      leafPEM,
-		KeyPEM:       keyPEM,
 		ChainPEM:     chainPEM,
 		FullChainPEM: fullChainPEM,
 		Serial:       serial,
 		NotAfter:     notAfter,
-	}, nil
+	}
+	// Once the leaf is known, preserve its serial even if the key is unavailable.
+	bundle.KeyPEM, err = os.ReadFile(keyPath)
+	if err != nil {
+		return bundle, fmt.Errorf("failed to read key file: %w", err)
+	}
+	return bundle, nil
 }
 
 // CSRInputError identifies a request the caller can correct before signing.
@@ -499,6 +500,9 @@ func (s *StepClient) CreatePFX(certPEM, keyPEM, chainPEM, password string) ([]by
 	if err != nil {
 		return nil, fmt.Errorf("failed to read PFX file: %w", err)
 	}
+	if len(pfxData) == 0 {
+		return nil, fmt.Errorf("empty PFX file")
+	}
 
 	return pfxData, nil
 }
@@ -550,6 +554,9 @@ func (s *StepClient) parseCertificate(certPEM []byte) (string, time.Time, error)
 }
 
 func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfxPassword string) ([]byte, error) {
+	if _, err := tls.X509KeyPair(bundle.CertPEM, bundle.KeyPEM); err != nil {
+		return nil, fmt.Errorf("invalid certificate key pair: %w", err)
+	}
 	var buf bytes.Buffer
 	zipWriter := zip.NewWriter(&buf)
 
@@ -564,22 +571,17 @@ func (s *StepClient) CreateDownloadBundle(bundle *CertBundle, format string, pfx
 		return nil, err
 	}
 
-	// Add private key if available
-	if format != "pfx" && len(bundle.KeyPEM) > 0 {
-		if err := s.addFileToZip(zipWriter, "privkey.pem", bundle.KeyPEM); err != nil {
-			return nil, err
-		}
-	}
-
-	// Add PFX if requested
-	if format == "pfx" && len(bundle.KeyPEM) > 0 {
-		pfxData, err := s.CreatePFX(string(bundle.CertPEM), string(bundle.KeyPEM), string(bundle.ChainPEM), pfxPassword)
+	keyName, keyData := "privkey.pem", bundle.KeyPEM
+	if format == "pfx" {
+		var err error
+		keyName = "cert.p12"
+		keyData, err = s.CreatePFX(string(bundle.CertPEM), string(bundle.KeyPEM), string(bundle.ChainPEM), pfxPassword)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create PFX: %w", err)
 		}
-		if err := s.addFileToZip(zipWriter, "cert.p12", pfxData); err != nil {
-			return nil, err
-		}
+	}
+	if err := s.addFileToZip(zipWriter, keyName, keyData); err != nil {
+		return nil, err
 	}
 
 	// Add README with installation instructions

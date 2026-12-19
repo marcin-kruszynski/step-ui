@@ -10,7 +10,9 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -69,5 +71,41 @@ func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
 	}
 	if !pfx {
 		t.Fatal("missing PKCS#12 bundle")
+	}
+}
+
+// Exercise the actual PEM encodings emitted by step without connecting to a CA.
+func TestDownloadBundleKeyTypes(t *testing.T) {
+	if _, err := exec.LookPath("step"); err != nil {
+		t.Skip("requires Smallstep CLI")
+	}
+	t.Setenv("STEPPATH", t.TempDir())
+	for _, keyType := range []string{"ec-p256", "ec-p384", "rsa-2048", "rsa-3072", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87"} {
+		t.Run(keyType, func(t *testing.T) {
+			dir := t.TempDir()
+			cert, key := filepath.Join(dir, "leaf.crt"), filepath.Join(dir, "leaf.key")
+			keyArgs, err := keyArguments(keyType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"certificate", "create", "local.test", cert, key, "--profile", "self-signed", "--subtle", "--no-password", "--insecure"}
+			if out, err := exec.Command("step", append(args, keyArgs...)...).CombinedOutput(); err != nil {
+				t.Fatalf("local key generation: %v: %s", err, out)
+			}
+			leaf, err := os.ReadFile(cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			private, err := os.ReadFile(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle := &CertBundle{CertPEM: leaf, FullChainPEM: leaf, KeyPEM: private}
+			for _, format := range []string{"pem", "pfx"} {
+				if _, err := (&StepClient{}).CreateDownloadBundle(bundle, format, "test-only-export-password"); err != nil {
+					t.Errorf("%s: %v", format, err)
+				}
+			}
+		})
 	}
 }
