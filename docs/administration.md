@@ -72,7 +72,9 @@ wait for the next eligible check. A notification already in transit cannot be re
 
 ## API access
 
-An existing optional `API_AUTH_TOKEN` adds a bearer check to the API while
-keeping session and browser-origin checks. Configure the token on the backend
-and frontend server. The browser receives a short-lived signed value from
-`/config`. Deploy both images together when this option is enabled.
+Sign in with a local account or SSO. Protected API routes require a session
+cookie, and administrative actions require the administrator role. Writes
+must come from the configured browser origin. Public `/config` returns only
+the browser-facing API URL.
+
+If you used `API_AUTH_TOKEN`, [restrict direct API access before upgrading](migration.md#api-auth-token).

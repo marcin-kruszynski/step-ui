@@ -27,7 +27,6 @@ type Handlers struct {
 	uiTLS            *uitls.Manager
 	plainHTTPSession bool
 	caddyIP          net.IP
-	bearerToken      string
 	db               *db.Database
 	stepClient       *step.StepClient
 }

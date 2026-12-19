@@ -7,6 +7,8 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 - **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Choose this if you’re starting from scratch.
 - **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
 
+**Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
+
 ## Quick start
 
 **Run the UI and Step CA together on your computer.** You need Docker running with Compose 2.24.4 or newer. Download and unpack this repository, or clone it with Git.
@@ -74,7 +76,7 @@ In **Inventory**, filter by **Active** and click **Expires** to bring the next c
 - [Deployment](docs/deployment.md) · scripted starts, Docker Compose, custom ports and TLS
 - [Administration](docs/administration.md) · accounts, single sign-on and notifications
 - [Operations and recovery](docs/operations.md) · backups, password recovery, prebuilt images and troubleshooting
-- [Migration from KyleMercer’s fork](docs/migration.md) · accounts, history and rollback
+- [Migration from KyleMercer’s fork](docs/migration.md#migrate-from-kylemercers-fork) · accounts, history and rollback
 - [Local development](docs/development.md) · run from source, build and test
 
 Contributions are welcome via issues and pull requests. Licensed under MIT.

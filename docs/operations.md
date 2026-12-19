@@ -32,6 +32,8 @@ account's existing sessions.
 
 ## Prebuilt HTTPS images and rollback
 
+If you used `API_AUTH_TOKEN`, [migrate the shared token configuration](migration.md#api-auth-token) first. Use matching frontend and backend images and Compose files for both upgrades and rollbacks.
+
 For a registry release, set `STEP_UI_BACKEND_IMAGE`, `STEP_UI_FRONTEND_IMAGE`
 and `STEP_UI_CADDY_IMAGE` in `.env` to the desired image references. Prefer
 immutable digests for releases. The HTTPS defaults are `step-ui-backend:latest`,
