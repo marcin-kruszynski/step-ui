@@ -20,9 +20,6 @@ services:
     ports: !reset []
     environment:
       API_URL: /
-      STEP_UI_ORIGIN: &browser_origin "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:-localhost}}}"
-      STEP_UI_ORIGIN_EXPLICIT: &origin_explicit "${STEP_UI_ORIGIN:+1}${CORS_ALLOWED_ORIGIN:+1}"
-      STEP_UI_PUBLISHED_HTTPS: &public_bind "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}"
     expose:
       - "3000"
     networks:
@@ -31,9 +28,9 @@ services:
   backend:
     image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
     environment:
-      STEP_UI_ORIGIN: *browser_origin
-      STEP_UI_ORIGIN_EXPLICIT: *origin_explicit
-      STEP_UI_PUBLISHED_HTTPS: *public_bind
+      STEP_UI_ORIGIN: "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:-localhost}}}"
+      STEP_UI_ORIGIN_EXPLICIT: "${STEP_UI_ORIGIN:+1}${CORS_ALLOWED_ORIGIN:+1}"
+      STEP_UI_PUBLISHED_HTTPS: "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}"
       STEP_UI_TLS_MODE: "${STEP_UI_TLS_MODE:-auto}"
       STEP_UI_TLS_KEY_TYPE: "${STEP_UI_TLS_KEY_TYPE:-ec-p384}"
       STEP_UI_TLS_DIR: /managed
