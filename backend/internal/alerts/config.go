@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -237,6 +238,10 @@ func toView(c Config, store *settings.Store) ConfigView {
 		for k, val := range d.Settings {
 			dv.Settings[k] = val
 		}
+		// URLs saved before credentials were refused may still carry them.
+		if d.Type == "mqtt" {
+			dv.Settings["broker"] = redactBroker(dv.Settings["broker"])
+		}
 		if s, ok := schemaFor(d.Type); ok {
 			for _, f := range s.Fields {
 				if !f.Secret {
@@ -397,6 +402,16 @@ func applyUpdate(cur Config, up ConfigUpdate, store *settings.Store) (Config, er
 	return next, nil
 }
 
+// brokerUserinfo matches "scheme://user:password@" at the start of a URL.
+var brokerUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@`)
+
+// redactBroker removes any user:password@ from a broker URL so it can be
+// shown or logged. It works on the text, not a parsed URL, so it also
+// covers values that don't parse.
+func redactBroker(raw string) string {
+	return brokerUserinfo.ReplaceAllString(raw, "$1")
+}
+
 // validateDestination catches mistakes the schema can't express.
 func validateDestination(d Destination) error {
 	switch d.Type {
@@ -409,6 +424,12 @@ func validateDestination(d Destination) error {
 		case "tcp", "ssl", "tls", "mqtt", "mqtts":
 		default:
 			return fmt.Errorf("broker URL scheme %q isn't supported -- use tcp:// or ssl://", u.Scheme)
+		}
+		// The broker URL is a plain setting, shown to every signed-in user.
+		// Credentials belong in the Username and Password fields, where the
+		// password is stored encrypted and never returned.
+		if u.User != nil {
+			return errors.New("don't put a username or password in the broker URL -- use the Username and Password fields")
 		}
 		if strings.ContainsAny(d.setting("topic_prefix"), "#+") {
 			return errors.New("topic prefix can't contain MQTT wildcards (# or +)")
