@@ -21,7 +21,10 @@ the issuer and subject together.
 
 ## Expiry alerts
 
-Open **Alerts** to enable hourly checks on the local, unarchived inventory.
+Viewers can see whether alerts are on, the check interval and the last check time.
+Only administrators can view settings, recipients, alert history and delivery diagnostics.
+
+As an administrator, open **Alerts** to enable hourly checks on the local, unarchived inventory.
 The default thresholds are 30, 7 and 1 day before expiry, plus expiry itself.
 Choose a time zone and add SMTP, a generic/ntfy/Discord webhook, Pushover or
 an MQTT broker. Administrators can test a destination or run a check immediately.

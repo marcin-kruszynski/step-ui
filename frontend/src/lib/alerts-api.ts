@@ -72,11 +72,14 @@ export interface SentAlert {
   results: string
 }
 
-export interface AlertStatus {
+export interface AlertSummary {
   enabled: boolean
   last_check: string | null
-  last_result: string
   check_interval_minutes: number
+}
+
+export interface AlertStatus extends AlertSummary {
+  last_result: string
   key_source: string
   ca_root_trusted: boolean
   ca_root_error: string
@@ -101,7 +104,7 @@ export interface CheckResult {
 export const alertsApi = {
   schema: async (): Promise<AlertTypeSchema[]> => (await api.get('/api/alerts/schema')).data.types,
   config: async (): Promise<AlertConfig> => (await api.get('/api/alerts/config')).data,
-  status: async (): Promise<AlertStatus> => (await api.get('/api/alerts/status')).data,
+  status: async (): Promise<AlertSummary | AlertStatus> => (await api.get('/api/alerts/status')).data,
   save: async (update: AlertConfigUpdate): Promise<AlertConfig> => (await api.put('/api/alerts/config', update)).data,
   checkNow: async (): Promise<CheckResult> => (await api.post('/api/alerts/check')).data,
   test: async (id: string): Promise<void> => {

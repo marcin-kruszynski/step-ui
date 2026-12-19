@@ -564,15 +564,20 @@ type Upcoming struct {
 }
 
 type Status struct {
-	Enabled          bool                `json:"enabled"`
-	LastCheck        *time.Time          `json:"last_check"`
-	LastResult       string              `json:"last_result"`
-	CheckIntervalMin int                 `json:"check_interval_minutes"`
-	KeySource        string              `json:"key_source"`
-	CARootTrusted    bool                `json:"ca_root_trusted"`
-	CARootError      string              `json:"ca_root_error"`
-	Destinations     []DestinationStatus `json:"destinations"`
-	Recent           []SentAlert         `json:"recent"`
+	Enabled          bool       `json:"enabled"`
+	LastCheck        *time.Time `json:"last_check"`
+	CheckIntervalMin int        `json:"check_interval_minutes"`
+	*AdminStatus
+}
+
+// AdminStatus is absent from viewer responses, including empty fields.
+type AdminStatus struct {
+	LastResult    string              `json:"last_result"`
+	KeySource     string              `json:"key_source"`
+	CARootTrusted bool                `json:"ca_root_trusted"`
+	CARootError   string              `json:"ca_root_error"`
+	Destinations  []DestinationStatus `json:"destinations"`
+	Recent        []SentAlert         `json:"recent"`
 	// Upcoming: active certificates within the largest threshold or
 	// already expired, soonest first -- what alerts are about.
 	Upcoming []Upcoming `json:"upcoming"`
@@ -583,23 +588,24 @@ func (s *Service) Status(admin bool) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	st := Status{Enabled: cfg.Enabled, CheckIntervalMin: int(CheckInterval.Minutes()),
-		Destinations: []DestinationStatus{}, Recent: []SentAlert{}, Upcoming: []Upcoming{}}
-	if admin {
-		st.KeySource = s.store.KeySource()
+	st := Status{Enabled: cfg.Enabled, CheckIntervalMin: int(CheckInterval.Minutes())}
+	s.mu.Lock()
+	st.LastCheck = s.lastCheck
+	if !admin {
+		s.mu.Unlock()
+		return st, nil
 	}
 
-	s.mu.Lock()
-	st.LastCheck, st.LastResult = s.lastCheck, s.lastResult
+	st.AdminStatus = &AdminStatus{
+		LastResult: s.lastResult, KeySource: s.store.KeySource(),
+		Destinations: []DestinationStatus{}, Recent: []SentAlert{}, Upcoming: []Upcoming{},
+	}
 	st.CARootTrusted = s.trust.Trusted()
 	st.CARootError = s.trust.LastError()
 	for _, d := range cfg.Destinations {
 		ds := DestinationStatus{ID: d.ID}
 		if v := s.destStates[d.ID]; v != nil {
 			ds.destState = *v
-			if !admin {
-				ds.LastError = ""
-			}
 		}
 		st.Destinations = append(st.Destinations, ds)
 	}
@@ -607,11 +613,6 @@ func (s *Service) Status(admin bool) (Status, error) {
 
 	if err := s.db.Order("sent_at DESC").Limit(25).Find(&st.Recent).Error; err != nil {
 		return st, err
-	}
-	if !admin {
-		for i := range st.Recent {
-			st.Recent[i].Results = ""
-		}
 	}
 
 	maxThreshold := 0
