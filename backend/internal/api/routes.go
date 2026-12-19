@@ -15,6 +15,8 @@ import (
 type RouteExtension func(loggedIn, admin *gin.RouterGroup)
 
 func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extensions ...RouteExtension) {
+	// Bound memory before any handler reads a body.
+	r.Use(LimitRequestBody(MaxRequestBodyBytes))
 	// The separate-port development UI and explicit API URL use credentialed CORS.
 	// The CSRF middleware independently verifies the same origin on writes.
 	r.Use(func(c *gin.Context) {
