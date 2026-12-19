@@ -1,8 +1,7 @@
 # The released 0.30.2 server predates ML-DSA. Keep the upstream source immutable.
 FROM golang:1.27.5-bookworm AS builder
 WORKDIR /src
-ADD --checksum=sha256:ebdaddf237a9250df5ccfe34724352e52db7335bd2b1c21dcfde9cf866eebf0b https://codeload.github.com/smallstep/certificates/tar.gz/a4f00d0ba02bd40d05218b1a090c2711fb7eeab3 /tmp/certificates.tar.gz
-RUN tar -xzf /tmp/certificates.tar.gz --strip-components=1
+ADD https://github.com/smallstep/certificates.git#a4f00d0ba02bd40d05218b1a090c2711fb7eeab3 /src
 # step-ca generates its own HTTPS key with keyutil.GenerateDefaultKey on every launch.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -X main.Version=dev-a4f00d0ba02b -X go.step.sm/crypto/keyutil.DefaultKeyCurve=P-384" -o /out/step-ca ./cmd/step-ca
