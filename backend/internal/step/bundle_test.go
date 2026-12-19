@@ -41,7 +41,7 @@ func TestPFXBundleContainsOnlyTheProtectedKey(t *testing.T) {
 	bundle := &CertBundle{CertPEM: certPEM, FullChainPEM: leaf, KeyPEM: pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})}
 	const password = "test-only-export-password"
 	client := &StepClient{}
-	raw, err := client.CreateDownloadBundle(bundle, "pfx", password)
+	raw, err := client.CreateDownloadBundle(t.Context(), bundle, "pfx", password)
 	if err != nil {
 		t.Fatal(err)
 	}

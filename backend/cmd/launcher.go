@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
@@ -88,12 +91,14 @@ func runCommand(args []string) error {
 			fmt.Printf("CA_ROOT_FINGERPRINT=%s\n", client.CARootFingerprint)
 			return nil
 		}
-		bundle, err := client.IssueCertificate("test.example.com", nil, 0, step.DefaultKeyType)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		bundle, err := client.IssueCertificate(ctx, "test.example.com", nil, 0, step.DefaultKeyType)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("Issued test.example.com with serial %s.\n", bundle.Serial)
-		if err := client.RevokeCertificate(bundle.Serial); err != nil {
+		if err := client.RevokeCertificate(ctx, bundle.Serial); err != nil {
 			return fmt.Errorf("revoke diagnostic serial %s: %w", bundle.Serial, err)
 		}
 		fmt.Println("CA confirmed revocation of the diagnostic certificate.")

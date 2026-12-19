@@ -52,5 +52,5 @@ func signingError(output []byte, err error, days int) error {
 	if match := maxValidity.FindStringSubmatch(message); len(match) > 0 && days > 0 {
 		return &ValidityError{days, match[1]}
 	}
-	return fmt.Errorf("step command failed: %s: %w", message, err)
+	return err
 }

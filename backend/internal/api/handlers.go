@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,7 +91,22 @@ func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 	return true
 }
 
+func stepInterrupted(c *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Certificate operation timed out."})
+	case errors.Is(err, context.Canceled):
+		c.JSON(http.StatusRequestTimeout, gin.H{"error": "Certificate operation canceled."})
+	default:
+		return false
+	}
+	return true
+}
+
 func signingFailure(c *gin.Context, err error, action string) {
+	if stepInterrupted(c, err) {
+		return
+	}
 	var input step.CSRInputError
 	if errors.As(err, &input) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": input.Error()})
@@ -137,7 +153,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		return
 	}
 	// Generate certificate using step CLI
-	bundle, err := h.stepClient.IssueCertificate(req.CN, req.SANs, req.NotAfterDays, req.KeyType)
+	bundle, err := h.stepClient.IssueCertificate(c.Request.Context(), req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	if err != nil {
 		signingFailure(c, err, "issue certificate")
 		return
@@ -192,13 +208,19 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		return
 	}
 
-	// Create download bundle
-	downloadData, err := h.stepClient.CreateDownloadBundle(bundle, req.Format, req.PFXPassword)
+	// Record confirmed issuance even if the request was canceled before delivery.
+	downloadData, err := h.stepClient.CreateDownloadBundle(c.Request.Context(), bundle, req.Format, req.PFXPassword)
 	if err != nil {
+		if stepInterrupted(c, err) {
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create download bundle"})
 		return
 	}
 
+	if stepInterrupted(c, c.Request.Context().Err()) {
+		return
+	}
 	c.Header("Cache-Control", "no-store")
 	// Return certificate info and download data
 	response := CertResponse{
@@ -245,7 +267,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		return
 	}
 	// Sign CSR using step CLI
-	bundle, err := h.stepClient.SignCSR(req.CSRPEM, req.NotAfterDays)
+	bundle, err := h.stepClient.SignCSR(c.Request.Context(), req.CSRPEM, req.NotAfterDays)
 	if err != nil {
 		signingFailure(c, err, "sign CSR")
 		return
@@ -298,6 +320,9 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		return
 	}
 
+	if stepInterrupted(c, c.Request.Context().Err()) {
+		return
+	}
 	// Return certificate info
 	response := CertResponse{
 		Serial:                cert.Serial,
@@ -497,7 +522,10 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
-	if err := h.stepClient.RevokeCertificate(serial); err != nil {
+	if err := h.stepClient.RevokeCertificate(c.Request.Context(), serial); err != nil {
+		if stepInterrupted(c, err) {
+			return
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("CA revocation failed: %v", err)})
 		return
 	}
@@ -506,6 +534,9 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
+	if stepInterrupted(c, c.Request.Context().Err()) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "Certificate revoked successfully"})
 }
 
