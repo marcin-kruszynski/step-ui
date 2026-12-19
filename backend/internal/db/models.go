@@ -16,7 +16,8 @@ type Certificate struct {
 	Status                string     `json:"status"`       // active, revoked, expired
 	KeyStrategy           string     `json:"key_strategy"` // server, csr
 	KeyType               string     `json:"key_type"`
-	StorageRef            string     `json:"storage_ref"` // ephemeral, or file path
+	KeyDelivery           string     `json:"key_delivery,omitempty"` // prepared, failed, or empty for CSR and older records
+	StorageRef            string     `json:"storage_ref"`            // ephemeral, or file path
 	OwnerUser             string     `json:"owner_user"`
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`

@@ -164,6 +164,7 @@ export default function CertificateArchive() {
                         <span className="capitalize">
                           {cert.status}
                         </span>
+                        {cert.key_delivery === 'failed' && <p className="mt-1 text-xs font-medium text-danger">Key delivery failed</p>}
                       </td>
 
                       <td data-label="Expiration" className="px-4 py-2.5 text-sm text-body">

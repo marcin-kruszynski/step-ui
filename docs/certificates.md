@@ -16,6 +16,14 @@ For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA
 
 **Save the issuance bundle before closing or refreshing the page.** While the result is open, you can download the browser copy again. Select public certificate retention when issuing or signing to make the leaf and intermediate-chain PEM available later in Inventory. Administrators can set the retention default in **Settings → Certificate Issuance Defaults**.
 
+For PFX, use a single-line password without trailing whitespace. The exporter cannot encode characters above U+FFFF, including most emoji. Step UI checks the password before contacting the CA.
+
+## If key delivery fails
+
+**Key delivery failed** means the CA issued a certificate but Step UI could not prepare its private key bundle. The certificate can still be active. Search **Inventory** for the serial shown in the error and revoke that serial before trying again. For a renewal, the error identifies the new certificate. The original remains unchanged. Retained public PEM files cannot recover the private key.
+
+The issue and renew APIs return HTTP 500 with `code` set to `delivery_failed` and the new `certificate`, including its ID and serial. The certificate's `key_delivery` field records `failed` or `prepared` independently of revocation and expiry. It is absent for older records and CSR signing. `prepared` means the server built the bundle. Step UI cannot confirm that a client saved it. If the inventory transaction itself fails, the response contains `inventory_failed` and the serial for revocation directly at the CA.
+
 ## Download once from a terminal
 
 1. Open Step UI over HTTPS with an HTTPS API endpoint. Select **Prepare a one-time terminal download** before issuing the certificate.

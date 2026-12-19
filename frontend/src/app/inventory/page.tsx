@@ -140,6 +140,7 @@ export default function Inventory() {
 
   const filteredCertificates = certificates.filter((cert: Certificate) => {
     const matchesSearch = cert.cn.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      cert.serial?.toLowerCase().includes(searchTerm.toLowerCase()) ||
       cert.sans?.some((san: string) => san.toLowerCase().includes(searchTerm.toLowerCase()))
     const matchesStatus = !statusFilter || cert.status === statusFilter
     return matchesSearch && matchesStatus
@@ -168,9 +169,9 @@ export default function Inventory() {
           <div className="list-toolbar inventory-filters" role="search" aria-label="Filter inventory">
             <label className="search-field">
               <Search size={16} aria-hidden="true" />
-              <span className="sr-only">Search certificates by common name or SAN</span>
+              <span className="sr-only">Search certificates by common name, SAN or serial</span>
               <input id="search" type="search" value={searchTerm} onChange={event => setSearchTerm(event.target.value)}
-                placeholder="Search by CN or SAN" />
+                placeholder="Search by CN, SAN or serial" />
             </label>
             <select id="status" aria-label="Certificate status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
               <option value="">All statuses</option>
@@ -208,12 +209,16 @@ export default function Inventory() {
                   <tr key={cert.id} className="hover:bg-canvas">
                     <td data-label="Certificate" className="px-4 py-2.5 text-sm font-medium text-ink">
                       {cert.cn}
+                      {cert.key_delivery === 'failed' && <div className="mt-1 break-all font-mono text-xs text-subtle">
+                        Serial: {cert.serial}
+                      </div>}
                     </td>
                     <td data-label="Status" className="px-4 py-2.5 whitespace-nowrap">
                       <div className="flex items-center">
                         {getStatusIcon(cert.status)}
                         <span className="ml-2 text-sm text-ink capitalize">{cert.status}</span>
                       </div>
+                      {cert.key_delivery === 'failed' && <p className="mt-1 text-xs font-medium text-danger">Key delivery failed</p>}
                     </td>
                     <td data-label="Expires" className="px-4 py-2.5 whitespace-nowrap text-sm text-ink">
                       {formatDate(cert.not_after)}
@@ -308,6 +313,10 @@ export default function Inventory() {
                   <label className="text-sm font-medium text-subtle">Status</label>
                   <p className="text-sm text-ink capitalize">{selectedCert.status}</p>
                 </div>
+                {selectedCert.key_delivery === 'failed' && <p className="text-sm text-danger">
+                  Key delivery failed. Step UI could not prepare the bundle and cannot recover the private key.
+                  {selectedCert.status === 'active' && ' An administrator should revoke this serial before issuing a replacement.'}
+                </p>}
                 <div>
                   <label className="text-sm font-medium text-subtle">Expires</label>
                   <p className="text-sm text-ink">{formatDate(selectedCert.not_after)}</p>

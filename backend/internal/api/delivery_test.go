@@ -1,0 +1,327 @@
+package api
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"step-ca-webui/internal/db"
+	"step-ca-webui/internal/step"
+)
+
+const deliveryRequest = `{"cn":"leaf.test","sans":["alt.test"],"format":"pfx","pfx_password":"test-export","retain_certificate":true,"terminal_download":true}`
+
+type deliveryResponse struct {
+	Code         string
+	Serial       string
+	Certificate  CertResponse
+	Certificates []CertResponse
+	Download     *struct {
+		Data     []byte
+		Terminal *terminalTicket
+	}
+}
+
+type deliveryTest struct {
+	*Handlers
+	router        *gin.Engine
+	recorded      bool
+	notifications []string
+	calls         string
+}
+
+func setDeliveryPair(t *testing.T, serial int64) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEAF", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	t.Setenv("KEY", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private})))
+}
+
+func setupDelivery(t *testing.T) *deliveryTest {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "inventory.db")
+	database, err := db.NewDatabase(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := database.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = sql.Close()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Error(err)
+		}
+		for _, marker := range []string{"PRIVATE KEY-----", "test-export", "test-provisioner", "test-pfx", "privkey.pem", "cert.p12"} {
+			if bytes.Contains(data, []byte(marker)) {
+				t.Error("private material or bundle found in inventory database")
+			}
+		}
+	})
+
+	// Run only our stub, even on a developer machine with a configured step CLI.
+	t.Setenv("PATH", dir)
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	t.Setenv("FAIL_AT", "")
+	setDeliveryPair(t, 123456)
+	const script = `#!/bin/sh
+set -eu
+echo "$1 $2" >> "$CALLS"
+case "$1 $2" in
+  "ca root") ;;
+  "ca token") echo eyTest ;;
+  "ca certificate")
+    if [ "$FAIL_AT" = ca ]; then exit 1; fi
+    printf '%s' "$LEAF" > "$4"
+    case "$FAIL_AT" in
+      missing) ;;
+      empty) : > "$5" ;;
+      *) printf '%s' "$KEY" > "$5" ;;
+    esac ;;
+  "certificate p12")
+    case "$FAIL_AT" in
+      pfx) echo 'test-export / sensitive diagnostic' >&2; exit 1 ;;
+      empty-pfx) : > "$3" ;;
+      *) printf 'test-pfx' > "$3" ;;
+    esac ;;
+  "ca revoke")
+    echo "serial $3" >> "$CALLS"
+    [ "$FAIL_AT" != revoke ] ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "step"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandlers(database, &step.StepClient{ProvisionerPassword: "test-provisioner"})
+	h.terminal = newTerminalDownloads(time.Minute)
+	r := gin.New()
+	f := &deliveryTest{Handlers: h, router: r, calls: os.Getenv("CALLS")}
+	database.OnCertificate = func(event db.CertificateEvent) { f.notifications = append(f.notifications, event.Action) }
+	r.Use(func(c *gin.Context) { c.Next(); f.recorded = c.GetBool("certificateAuditRecorded") })
+	r.POST("/issue", h.IssueCertificate)
+	r.POST("/:id/renew", h.RenewCertificate)
+	r.POST("/:id/revoke", h.RevokeCertificate)
+	r.GET("/", h.ListCertificates)
+	r.GET("/archived", h.ListArchivedCertificates)
+	r.GET("/:id", h.GetCertificate)
+	return f
+}
+
+func (f *deliveryTest) request(t *testing.T, method, path, body string, status int) deliveryResponse {
+	t.Helper()
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	if w.Code != status || strings.Contains(w.Body.String(), "test-export") || strings.Contains(w.Body.String(), "sensitive diagnostic") {
+		t.Fatalf("%s %s: unexpected response or leaked diagnostic (HTTP %d)", method, path, w.Code)
+	}
+	var result deliveryResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if (result.Download != nil || result.Code != "") && w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("missing no-store")
+	}
+	return result
+}
+
+func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
+	for _, path := range []string{"/issue", "/original/renew"} {
+		t.Run(path, func(t *testing.T) {
+			f := setupDelivery(t)
+			renew := path != "/issue"
+			if renew {
+				original := db.Certificate{
+					ID: "original", CN: "old.test", SANs: "[]", KeyStrategy: "server",
+					Serial: "11", Status: "active", NotAfter: time.Now().Add(time.Hour),
+				}
+				if err := f.db.CreateCertificate(&original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("FAIL_AT", "pfx")
+			result := f.request(t, "POST", path, deliveryRequest, 500)
+			cert := result.Certificate
+			if !f.recorded || result.Code != "delivery_failed" || result.Download != nil || len(f.terminal.pending) != 0 || len(f.notifications) != 0 {
+				t.Fatal("missing failure marker or unexpected success side effects")
+			}
+			if cert.ID == "" || cert.ID == "original" || cert.Serial != "123456" || cert.Status != "active" || cert.KeyDelivery != "failed" || !cert.HasRetainedCertificate {
+				t.Fatalf("unexpected certificate: %+v", cert)
+			}
+			events, err := f.db.GetAuditEvents(cert.ID, 10)
+			want := "Private key bundle unavailable for serial 123456"
+			if renew {
+				want += ", previous certificate ID: original"
+			}
+			if err != nil || len(events) != 1 || events[0].Action != "delivery_failed" || events[0].Details != want {
+				t.Fatalf("unexpected delivery history: %v, %v", events, err)
+			}
+			if renew {
+				original, err := f.db.GetCertificate("original")
+				if err != nil || original.Serial != "11" || original.Status != "active" || original.KeyDelivery != "" {
+					t.Fatal("original changed")
+				}
+			}
+			list := f.request(t, "GET", "/?status=active", "", 200).Certificates
+			if len(list) == 0 || list[0].ID != cert.ID || list[0].KeyDelivery != "failed" {
+				t.Fatal("missing active inventory entry")
+			}
+			url := "/" + cert.ID
+			t.Setenv("FAIL_AT", "revoke")
+			f.request(t, "POST", url+"/revoke", "", 502)
+			if current := f.request(t, "GET", url, "", 200).Certificate; current.Status != "active" || current.KeyDelivery != "failed" || current.Serial != cert.Serial {
+				t.Fatal("failed revocation changed the record")
+			}
+			t.Setenv("FAIL_AT", "")
+			f.request(t, "POST", url+"/revoke", "", 200)
+			calls, err := os.ReadFile(f.calls)
+			if err != nil || strings.Count(string(calls), "ca revoke\nserial 123456\n") != 2 || strings.Join(f.notifications, ",") != "revoked" {
+				t.Fatal("wrong revocation serial or notification")
+			}
+			if err := f.db.ArchiveCertificate(cert.ID, "tester"); err != nil {
+				t.Fatal(err)
+			}
+			archived := f.request(t, "GET", "/archived", "", 200).Certificates
+			if len(archived) != 1 || archived[0].Status != "revoked" || archived[0].KeyDelivery != "failed" {
+				t.Fatal("archive lost delivery history")
+			}
+		})
+	}
+}
+
+func TestDeliveryValidationAndCAFailure(t *testing.T) {
+	f := setupDelivery(t)
+	for _, input := range []string{
+		`{"cn":"host","format":"zip"}`,
+		`{"cn":"host","format":"pfx"}`,
+		`{"cn":"host","format":"pfx","pfx_password":"bad "}`,
+		`{"cn":"host","format":"pfx","pfx_password":"bad🔒"}`,
+		`{"cn":"host","format":"pfx","pfx_password":"bad\u0000pass"}`,
+		`{"cn":"host","format":"pfx","pfx_password":"bad\npass"}`,
+	} {
+		f.request(t, "POST", "/issue", input, 400)
+	}
+	if _, err := os.Stat(f.calls); !os.IsNotExist(err) {
+		t.Fatal("invalid input reached step")
+	}
+	t.Setenv("FAIL_AT", "ca")
+	result := f.request(t, "POST", "/issue", deliveryRequest, 500)
+	certs, err := f.db.ListCertificates(0, 0, "")
+	if err != nil || len(certs) != 0 || f.recorded || result.Certificate.ID != "" || result.Code != "" || result.Download != nil || len(f.notifications) != 0 {
+		t.Fatal("signing failure treated as issuance")
+	}
+}
+
+func TestDeliveryMissingOutput(t *testing.T) {
+	for _, failure := range []string{"missing", "empty", "mismatched", "empty-pfx"} {
+		t.Run(failure, func(t *testing.T) {
+			f := setupDelivery(t)
+			t.Setenv("FAIL_AT", failure)
+			if failure == "mismatched" {
+				leaf := os.Getenv("LEAF")
+				setDeliveryPair(t, 654321)
+				t.Setenv("LEAF", leaf)
+			}
+			body := `{"cn":"leaf.test"}`
+			if failure == "empty-pfx" {
+				body = deliveryRequest
+			}
+			result := f.request(t, "POST", "/issue", body, 500)
+			if result.Code != "delivery_failed" || result.Certificate.Serial != "123456" || result.Download != nil || result.Certificate.HasRetainedCertificate != (failure == "empty-pfx") {
+				t.Fatal("missing key or PFX was not handled")
+			}
+		})
+	}
+}
+
+func TestDeliveryAuditRollback(t *testing.T) {
+	f := setupDelivery(t)
+	if err := f.db.DB.Exec("CREATE TRIGGER reject_failure BEFORE INSERT ON audit_events WHEN NEW.action = 'delivery_failed' BEGIN SELECT RAISE(ABORT, 'test'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAIL_AT", "pfx")
+	result := f.request(t, "POST", "/issue", deliveryRequest, 500)
+	certs, err := f.db.ListCertificates(0, 0, "")
+	if err != nil || len(certs) != 0 || f.recorded || result.Code != "inventory_failed" || result.Serial != "123456" || len(f.notifications) != 0 {
+		t.Fatal("failed transaction was reported as committed or lost serial")
+	}
+	artifacts, err := f.db.GetArtifactAvailability()
+	if err != nil || len(artifacts) != 0 {
+		t.Fatal("artifact survived rollback")
+	}
+}
+
+func TestDeliveryPreparedWithTerminalFallback(t *testing.T) {
+	f := setupDelivery(t)
+	for i := 0; i < maxPendingBundles; i++ {
+		f.terminal.pending[[32]byte{byte(i)}] = pendingBundle{}
+	}
+	result := f.request(t, "POST", "/issue", deliveryRequest, 200)
+	for _, format := range []string{"pfx", "pem"} {
+		if format == "pem" {
+			setDeliveryPair(t, 654321)
+			result = f.request(t, "POST", "/"+result.Certificate.ID+"/renew", "", 200)
+		}
+		if result.Certificate.KeyDelivery != "prepared" || result.Download == nil || result.Download.Terminal != nil {
+			t.Fatal("browser bundle unavailable")
+		}
+		data := result.Download.Data
+		archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		for _, file := range archive.File {
+			reader, err := file.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[file.Name] = string(content)
+		}
+		if files["cert.pem"] != os.Getenv("LEAF") ||
+			(format == "pem" && (files["privkey.pem"] != os.Getenv("KEY") || files["cert.p12"] != "")) ||
+			(format == "pfx" && (files["cert.p12"] != "test-pfx" || files["privkey.pem"] != "")) {
+			t.Errorf("wrong %s contents", format)
+		}
+	}
+	if strings.Join(f.notifications, ",") != "issued,renewed" {
+		t.Fatal("missing issuance or renewal notification")
+	}
+}
