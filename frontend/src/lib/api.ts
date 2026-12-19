@@ -2,29 +2,21 @@
 // 2026-11-14: Add retained PEM availability and authenticated download API methods.
 import axios from 'axios'
 
-interface RuntimeConfig {
-  apiUrl: string
-  browserTicket?: string
-  expiresAt?: number
-}
-let cached: Promise<RuntimeConfig> | undefined
-let refreshAfter = Infinity
-function runtimeConfig(): Promise<RuntimeConfig> {
-  if (!cached || Date.now() >= refreshAfter) {
-    refreshAfter = Infinity
-    cached = fetch('/config', { cache: 'no-store' }).then(async response => {
-      if (!response.ok) throw new Error('Cannot read API configuration')
-      const config: RuntimeConfig = await response.json()
-      refreshAfter = config.expiresAt ? (config.expiresAt - 30) * 1000 : Infinity
-      return config
-    }).catch(error => { cached = undefined; throw error })
-  }
-  return cached
+let cachedApiUrl: Promise<string> | undefined
+function runtimeApiUrl(): Promise<string> {
+  cachedApiUrl ??= fetch('/config', { cache: 'no-store' }).then(async response => {
+    if (!response.ok) throw new Error('Cannot read API configuration')
+    const { apiUrl } = await response.json()
+    return apiUrl || '/'
+  }).catch(error => {
+    cachedApiUrl = undefined
+    throw error
+  })
+  return cachedApiUrl
 }
 
 export async function publicApiEndpoint(path: string) {
-  const { apiUrl } = await runtimeConfig()
-  const base = new URL(apiUrl || '/', window.location.origin)
+  const base = new URL(await runtimeApiUrl(), window.location.origin)
   const prefix = base.pathname.endsWith('/') ? base.pathname.slice(0, -1) : base.pathname
   return new URL(prefix + path, base.origin).href
 }
@@ -35,9 +27,7 @@ const api = axios.create({
 })
 
 api.interceptors.request.use(async config => {
-  const runtime = await runtimeConfig()
-  config.baseURL ??= runtime.apiUrl || '/'
-  if (runtime.browserTicket) config.headers.set('Authorization', 'Bearer ' + runtime.browserTicket)
+  config.baseURL ??= await runtimeApiUrl()
   return config
 })
 
@@ -50,6 +40,7 @@ export interface Certificate {
   status: string
   owner: string
   key_strategy: string
+  key_delivery?: 'prepared' | 'failed'
   key_type: IssueRequest['key_type'] | ''
   created_at: string
   updated_at: string

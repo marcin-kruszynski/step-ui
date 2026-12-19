@@ -3,10 +3,10 @@
 import { PageTitle } from '@/app/navigation'
 
 // Certificate alerts: settings, destinations, status and history. Self-contained
-// (with lib/alerts-api.ts) so the feature can be removed cleanly. Admins
-// edit; viewers get the same page read-only, never seeing secret values.
+// (with lib/alerts-api.ts) so the feature can be removed cleanly. Only
+// the administrator view loads the schema and settings.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Bell, BellOff, Plus, Trash2, Send, RefreshCw, CheckCircle, XCircle, AlertTriangle, Clock } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
@@ -17,6 +17,7 @@ import {
   AlertConfig,
   AlertField,
   AlertStatus,
+  AlertSummary,
   AlertTypeSchema,
   SecretState,
 } from '@/lib/alerts-api'
@@ -119,8 +120,76 @@ const inputClass =
 
 export default function AlertsPage() {
   const { admin: user } = useAuth()
-  const isAdmin = user?.role === 'admin'
+  if (!user) return null
+  return user.role === 'admin' ? <AdminAlerts key={user.id} /> : <ViewerAlerts key={user.id} />
+}
 
+function AlertLoading() {
+  return <div className="loading-area"><p role="status">Loading…</p></div>
+}
+
+function AlertError() {
+  return <div role="alert" className="error-panel">Could not load certificate alerts. <button onClick={() => location.reload()}>Retry</button></div>
+}
+
+function ViewerAlerts() {
+  const [status, setStatus] = useState<AlertSummary | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    alertsApi.status().then(setStatus, () => setFailed(true))
+  }, [])
+
+  if (failed) return <AlertError />
+  if (!status) return <AlertLoading />
+
+  return (
+    <div className="page-shell max-w-4xl">
+      <header className="page-heading">
+        <PageTitle>Certificate Alerts</PageTitle>
+        <p className="record-count">Read-only access.</p>
+      </header>
+      <div className="panel px-4 py-3">
+        <StatusHeading enabled={status.enabled} status={status} />
+      </div>
+    </div>
+  )
+}
+
+function StatusHeading({ enabled, status, pending, result }: {
+  enabled: boolean
+  status: AlertSummary | null
+  pending?: boolean
+  result?: string
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      {(pending ?? enabled) ? (
+        <Bell className="h-6 w-6 text-success mt-0.5" />
+      ) : (
+        <BellOff className="h-6 w-6 text-subtle mt-0.5" />
+      )}
+      <div>
+        <h2 className="text-base font-semibold text-ink">
+          Alerts are {enabled ? 'on' : 'off'}
+          {pending !== undefined && pending !== enabled && (
+            <span className="ml-2 text-sm font-normal text-warning">
+              (turning {pending ? 'on' : 'off'} when you save)
+            </span>
+          )}
+        </h2>
+        <p className="mt-1 text-sm text-subtle">
+          Check interval: {status?.check_interval_minutes ?? 60} minutes. Last check:{' '}
+          {relativeTime(status?.last_check ?? null)}
+          {result ? ` — ${result}` : ''}
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function AdminAlerts() {
+  const active = useRef(false)
   const [schema, setSchema] = useState<AlertTypeSchema[]>([])
   const [baseline, setBaseline] = useState<Draft | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -131,31 +200,44 @@ export default function AlertsPage() {
   const [testing, setTesting] = useState<string | null>(null)
   const [addType, setAddType] = useState('')
 
+  // The global toaster can outlive this account and its in-flight requests.
+  const notify = useCallback((kind: 'success' | 'error', message: string, duration?: number) => {
+    if (active.current) toast[kind](message, { id: 'alerts', duration })
+  }, [])
+
   const loadStatus = useCallback(async () => {
+    if (!active.current) return
     try {
-      setStatus(await alertsApi.status())
+      const next = await alertsApi.status()
+      setStatus('destinations' in next ? next : null)
     } catch {
       // status is secondary; the page still works without it
     }
   }, [])
 
   useEffect(() => {
+    active.current = true
     ;(async () => {
       try {
         const [sch, cfg] = await Promise.all([alertsApi.schema(), alertsApi.config()])
+        if (!active.current) return
         setSchema(sch)
         const d = toDraft(cfg)
         setBaseline(d)
         setDraft(d)
         setAddType(sch[0]?.type || '')
       } catch (err: any) {
-        toast.error(err.response?.data?.error || 'Failed to load alert settings')
+        notify('error', err.response?.data?.error || 'Failed to load alert settings')
       } finally {
         setLoading(false)
       }
       loadStatus()
     })()
-  }, [loadStatus])
+    return () => {
+      active.current = false
+      toast.remove('alerts')
+    }
+  }, [loadStatus, notify])
 
   const dirty = useMemo(
     () => !!draft && !!baseline && JSON.stringify(saveShape(draft)) !== JSON.stringify(saveShape(baseline)),
@@ -163,7 +245,6 @@ export default function AlertsPage() {
   )
 
   useRegisterNavigationGuard(dirty ? UNSAVED_WARNING : null)
-
 
   const schemaFor = (type: string) => schema.find((s) => s.type === type)
 
@@ -211,7 +292,7 @@ export default function AlertsPage() {
     if (!draft) return
     const thresholds = parseThresholds(draft.thresholdsText)
     if (!thresholds) {
-      toast.error('Thresholds must be whole numbers of days between 1 and 365, e.g. 30, 7, 1')
+      notify('error', 'Thresholds must be whole numbers of days between 1 and 365, e.g. 30, 7, 1')
       return
     }
     setSaving(true)
@@ -232,13 +313,14 @@ export default function AlertsPage() {
           clear_secrets: x.clearSecrets,
         })),
       })
+      if (!active.current) return
       const d = toDraft(saved)
       setBaseline(d)
       setDraft(d)
-      toast.success('Alert settings saved')
+      notify('success', 'Alert settings saved')
       loadStatus()
     } catch (err: any) {
-      toast.error(err.response?.data?.error || 'Failed to save alert settings')
+      notify('error', err.response?.data?.error || 'Failed to save alert settings')
     } finally {
       setSaving(false)
     }
@@ -248,9 +330,9 @@ export default function AlertsPage() {
     setChecking(true)
     try {
       const res = await alertsApi.checkNow()
-      toast.success(res.summary, { duration: 6000 })
+      notify('success', res.summary, 6000)
     } catch (err: any) {
-      toast.error(err.response?.data?.error || 'Check failed')
+      notify('error', err.response?.data?.error || 'Check failed')
     } finally {
       setChecking(false)
       loadStatus()
@@ -261,81 +343,45 @@ export default function AlertsPage() {
     setTesting(dest.localKey)
     try {
       await alertsApi.test(dest.id)
-      toast.success(`Test alert sent to ${dest.name}`)
+      notify('success', `Test alert sent to ${dest.name}`)
     } catch (err: any) {
-      toast.error(err.response?.data?.error || 'Test failed', { duration: 10000 })
+      notify('error', err.response?.data?.error || 'Test failed', 10000)
     } finally {
       setTesting(null)
       loadStatus()
     }
   }
 
-  if (loading) {
-    return (
-      <div className="loading-area">
-        <p role="status">Loading…</p>
-      </div>
-    )
-  }
-
-  if (!draft) return <div role="alert" className="error-panel">Could not load certificate alerts. <button onClick={() => location.reload()}>Retry</button></div>
-
-  const readOnly = !isAdmin
+  if (loading) return <AlertLoading />
+  if (!draft || !baseline) return <AlertError />
 
   return (
     <div className="bg-canvas">
-      <div className={`page-shell max-w-4xl ${isAdmin && dirty ? 'pb-28' : ''}`}>
+      <div className={`page-shell max-w-4xl ${dirty ? 'pb-28' : ''}`}>
         <header className="page-heading">
           <PageTitle>Certificate Alerts</PageTitle>
-          {readOnly && (
-            <p className="record-count">Read-only access.</p>
-          )}
         </header>
 
         <div className="space-y-3">
           {/* Status */}
           <div className="panel">
             <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-              <div className="flex items-start gap-3">
-                {draft.enabled ? (
-                  <Bell className="h-6 w-6 text-success mt-0.5" />
-                ) : (
-                  <BellOff className="h-6 w-6 text-subtle mt-0.5" />
-                )}
-                <div>
-                  <h2 className="text-base font-semibold text-ink">
-                    Alerts are {baseline?.enabled ? 'on' : 'off'}
-                    {dirty && draft.enabled !== baseline?.enabled && (
-                      <span className="ml-2 text-sm font-normal text-warning">
-                        (turning {draft.enabled ? 'on' : 'off'} when you save)
-                      </span>
-                    )}
-                  </h2>
-                  <p className="mt-1 text-sm text-subtle">
-                    Expiry checked every {status?.check_interval_minutes ?? 60} minutes. Last check:{' '}
-                    {relativeTime(status?.last_check ?? null)}
-                    {status?.last_result ? ` — ${status.last_result}` : ''}
-                  </p>
-                </div>
-              </div>
+              <StatusHeading enabled={baseline.enabled} status={status} pending={draft.enabled} result={status?.last_result} />
               <div className="flex items-center gap-3 shrink-0">
-                {isAdmin && (
-                  <button
-                    onClick={checkNow}
-                    disabled={checking || dirty}
-                    title={dirty ? 'Save your changes first' : 'Run a check now (even if alerts are off)'}
-                    className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm font-medium rounded-md text-body bg-surface hover:bg-canvas disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <RefreshCw className={`h-4 w-4 mr-2 ${checking ? 'animate-spin' : ''}`} />
-                    Check now
-                  </button>
-                )}
+                <button
+                  onClick={checkNow}
+                  disabled={checking || dirty}
+                  title={dirty ? 'Save your changes first' : 'Run a check now (even if alerts are off)'}
+                  className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm font-medium rounded-md text-body bg-surface hover:bg-canvas disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className={`h-4 w-4 mr-2 ${checking ? 'animate-spin' : ''}`} />
+                  Check now
+                </button>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={draft.enabled}
                   aria-label="Alerts on or off"
-                  disabled={readOnly}
                   onClick={() => update((d) => ({ ...d, enabled: !d.enabled }))}
                   className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:cursor-not-allowed ${
                     draft.enabled ? 'bg-success-fill' : 'bg-control'
@@ -384,7 +430,6 @@ export default function AlertsPage() {
                   id="thresholds"
                   className={inputClass}
                   value={draft.thresholdsText}
-                  disabled={readOnly}
                   onChange={(e) => update((d) => ({ ...d, thresholdsText: e.target.value }))}
                   placeholder="30, 7, 1"
                 />
@@ -401,7 +446,6 @@ export default function AlertsPage() {
                   id="stepuiurl"
                   className={inputClass}
                   value={draft.step_ui_url}
-                  disabled={readOnly}
                   onChange={(e) => update((d) => ({ ...d, step_ui_url: e.target.value }))}
                   placeholder="https://step-ui.example.com"
                 />
@@ -416,11 +460,10 @@ export default function AlertsPage() {
                     list="timezones"
                     className={inputClass}
                     value={draft.time_zone}
-                    disabled={readOnly}
                     onChange={(e) => update((d) => ({ ...d, time_zone: e.target.value }))}
                     placeholder="UTC (server default)"
                   />
-                  {!readOnly && browserTimeZone && draft.time_zone !== browserTimeZone && (
+                  {browserTimeZone && draft.time_zone !== browserTimeZone && (
                     <button
                       type="button"
                       onClick={() => update((d) => ({ ...d, time_zone: browserTimeZone }))}
@@ -441,7 +484,6 @@ export default function AlertsPage() {
                   type="checkbox"
                   className="mt-1 rounded border-control text-brand focus:ring-brand"
                   checked={draft.trust_ca_root}
-                  disabled={readOnly}
                   onChange={(e) => update((d) => ({ ...d, trust_ca_root: e.target.checked }))}
                 />
                 <span>
@@ -480,7 +522,6 @@ export default function AlertsPage() {
                     key={f.key}
                     field={f}
                     dest={dest}
-                    readOnly={readOnly}
                     onChange={(fn) => updateDest(dest.localKey, fn)}
                   />
                 )
@@ -493,7 +534,6 @@ export default function AlertsPage() {
                           aria-label="Destination name"
                           className="block w-56 border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm font-medium disabled:bg-canvas"
                           value={dest.name}
-                          disabled={readOnly}
                           onChange={(e) => updateDest(dest.localKey, (x) => ({ ...x, name: e.target.value }))}
                         />
                         <span className="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-tint text-brand">
@@ -507,35 +547,30 @@ export default function AlertsPage() {
                             type="checkbox"
                             className="rounded border-control text-brand focus:ring-brand"
                             checked={dest.enabled}
-                            disabled={readOnly}
                             onChange={(e) => updateDest(dest.localKey, (x) => ({ ...x, enabled: e.target.checked }))}
                           />
                           Enabled
                         </label>
-                        {isAdmin && (
-                          <>
-                            <button
-                              onClick={() => test(dest)}
-                              disabled={!dest.id || dirty || testing !== null}
-                              title={!dest.id || dirty ? 'Save your changes first' : 'Send a test alert'}
-                              className="inline-flex items-center text-sm text-brand hover:underline disabled:text-subtle disabled:cursor-not-allowed"
-                            >
-                              <Send className={`h-4 w-4 mr-1 ${testing === dest.localKey ? 'animate-pulse' : ''}`} />
-                              Test
-                            </button>
-                            <button
-                              onClick={() => {
-                                if (confirm(`Remove "${dest.name}"? (Takes effect when you save.)`)) {
-                                  update((d) => ({ ...d, destinations: d.destinations.filter((x) => x.localKey !== dest.localKey) }))
-                                }
-                              }}
-                              className="text-danger hover:text-danger"
-                              title="Remove destination"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </>
-                        )}
+                        <button
+                          onClick={() => test(dest)}
+                          disabled={!dest.id || dirty || testing !== null}
+                          title={!dest.id || dirty ? 'Save your changes first' : 'Send a test alert'}
+                          className="inline-flex items-center text-sm text-brand hover:underline disabled:text-subtle disabled:cursor-not-allowed"
+                        >
+                          <Send className={`h-4 w-4 mr-1 ${testing === dest.localKey ? 'animate-pulse' : ''}`} />
+                          Test
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm(`Remove "${dest.name}"? (Takes effect when you save.)`)) {
+                              update((d) => ({ ...d, destinations: d.destinations.filter((x) => x.localKey !== dest.localKey) }))
+                            }
+                          }}
+                          className="text-danger hover:text-danger"
+                          title="Remove destination"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
 
@@ -581,29 +616,27 @@ export default function AlertsPage() {
               })}
             </div>
 
-            {isAdmin && (
-              <div className="px-4 py-2.5 border-t border-line flex flex-wrap items-center gap-3">
-                <select
-                  aria-label="Destination type"
-                  value={addType}
-                  onChange={(e) => setAddType(e.target.value)}
-                  className="border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
-                >
-                  {schema.map((s) => (
-                    <option key={s.type} value={s.type}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  onClick={addDestination}
-                  className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm font-medium rounded-md text-body bg-surface hover:bg-canvas"
-                >
-                  <Plus className="h-4 w-4 mr-1" />
-                  Add destination
-                </button>
-              </div>
-            )}
+            <div className="px-4 py-2.5 border-t border-line flex flex-wrap items-center gap-3">
+              <select
+                aria-label="Destination type"
+                value={addType}
+                onChange={(e) => setAddType(e.target.value)}
+                className="border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
+              >
+                {schema.map((s) => (
+                  <option key={s.type} value={s.type}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={addDestination}
+                className="inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm font-medium rounded-md text-body bg-surface hover:bg-canvas"
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                Add destination
+              </button>
+            </div>
           </div>
 
           {/* History */}
@@ -618,7 +651,7 @@ export default function AlertsPage() {
                 <table role="table" className="record-table min-w-full divide-y divide-line">
                   <thead className="bg-canvas">
                     <tr>
-                      {['Sent', 'Certificate', 'Alert', isAdmin ? 'Delivery' : null].filter(Boolean).map((h) => (
+                      {['Sent', 'Certificate', 'Alert', 'Delivery'].map((h) => (
                         <th scope="col" key={h} className="px-4 py-2 text-left text-xs font-medium text-subtle uppercase tracking-wider">
                           {h}
                         </th>
@@ -641,7 +674,7 @@ export default function AlertsPage() {
                             </span>
                           )}
                         </td>
-                        {isAdmin && <td data-label="Delivery" className="px-4 py-2 text-sm text-subtle">{a.results}</td>}
+                        <td data-label="Delivery" className="px-4 py-2 text-sm text-subtle">{a.results}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -650,14 +683,14 @@ export default function AlertsPage() {
             )}
           </div>
 
-          {isAdmin && status?.key_source && (
+          {status?.key_source && (
             <p className="text-xs text-subtle">Secrets are encrypted with the key from {status.key_source}.</p>
           )}
         </div>
       </div>
 
       {/* Save bar: appears only with unsaved changes */}
-      {isAdmin && dirty && (
+      {dirty && (
         <div className="save-bar fixed bottom-0 inset-x-0 bg-surface border-t border-line shadow-lg">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap gap-2 items-center justify-between">
             <span className="text-sm text-body">You have unsaved changes.</span>
@@ -687,12 +720,10 @@ export default function AlertsPage() {
 function FieldInput({
   field,
   dest,
-  readOnly,
   onChange,
 }: {
   field: AlertField
   dest: DraftDestination
-  readOnly: boolean
   onChange: (fn: (d: DraftDestination) => DraftDestination) => void
 }) {
   const id = `${dest.localKey}-${field.key}`
@@ -715,25 +746,21 @@ function FieldInput({
             <span className="flex-1 px-3 py-2 rounded-md bg-canvas border border-line text-sm text-subtle">
               •••••••• saved
             </span>
-            {!readOnly && (
-              <>
-                <button
-                  type="button"
-                  className="text-sm text-brand hover:underline"
-                  onClick={() => onChange((x) => ({ ...x, replacing: { ...x.replacing, [field.key]: true } }))}
-                >
-                  Replace
-                </button>
-                {!field.required && (
-                  <button
-                    type="button"
-                    className="text-sm text-danger hover:text-danger"
-                    onClick={() => onChange((x) => ({ ...x, clearSecrets: [...x.clearSecrets, field.key] }))}
-                  >
-                    Clear
-                  </button>
-                )}
-              </>
+            <button
+              type="button"
+              className="text-sm text-brand hover:underline"
+              onClick={() => onChange((x) => ({ ...x, replacing: { ...x.replacing, [field.key]: true } }))}
+            >
+              Replace
+            </button>
+            {!field.required && (
+              <button
+                type="button"
+                className="text-sm text-danger hover:text-danger"
+                onClick={() => onChange((x) => ({ ...x, clearSecrets: [...x.clearSecrets, field.key] }))}
+              >
+                Clear
+              </button>
             )}
           </div>
         ) : (
@@ -743,8 +770,7 @@ function FieldInput({
               type="password"
               autoComplete="new-password"
               className="block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm disabled:bg-canvas"
-              placeholder={readOnly ? 'not set' : field.placeholder || ''}
-              disabled={readOnly}
+              placeholder={field.placeholder || ''}
               value={dest.newSecrets[field.key] || ''}
               onChange={(e) => onChange((x) => ({ ...x, newSecrets: { ...x.newSecrets, [field.key]: e.target.value } }))}
             />
@@ -787,7 +813,6 @@ function FieldInput({
           type="checkbox"
           className="mt-1 rounded border-control text-brand focus:ring-brand"
           checked={checked}
-          disabled={readOnly}
           onChange={(e) => set(e.target.checked ? 'true' : 'false')}
         />
         <span className="text-sm text-body">{field.label}</span>
@@ -799,7 +824,7 @@ function FieldInput({
     return (
       <div>
         {label}
-        <select id={id} className={inputClass} value={value || field.default || ''} disabled={readOnly} onChange={(e) => set(e.target.value)}>
+        <select id={id} className={inputClass} value={value || field.default || ''} onChange={(e) => set(e.target.value)}>
           {field.options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -820,7 +845,6 @@ function FieldInput({
         className={inputClass}
         value={value}
         placeholder={field.placeholder || field.default || ''}
-        disabled={readOnly}
         onChange={(e) => set(e.target.value)}
       />
       {help}

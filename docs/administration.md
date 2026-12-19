@@ -19,9 +19,37 @@ Authentik installations can keep their group and username claims, scopes and
 custom CA trust. The password login stays available. Provider identities use
 the issuer and subject together.
 
+## Audit Log
+
+Administrators can open **Administration → Audit Log** to review events, newest
+first in UTC. Search by actor or certificate ID, then filter by action and
+result. **Recorded** means the event has no reliable success or failure status,
+as with older unrecognized events and expiry alerts.
+
+The log includes failed issuance, CSR signing, renewal and revocation attempts
+after authorization. CA errors distinguish issuance, CSR signing and revocation.
+Older entries may show a generic CA failure. A failed renewal normally refers
+to the original certificate.
+
+If the CA issued a certificate but key delivery failed, the log records a
+single **Key delivery** failure against the new certificate. The reason can
+identify a key, PFX or ZIP preparation problem. Revoke the new serial in
+Inventory before retrying. No issuance or renewal alert is sent in this case.
+
+The log displays fixed reasons and omits free-form historical details. Protect
+database backups because older rows can still contain sensitive information.
+
+The admin-only `GET /api/audit` returns `events` and `has_more`. Use `limit`
+(1–100, default 25) and a nonnegative `offset` to page through matching rows.
+For example, `/api/audit?action=renew&result=failure&q=alice` finds failed
+renewals matching `alice` in the actor or certificate ID.
+
 ## Expiry alerts
 
-Open **Alerts** to enable hourly checks on the local, unarchived inventory.
+Viewers can see whether alerts are on, the check interval and the last check time.
+Only administrators can view settings, recipients, alert history and delivery diagnostics.
+
+As an administrator, open **Alerts** to enable hourly checks on the local, unarchived inventory.
 The default thresholds are 30, 7 and 1 day before expiry, plus expiry itself.
 Choose a time zone and add SMTP, a generic/ntfy/Discord webhook, Pushover or
 an MQTT broker. Administrators can test a destination or run a check immediately.
@@ -69,7 +97,9 @@ wait for the next eligible check. A notification already in transit cannot be re
 
 ## API access
 
-An existing optional `API_AUTH_TOKEN` adds a bearer check to the API while
-keeping session and browser-origin checks. Configure the token on the backend
-and frontend server. The browser receives a short-lived signed value from
-`/config`. Deploy both images together when this option is enabled.
+Sign in with a local account or SSO. Protected API routes require a session
+cookie, and administrative actions require the administrator role. Writes
+must come from the configured browser origin. Public `/config` returns only
+the browser-facing API URL.
+
+If you used `API_AUTH_TOKEN`, [restrict direct API access before upgrading](migration.md#api-auth-token).

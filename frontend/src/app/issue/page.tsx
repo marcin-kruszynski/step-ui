@@ -18,6 +18,7 @@ import KeyTypeOptions from '@/components/KeyTypeOptions'
 import IssuanceDefaults from '@/components/IssuanceDefaults'
 import ValidityOptions from '@/components/ValidityOptions'
 import { useRegisterNavigationGuard } from '@/lib/navigation-guard'
+import { validatePFXPassword } from '@/lib/pfx'
 
 interface FormData {
   cn: string
@@ -84,16 +85,17 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
     format: 'pem' | 'pfx'
   } | null>(null)
 
-  const [downloaded, setDownloaded] = useState(false)
+  const [failure, setFailure] = useState<{ message: string; serial: string; inInventory: boolean } | null>(null)
+  const [downloadStarted, setDownloadStarted] = useState(false)
   const resultSection = useRef<HTMLElement>(null)
   useEffect(() => {
     const section = resultSection.current
-    if (!downloadData || !section) return
+    if (!section) return
     section.focus({ preventScroll: true })
     section.scrollIntoView({ block: 'start', behavior: 'instant' })
-  }, [downloadData])
+  }, [downloadData, failure])
 
-  const warning = downloadData && !downloaded ? 'Save the bundle before leaving to keep your browser copy of the private key.' : null
+  const warning = downloadData && !downloadStarted ? 'Save the bundle before leaving to keep your browser copy of the private key.' : null
   useRegisterNavigationGuard(warning)
 
   const {
@@ -124,6 +126,8 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
 
   const onSubmit = async (data: FormData) => {
     if (warning && !window.confirm(warning + " Replace this bundle?")) return
+    setFailure(null)
+    setDownloadData(null)
     setLoading(true)
     try {
       // Parse SANs from comma-separated string
@@ -143,19 +147,27 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
         not_after_days: data.not_after_days,
         key_type: data.key_type,
         format: data.format,
-        pfx_password: data.pfx_password,
+        pfx_password: data.format === 'pfx' ? data.pfx_password : undefined,
         retain_certificate: data.retain_certificate,
       }
 
       const response = source
         ? await certificateApi.renewCertificate(source.id, request)
         : await certificateApi.issueCertificate(request)
-      setDownloaded(false)
+      setDownloadStarted(false)
       setDownloadData({ ...response.download, requestedTerminal: Boolean(request.terminal_download), format: request.format })
       toast.success(source ? 'Replacement certificate issued' : 'Certificate issued successfully!')
     } catch (error: any) {
-      console.error('Failed to issue certificate:', error)
-      toast.error(error.response?.data?.error || 'Failed to issue certificate')
+      const problem = error.response?.data
+      if (problem?.code === 'delivery_failed' || problem?.code === 'inventory_failed') {
+        setFailure({
+          message: problem.error,
+          serial: problem.certificate?.serial ?? problem.serial,
+          inInventory: problem.code === 'delivery_failed',
+        })
+      } else {
+        toast.error(problem?.error || 'Unable to confirm issuance. Check Inventory before trying again.')
+      }
     } finally {
       setLoading(false)
     }
@@ -164,7 +176,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
   const handleDownload = () => {
     if (downloadData) {
       downloadBase64File(downloadData.data, downloadData.filename, downloadData.mime_type)
-      setDownloaded(true)
+      setDownloadStarted(true)
     }
   }
 
@@ -305,9 +317,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
                 </label>
                 <input
                   id="pfx_password"
-                  {...register('pfx_password', {
-                    required: format === 'pfx' ? 'PFX password is required' : false,
-                  })}
+                  {...register('pfx_password', { shouldUnregister: true, validate: validatePFXPassword })}
                   type="password"
                   className="mt-1 block w-full border-control rounded-md shadow-sm focus:ring-brand focus:border-brand sm:text-sm"
                   placeholder="Enter password for PFX file"
@@ -345,6 +355,16 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             </div>
           </form>
         </div>
+
+        {failure && (
+          <section ref={resultSection} tabIndex={-1} role="alert" className="error-panel mt-3">
+            <h2 className="font-semibold">{source ? 'Replacement certificate issued' : 'Certificate issued'} — key unavailable</h2>
+            <p>{failure.message}</p>
+            <p>Serial: <code className="break-all">{failure.serial}</code></p>
+            {source && <p>The original certificate is unchanged.</p>}
+            {failure.inInventory && <Link href="/inventory" className="underline">Open Inventory</Link>}
+          </section>
+        )}
 
         {/* Download Section */}
         {downloadData && (

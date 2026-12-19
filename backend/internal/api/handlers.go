@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/step"
@@ -28,7 +29,6 @@ type Handlers struct {
 	uiTLS            *uitls.Manager
 	plainHTTPSession bool
 	caddyIP          net.IP
-	bearerToken      string
 	db               *db.Database
 	stepClient       *step.StepClient
 }
@@ -67,12 +67,37 @@ type CertResponse struct {
 	Owner                  string     `json:"owner"`
 	KeyStrategy            string     `json:"key_strategy"`
 	KeyType                string     `json:"key_type"`
+	KeyDelivery            string     `json:"key_delivery,omitempty"`
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 	Serial                 string     `json:"serial"`
 	ArchivedAt             *time.Time `json:"archived_at"`
 	HasRetainedCertificate bool       `json:"has_retained_certificate"`
 	HasRetainedChain       bool       `json:"has_retained_chain"`
+}
+
+func certificateResponse(cert db.Certificate, availability db.ArtifactAvailability) CertResponse {
+	var sans []string
+	json.Unmarshal([]byte(cert.SANs), &sans)
+
+	return CertResponse{
+		ID:                     cert.ID,
+		CN:                     cert.CN,
+		SANs:                   sans,
+		RequestedValidityDays:  cert.RequestedValidityDays,
+		NotAfter:               cert.NotAfter,
+		Status:                 cert.EffectiveStatus(time.Now()),
+		Owner:                  cert.OwnerUser,
+		KeyStrategy:            cert.KeyStrategy,
+		KeyType:                cert.KeyType,
+		KeyDelivery:            cert.KeyDelivery,
+		CreatedAt:              cert.CreatedAt,
+		UpdatedAt:              cert.UpdatedAt,
+		Serial:                 cert.Serial,
+		ArchivedAt:             cert.ArchivedAt,
+		HasRetainedCertificate: availability.HasCertificate,
+		HasRetainedChain:       availability.HasChain,
+	}
 }
 
 type DownloadResponse struct {
@@ -84,6 +109,7 @@ type DownloadResponse struct {
 func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 	max := h.stepClient.MaxDuration
 	if max > 0 && days > int(max/(24*time.Hour)) {
+		c.Set("certificateFailureReason", "validity")
 		limit := step.FormatValidity(max)
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Requested %d days. The CA allows up to %s. Choose CA default or a shorter validity period.", days, limit)})
 		return false
@@ -91,38 +117,49 @@ func (h *Handlers) validDuration(c *gin.Context, days int) bool {
 	return true
 }
 
-func stepInterrupted(c *gin.Context, err error) bool {
+func stepErrorStatus(err error, fallback int) int {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "Certificate operation timed out."})
+		return http.StatusGatewayTimeout
 	case errors.Is(err, context.Canceled):
-		c.JSON(http.StatusRequestTimeout, gin.H{"error": "Certificate operation canceled."})
+		return http.StatusRequestTimeout
 	default:
+		return fallback
+	}
+}
+
+func stepInterrupted(c *gin.Context, err error) bool {
+	status := stepErrorStatus(err, 0)
+	if status == 0 {
 		return false
 	}
+	c.JSON(status, gin.H{"error": failureReasons[certificateFailureReason(status, "")]})
 	return true
 }
 
-func signingFailure(c *gin.Context, err error, action string) {
+func signingFailure(c *gin.Context, err error, reason string) {
 	if stepInterrupted(c, err) {
 		return
 	}
 	var input step.CSRInputError
 	if errors.As(err, &input) {
+		c.Set("certificateFailureReason", "invalid_csr")
 		c.JSON(http.StatusBadRequest, gin.H{"error": input.Error()})
 		return
 	}
 	var denied *step.ValidityError
 	if errors.As(err, &denied) {
+		c.Set("certificateFailureReason", "validity")
 		c.JSON(http.StatusBadRequest, gin.H{"error": denied.Error()})
 		return
 	}
-	log.Printf("Failed to %s: %v", action, err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to %s: %v", action, err)})
+	c.Set("certificateFailureReason", reason)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": failureReasons[reason]})
 }
 
 // IssueCertificate issues a new certificate
 func (h *Handlers) IssueCertificate(c *gin.Context) {
+	defer h.auditCertificateFailure(c, "issue_failed")
 	var req IssueRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -138,9 +175,19 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose PEM or PFX"})
 		return
 	}
-	if req.Format == "pfx" && (strings.TrimSpace(req.PFXPassword) == "" || strings.ContainsAny(req.PFXPassword, "\r\n\x00")) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "PFX requires a nonempty, single-line password"})
-		return
+	if req.Format == "pfx" {
+		// step trims trailing whitespace from password files and encodes PKCS#12 passwords as UCS-2.
+		password := req.PFXPassword
+		if password == "" || strings.ContainsAny(password, "\r\n\x00") || strings.TrimRightFunc(password, unicode.IsSpace) != password {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "PFX requires a nonempty, single-line password without trailing whitespace"})
+			return
+		}
+		for _, r := range password {
+			if r > 0xffff {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "PFX passwords cannot contain characters above U+FFFF, such as most emoji"})
+				return
+			}
+		}
 	}
 	if req.KeyType == "" {
 		req.KeyType = step.DefaultKeyType
@@ -152,11 +199,18 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	if !h.validDuration(c, req.NotAfterDays) {
 		return
 	}
-	// Generate certificate using step CLI
-	bundle, err := h.stepClient.IssueCertificate(c.Request.Context(), req.CN, req.SANs, req.NotAfterDays, req.KeyType)
-	if err != nil {
-		signingFailure(c, err, "issue certificate")
+	// A parsed leaf means issuance succeeded, even if step could not provide the key.
+	ctx := c.Request.Context()
+	bundle, deliveryErr := h.stepClient.IssueCertificate(ctx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
+	if bundle == nil {
+		signingFailure(c, deliveryErr, "ca_issue")
 		return
+	}
+
+	c.Header("Cache-Control", "no-store")
+	var downloadData []byte
+	if deliveryErr == nil {
+		downloadData, deliveryErr = h.stepClient.CreateDownloadBundle(ctx, bundle, req.Format, req.PFXPassword)
 	}
 
 	// Generate unique ID for the certificate
@@ -190,11 +244,25 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		}
 	}
 
-	action := "issued"
-	details := fmt.Sprintf("CN: %s, SANs: %v", req.CN, req.SANs)
-	if renewedFrom != "" {
-		action = "renewed"
-		details += ", previous certificate ID: " + renewedFrom
+	// Commit the CA result even if the request ended during packaging.
+	if deliveryErr == nil {
+		deliveryErr = ctx.Err()
+	}
+	var action, details string
+	if deliveryErr != nil {
+		cert.KeyDelivery = "failed"
+		action = "delivery_failed"
+		details = "Private key bundle unavailable for serial " + cert.Serial + ", stage: " + step.DeliveryStage(deliveryErr)
+		if renewedFrom != "" {
+			details += ", previous certificate ID: " + renewedFrom
+		}
+	} else {
+		cert.KeyDelivery = "prepared"
+		action = "issued"
+		if renewedFrom != "" {
+			action = "renewed"
+			details = "Previous certificate ID: " + renewedFrom
+		}
 	}
 	auditEvent := &db.AuditEvent{
 		CertID:    certID,
@@ -204,40 +272,32 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		Timestamp: time.Now(),
 	}
 	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"code":   "inventory_failed",
+			"serial": cert.Serial,
+			"error":  "The CA issued the certificate, but Step UI could not save it in Inventory. Revoke this serial at the CA.",
+		})
 		return
 	}
 
-	// Record confirmed issuance even if the request was canceled before delivery.
-	downloadData, err := h.stepClient.CreateDownloadBundle(c.Request.Context(), bundle, req.Format, req.PFXPassword)
-	if err != nil {
-		if stepInterrupted(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create download bundle"})
+	// The transaction recorded the outcome, including any delivery failure.
+	c.Set("certificateAuditRecorded", true)
+	response := certificateResponse(*cert, db.ArtifactAvailability{
+		HasCertificate: artifact != nil,
+		HasChain:       artifact != nil && artifact.ChainPEM != "",
+	})
+	if deliveryErr != nil {
+		c.JSON(stepErrorStatus(deliveryErr, http.StatusInternalServerError), gin.H{
+			"code":        "delivery_failed",
+			"certificate": response,
+			"error":       "The CA issued the certificate, but Step UI could not prepare the private key bundle. Revoke this serial in Inventory before trying again.",
+		})
 		return
 	}
 
-	if stepInterrupted(c, c.Request.Context().Err()) {
+	if stepInterrupted(c, ctx.Err()) {
 		return
 	}
-	c.Header("Cache-Control", "no-store")
-	// Return certificate info and download data
-	response := CertResponse{
-		Serial:                cert.Serial,
-		ID:                    certID,
-		CN:                    req.CN,
-		SANs:                  req.SANs,
-		RequestedValidityDays: req.NotAfterDays,
-		NotAfter:              bundle.NotAfter,
-		Status:                "active",
-		Owner:                 cert.OwnerUser,
-		KeyStrategy:           "server",
-		KeyType:               req.KeyType,
-		CreatedAt:             cert.CreatedAt,
-		UpdatedAt:             cert.UpdatedAt,
-	}
-
 	download := gin.H{
 		"data":      downloadData,
 		"filename":  fmt.Sprintf("%s-cert-bundle.zip", req.CN),
@@ -257,6 +317,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 
 // SignCSR signs a certificate signing request
 func (h *Handlers) SignCSR(c *gin.Context) {
+	defer h.auditCertificateFailure(c, "sign_failed")
 	var req SignCSRRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -269,7 +330,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	// Sign CSR using step CLI
 	bundle, err := h.stepClient.SignCSR(c.Request.Context(), req.CSRPEM, req.NotAfterDays)
 	if err != nil {
-		signingFailure(c, err, "sign CSR")
+		signingFailure(c, err, "ca_sign")
 		return
 	}
 
@@ -312,7 +373,6 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		CertID:    certID,
 		Who:       cert.OwnerUser,
 		Action:    "signed_csr",
-		Details:   fmt.Sprintf("CN: %s", cn),
 		Timestamp: time.Now(),
 	}
 	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
@@ -320,9 +380,11 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		return
 	}
 
+	c.Set("certificateAuditRecorded", true)
 	if stepInterrupted(c, c.Request.Context().Err()) {
 		return
 	}
+
 	// Return certificate info
 	response := CertResponse{
 		Serial:                cert.Serial,
@@ -378,26 +440,7 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 	// Convert to response format
 	var responses []CertResponse
 	for _, cert := range certs {
-		var sans []string
-		json.Unmarshal([]byte(cert.SANs), &sans)
-
-		responses = append(responses, CertResponse{
-			ID:                     cert.ID,
-			CN:                     cert.CN,
-			SANs:                   sans,
-			RequestedValidityDays:  cert.RequestedValidityDays,
-			NotAfter:               cert.NotAfter,
-			Status:                 cert.EffectiveStatus(time.Now()),
-			Owner:                  cert.OwnerUser,
-			KeyStrategy:            cert.KeyStrategy,
-			KeyType:                cert.KeyType,
-			CreatedAt:              cert.CreatedAt,
-			UpdatedAt:              cert.UpdatedAt,
-			Serial:                 cert.Serial,
-			ArchivedAt:             cert.ArchivedAt,
-			HasRetainedCertificate: availability[cert.ID].HasCertificate,
-			HasRetainedChain:       availability[cert.ID].HasChain,
-		})
+		responses = append(responses, certificateResponse(cert, availability[cert.ID]))
 	}
 
 	c.JSON(http.StatusOK, gin.H{"certificates": responses})
@@ -419,38 +462,16 @@ func (h *Handlers) GetCertificate(c *gin.Context) {
 		return
 	}
 
-	var sans []string
-	json.Unmarshal([]byte(cert.SANs), &sans)
-
-	response := CertResponse{
-		ID:                     cert.ID,
-		CN:                     cert.CN,
-		SANs:                   sans,
-		RequestedValidityDays:  cert.RequestedValidityDays,
-		NotAfter:               cert.NotAfter,
-		Status:                 cert.EffectiveStatus(time.Now()),
-		Owner:                  cert.OwnerUser,
-		KeyStrategy:            cert.KeyStrategy,
-		KeyType:                cert.KeyType,
-		CreatedAt:              cert.CreatedAt,
-		UpdatedAt:              cert.UpdatedAt,
-		Serial:                 cert.Serial,
-		ArchivedAt:             cert.ArchivedAt,
-		HasRetainedCertificate: availability[cert.ID].HasCertificate,
-		HasRetainedChain:       availability[cert.ID].HasChain,
-	}
+	response := certificateResponse(*cert, availability[cert.ID])
 
 	c.JSON(http.StatusOK, gin.H{"certificate": response})
 }
 
 // RenewCertificate renews a certificate
 func (h *Handlers) RenewCertificate(c *gin.Context) {
-	certID := c.Param("id")
-
-	// Get existing certificate
-	cert, err := h.db.GetCertificate(certID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+	defer h.auditCertificateFailure(c, "renew_failed")
+	cert := h.certificateForOperation(c)
+	if cert == nil {
 		return
 	}
 
@@ -497,12 +518,9 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 
 // RevokeCertificate revokes a certificate
 func (h *Handlers) RevokeCertificate(c *gin.Context) {
-	certID := c.Param("id")
-
-	// Get certificate
-	cert, err := h.db.GetCertificate(certID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+	defer h.auditCertificateFailure(c, "revoke_failed")
+	cert := h.certificateForOperation(c)
+	if cert == nil {
 		return
 	}
 
@@ -513,12 +531,14 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 	// Certificates issued before serial numbers were recorded can't be revoked
 	// by serial; say so rather than silently marking them revoked.
 	if cert.Serial == "" {
+		c.Set("certificateFailureReason", "serial")
 		c.JSON(http.StatusConflict, gin.H{"error": "No serial number on record for this certificate (issued before serial tracking); revoke it with the step CLI instead"})
 		return
 	}
 
 	serial, err := h.db.RevocationSerial(cert)
 	if err != nil {
+		c.Set("certificateFailureReason", "serial")
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -526,7 +546,8 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		if stepInterrupted(c, err) {
 			return
 		}
-		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("CA revocation failed: %v", err)})
+		c.Set("certificateFailureReason", "ca_revoke")
+		c.JSON(http.StatusBadGateway, gin.H{"error": failureReasons["ca_revoke"]})
 		return
 	}
 	if err := h.db.ConfirmRevocation(cert, administratorName(c)); err != nil {
@@ -534,6 +555,7 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 
+	c.Set("certificateAuditRecorded", true)
 	if stepInterrupted(c, c.Request.Context().Err()) {
 		return
 	}
@@ -675,26 +697,7 @@ func (h *Handlers) ListArchivedCertificates(c *gin.Context) {
 	responses := make([]CertResponse, 0, len(certs))
 
 	for _, cert := range certs {
-		var sans []string
-		_ = json.Unmarshal([]byte(cert.SANs), &sans)
-
-		responses = append(responses, CertResponse{
-			ID:                     cert.ID,
-			CN:                     cert.CN,
-			SANs:                   sans,
-			RequestedValidityDays:  cert.RequestedValidityDays,
-			NotAfter:               cert.NotAfter,
-			Status:                 cert.EffectiveStatus(time.Now()),
-			Owner:                  cert.OwnerUser,
-			KeyStrategy:            cert.KeyStrategy,
-			KeyType:                cert.KeyType,
-			CreatedAt:              cert.CreatedAt,
-			UpdatedAt:              cert.UpdatedAt,
-			Serial:                 cert.Serial,
-			ArchivedAt:             cert.ArchivedAt,
-			HasRetainedCertificate: availability[cert.ID].HasCertificate,
-			HasRetainedChain:       availability[cert.ID].HasChain,
-		})
+		responses = append(responses, certificateResponse(cert, availability[cert.ID]))
 	}
 
 	c.JSON(http.StatusOK, gin.H{"certificates": responses})

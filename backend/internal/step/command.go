@@ -42,15 +42,10 @@ func runStep(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return output.data, nil
 	}
-	delayed := errors.Is(err, exec.ErrWaitDelay)
-	if delayed {
-		// Wait closed the pipes, but a helper may still be in the process group.
-		_ = cmd.Cancel()
-	}
-	// A successful CA mutation stands even if cancellation raced the exit
-	// or a helper kept a pipe open. Signing still requires a valid certificate
-	// on disk. Never use incomplete command output as a token.
-	if cmd.ProcessState != nil && cmd.ProcessState.Success() && (delayed || errors.Is(err, ctx.Err())) {
+	// WaitDelay closes inherited pipes. Don't signal the group after Wait
+	// has reaped its leader, since its numeric ID may have been reused.
+	// Keep confirmed CA results, but never trust incomplete token output.
+	if cmd.ProcessState != nil && cmd.ProcessState.Success() && (errors.Is(err, exec.ErrWaitDelay) || errors.Is(err, ctx.Err())) {
 		switch args[1] {
 		case "certificate", "sign", "revoke":
 			return nil, nil

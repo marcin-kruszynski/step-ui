@@ -15,7 +15,10 @@ import (
 )
 
 func TestTerminalDownloadSingleUse(t *testing.T) {
-	s := newTerminalDownloads(time.Minute)
+	r := gin.New()
+	h := &Handlers{}
+	SetupRoutes(r, h, "https://ui.example.test")
+	s := h.terminal
 	data := []byte("only the correct one-time key can open the archive")
 	ticket, err := s.offer(data)
 	if err != nil {
@@ -31,8 +34,6 @@ func TestTerminalDownloadSingleUse(t *testing.T) {
 	if bytes.Contains(sealed, data) {
 		t.Fatal("plaintext retained")
 	}
-	r := gin.New()
-	r.GET("/api/terminal-download", s.download)
 	request := func(token, part string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/api/terminal-download", nil)

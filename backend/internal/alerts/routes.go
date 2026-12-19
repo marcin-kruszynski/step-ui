@@ -12,15 +12,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Routes returns this feature's API routes, for api.SetupRoutes. Reading is
-// open to any logged-in account (viewers get a read-only summary with no
-// secrets); changing settings, testing and "check now" are admin-only.
+// Only the status summary is available to viewers.
 func (s *Service) Routes() api.RouteExtension {
 	return func(loggedIn, admin *gin.RouterGroup) {
-		loggedIn.GET("/alerts/schema", s.handleSchema)
-		loggedIn.GET("/alerts/config", s.handleGetConfig)
 		loggedIn.GET("/alerts/status", s.handleStatus)
 
+		admin.GET("/alerts/schema", s.handleSchema)
+		admin.GET("/alerts/config", s.handleGetConfig)
 		admin.PUT("/alerts/config", s.handlePutConfig)
 		admin.POST("/alerts/check", s.handleCheck)
 		admin.POST("/alerts/destinations/:id/test", s.handleTest)
@@ -40,10 +38,12 @@ func actor(c *gin.Context) string {
 }
 
 func (s *Service) handleSchema(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"types": schemas})
 }
 
 func (s *Service) handleGetConfig(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	cfg, err := s.loadConfig()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load alert settings"})
@@ -53,6 +53,7 @@ func (s *Service) handleGetConfig(c *gin.Context) {
 }
 
 func (s *Service) handleStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	st, err := s.Status(isAdmin(c))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load alert status"})
