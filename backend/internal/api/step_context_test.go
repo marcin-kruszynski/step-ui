@@ -26,6 +26,57 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Expire the request only once the fake CLI has reached the intended command.
+// The step package tests real timers separately.
+type stepDeadline struct {
+	context.Context
+	expired chan struct{}
+}
+
+func (d stepDeadline) Done() <-chan struct{} { return d.expired }
+
+func (d stepDeadline) Err() error {
+	select {
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func stepRequestContext(t *testing.T, calls, hang string) (context.Context, context.CancelFunc) {
+	const guard = 15 * time.Second
+	if hang == "" {
+		return context.WithTimeout(t.Context(), guard)
+	}
+
+	deadline := stepDeadline{context.Background(), make(chan struct{})}
+	ctx, cancel := context.WithTimeout(deadline, guard)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				t.Errorf("request ended before step %s started", hang)
+				return
+			case <-ticker.C:
+				data, _ := os.ReadFile(calls)
+				if strings.HasSuffix(string(data), hang+"\n") {
+					close(deadline.expired)
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		<-done
+	}
+}
+
 func TestStepRequestCancellation(t *testing.T) {
 	dir := t.TempDir()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -60,8 +111,13 @@ func TestStepRequestCancellation(t *testing.T) {
 	}
 	const script = `#!/bin/sh
 set -eu
+if [ "$2" = "$HANG" ]; then
+  # Partial diagnostics from a hung command must not override its timeout.
+  echo "certificate with serial number '17' is already revoked" >&2
+  echo "authorized maximum certificate duration of 1h" >&2
+fi
 echo "$2" >> "$CALLS"
-if [ "$2" = "$HANG" ]; then exec /bin/sleep 5; fi
+if [ "$2" = "$HANG" ]; then exec /bin/sleep 30; fi
 case "$2" in
   root|revoke) ;;
   token) echo eyTest ;;
@@ -83,6 +139,8 @@ esac
 	}{
 		{"already canceled", "/issue", issue, "", "", "", 408},
 		{"renew canceled", "/source/renew", "", "", "", "", 408},
+		{"root timed out", "/issue", issue, "root", "root", "", 504},
+		{"certificate timed out", "/issue", `{"cn":"host.test","not_after_days":2}`, "certificate", "root token certificate", "", 504},
 		{"sign timed out", "/sign", string(sign), "sign", "root token sign", "", 504},
 		{"revoke timed out", "/source/revoke", "", "revoke", "root token revoke", "", 504},
 		{"PFX timed out", "/issue", pfx, "p12", "root token certificate p12", "", 504},
@@ -117,7 +175,7 @@ esac
 			calls := filepath.Join(t.TempDir(), "calls")
 			t.Setenv("CALLS", calls)
 			t.Setenv("HANG", tc.hang)
-			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			ctx, cancel := stepRequestContext(t, calls, tc.hang)
 			defer cancel()
 			if tc.calls == "" {
 				cancel()
