@@ -85,6 +85,20 @@ func TestPublicAuthConfigOnlyExposesSSODisplaySettings(t *testing.T) {
 	}
 }
 
+func TestPublicAuthConfigWithSSODisabled(t *testing.T) {
+	h := &Handlers{}
+	h.SetSSO(&SSOManager{})
+	router := gin.New()
+	SetupRoutes(router, h, "https://ui.example.test")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/auth/config", nil))
+	var body map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil ||
+		len(body) != 2 || body["oidc_enabled"] != false || body["oidc_provider_name"] != "" {
+		t.Fatal("expected only disabled SSO metadata without a session")
+	}
+}
+
 func TestLegacyBearerCannotReplaceSession(t *testing.T) {
 	for _, origin := range []string{"http://localhost:3000", "https://ui.example.test"} {
 		router := gin.New()
