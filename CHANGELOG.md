@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.1 — 2026-12-19
+
+Fresh builds of the bundled Step CA could fail with a `digest mismatch` when GitHub regenerated the source archive. BuildKit now fetches the source directly from Git using the same full commit SHA. If you hit this error, retry the build with Step UI 3.1.1.
+
+Thank you to **Kyle Mercer (@KyleMercer)** for finding the problem, contributing the fix in [PR #27](https://github.com/marcin-kruszynski/step-ui/pull/27), and continuing to support Step UI.
+
+This release addresses only [item 1 of issue #26](https://github.com/marcin-kruszynski/step-ui/issues/26). The remaining items are outside its scope.
+
+[Compare v3.1.0 to v3.1.1](https://github.com/marcin-kruszynski/step-ui/compare/v3.1.0...v3.1.1)
+
 ## 3.1.0 — 2026-12-18
 
 ### Deployment and upgrades
