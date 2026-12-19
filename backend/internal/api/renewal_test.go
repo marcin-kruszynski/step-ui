@@ -30,7 +30,9 @@ func TestRenewalValidatesEditedParameters(t *testing.T) {
 		{`{"key_type":"invalid"}`, "Unsupported certificate key type"},
 		{`{"format":"pfx"}`, "PFX requires"},
 		{`{"not_after_days":-1}`, "NotAfterDays"},
-		{`{"cn":""}`, "CN"},
+		{`{"cn":""}`, "Enter a common name"},
+		{`{"cn":"   "}`, "Enter a common name"},
+		{`{"cn":"-new"}`, "can't start with a hyphen"},
 		{`{"cn":`, "unexpected EOF"},
 		{`null`, "Expected renewal parameters"},
 	} {

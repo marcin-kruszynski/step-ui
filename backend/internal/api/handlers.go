@@ -42,7 +42,7 @@ func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
 
 type IssueRequest struct {
 	TerminalDownload  bool     `json:"terminal_download"`
-	CN                string   `json:"cn" binding:"required"`
+	CN                string   `json:"cn"` // checked by cleanCommonName
 	SANs              []string `json:"sans"`
 	NotAfterDays      int      `json:"not_after_days" binding:"gte=0,lte=106751"`
 	KeyType           string   `json:"key_type"`
@@ -165,6 +165,13 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+
+	cn, err := cleanCommonName(req.CN)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	req.CN = cn
 
 	h.issueCertificate(c, req, "")
 }
@@ -512,6 +519,16 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 	if err := binding.Validator.ValidateStruct(req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+	// A certificate issued before these checks keeps renewing under its own
+	// name; only a name supplied with the renewal is checked.
+	if req.CN != cert.CN {
+		cn, err := cleanCommonName(req.CN)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		req.CN = cn
 	}
 	h.issueCertificate(c, *req, cert.ID)
 }
