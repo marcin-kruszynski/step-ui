@@ -82,6 +82,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	admin.POST("/certs/:id/restore", handlers.RestoreCertificate)
 	admin.PUT("/settings/ca", handlers.UpdateCASettings)
 	admin.PUT("/settings/ui-tls", handlers.UpdateUITLS)
+	admin.GET("/audit", handlers.ListAuditEvents)
 	admin.GET("/users", handlers.ListUsers)
 	admin.POST("/users", handlers.CreateUser)
 	admin.PUT("/users/:id", handlers.ChangeUser)

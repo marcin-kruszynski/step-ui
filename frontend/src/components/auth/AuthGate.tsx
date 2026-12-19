@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { type ReactNode } from 'react'
+import { canAccessPage } from '@/lib/page-access'
 import { useAuth } from '@/contexts/AuthContext'
 import ThemeToggle from '@/components/ThemeToggle'
 import { LoginScreen } from './LoginScreen'
@@ -66,7 +67,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 export function CertificateAccess({ children }: { children: ReactNode }) {
   const { admin } = useAuth()
   const pathname = usePathname()
-  if (admin?.role === 'viewer' && ['/issue', '/sign-csr'].includes(pathname)) {
+  if (!canAccessPage(pathname, admin?.role)) {
     return <section className="mx-auto max-w-lg p-8"><h1 className="text-xl font-semibold">Administrator access required</h1>
       <p className="my-4">Your account can view certificates and expiry alerts.</p><Link className="text-brand" href="/">Back to dashboard</Link></section>
   }

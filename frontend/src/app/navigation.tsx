@@ -2,9 +2,10 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Shield, FileText, List, Settings, LayoutDashboard, Bell, Archive, Fingerprint, LogOut, Menu, X } from 'lucide-react'
+import { Shield, FileText, List, Settings, LayoutDashboard, Bell, Archive, History, Fingerprint, LogOut, Menu, X } from 'lucide-react'
 import ThemeToggle from '@/components/ThemeToggle'
 import Brand from '@/components/Brand'
+import { canAccessPage } from '@/lib/page-access'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNavigationGuardMessage } from '@/lib/navigation-guard'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -17,11 +18,14 @@ const groups = [
     { name: 'Alerts', href: '/alerts', icon: Bell },
   ] },
   { name: 'Certificate authority', items: [
-    { name: 'Issue Certificate', href: '/issue', icon: Shield, adminOnly: true },
-    { name: 'Sign CSR', href: '/sign-csr', icon: FileText, adminOnly: true },
+    { name: 'Issue Certificate', href: '/issue', icon: Shield },
+    { name: 'Sign CSR', href: '/sign-csr', icon: FileText },
     { name: 'Root CA', href: '/root-ca', icon: Fingerprint },
   ] },
-  { name: 'Administration', items: [{ name: 'Settings', href: '/settings', icon: Settings }] },
+  { name: 'Administration', items: [
+    { name: 'Audit Log', href: '/audit', icon: History },
+    { name: 'Settings', href: '/settings', icon: Settings },
+  ] },
 ]
 const MenuContext = createContext<(() => void) | null>(null)
 
@@ -79,7 +83,7 @@ export default function Navigation({ children }: { children: ReactNode }) {
     <nav aria-label="Primary">
       {groups.map(group => <div className="nav-group" key={group.name}>
         <div className="nav-label">{group.name}</div>
-        {group.items.filter(item => !('adminOnly' in item && item.adminOnly) || admin?.role === 'admin').map(item =>
+        {group.items.filter(item => canAccessPage(item.href, admin?.role)).map(item =>
           <Link key={item.href} href={item.href} aria-current={pathname === item.href ? 'page' : undefined}
             onClick={closeMenu}><item.icon size={18} />{item.name}</Link>)}
       </div>)}

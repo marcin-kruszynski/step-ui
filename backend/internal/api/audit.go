@@ -1,0 +1,207 @@
+package api
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"step-ca-webui/internal/db"
+)
+
+// Keep the existing action names for committed events. Only these fixed codes
+// may cross the boundary from the historical free-text details column.
+var failureReasons = map[string]string{
+	"invalid_request": "Invalid request parameters",
+	"invalid_csr":     "Invalid certificate signing request",
+	"validity":        "Requested validity exceeds CA policy",
+	"not_found":       "Certificate not found",
+	"ineligible":      "Certificate is not eligible for this operation",
+	"serial":          "Missing or invalid certificate serial",
+	"ca_error":        "CA operation failed",
+	"inventory":       "Could not read or update inventory",
+	"timeout":         "Operation timed out",
+	"canceled":        "Operation canceled",
+}
+
+// Only reference a resolved inventory record. A URL parameter may contain
+// arbitrary data and a database failure is different from a missing record.
+func (h *Handlers) certificateForOperation(c *gin.Context) *db.Certificate {
+	cert, err := h.db.GetCertificate(c.Param("id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
+		return nil
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not read certificate"})
+		return nil
+	}
+	c.Set("auditCertificateID", cert.ID)
+	return cert
+}
+
+// Called on return from an authenticated operation, after any transaction has
+// finished. A failed attempt must never notify certificate event observers.
+func (h *Handlers) auditCertificateFailure(c *gin.Context, action string) {
+	status := c.Writer.Status()
+	if status < 400 || c.GetBool("certificateAuditRecorded") {
+		return
+	}
+	user, ok := CurrentAdmin(c)
+	if !ok || user.Role != db.RoleAdmin {
+		return
+	}
+	reason := certificateFailureReason(status, c.GetString("certificateFailureReason"))
+	if err := h.db.LogAuditEvent(&db.AuditEvent{
+		Who: user.Username, Action: action, Timestamp: time.Now().UTC(),
+		CertID: c.GetString("auditCertificateID"), Details: reason,
+	}); err != nil {
+		log.Printf("Could not record certificate audit event %s", action)
+	}
+}
+
+func certificateFailureReason(status int, reason string) string {
+	switch status {
+	case http.StatusGatewayTimeout:
+		return "timeout"
+	case http.StatusRequestTimeout:
+		return "canceled"
+	}
+	if _, ok := failureReasons[reason]; ok {
+		return reason
+	}
+	switch status {
+	case http.StatusBadRequest:
+		return "invalid_request"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "ineligible"
+	case http.StatusBadGateway:
+		return "ca_error"
+	default:
+		return "inventory"
+	}
+}
+
+// Legacy actions and expiry alerts with mixed results may have no reliable
+// outcome. Only mark an event successful if its action is known to commit.
+var auditActions = map[string]struct{ operation, result string }{
+	"issued":                  {"issue", "success"},
+	"issue_failed":            {"issue", "failure"},
+	"signed_csr":              {"sign", "success"},
+	"sign_failed":             {"sign", "failure"},
+	"renewed":                 {"renew", "success"},
+	"renew_failed":            {"renew", "failure"},
+	"revoked":                 {"revoke", "success"},
+	"revoke_failed":           {"revoke", "failure"},
+	"delivery_failed":         {"delivery", "failure"},
+	"archived":                {"archive", "success"},
+	"restored":                {"restore", "success"},
+	"admin.create":            {"account", "success"},
+	"admin.password_reset":    {"account", "success"},
+	"account.create":          {"account", "success"},
+	"account.update":          {"account", "success"},
+	"account.delete":          {"account", "success"},
+	"account.password_change": {"account", "success"},
+	"admin.login":             {"session", "success"},
+	"admin.logout":            {"session", "success"},
+	"oidc.login":              {"session", "success"},
+	"sso_settings_changed":    {"settings", "success"},
+	"alerts_settings_changed": {"settings", "success"},
+	"ui_tls_validity_updated": {"settings", "success"},
+	"expiry_alert":            {"alert", "recorded"},
+}
+
+type auditEntry struct {
+	ID        uint      `json:"id"`
+	Timestamp time.Time `json:"timestamp"`
+	Who       string    `json:"who"`
+	Action    string    `json:"action"`
+	Result    string    `json:"result"`
+	CertID    string    `json:"cert_id,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+}
+
+func publicAuditEntry(event db.AuditEvent) auditEntry {
+	entry := auditEntry{
+		ID: event.ID, Timestamp: event.Timestamp.UTC(), Who: event.Who, CertID: event.CertID,
+		Action: event.Action, Result: auditActions[event.Action].result,
+	}
+	switch entry.Result {
+	case "":
+		entry.Action, entry.Result = "other", "recorded"
+	case "failure":
+		if entry.Action == "delivery_failed" {
+			entry.Reason = "Certificate delivery failed"
+		} else {
+			entry.Reason = failureReasons[event.Details]
+		}
+	}
+	return entry
+}
+
+func filterAudit(query *gorm.DB, action, result string) (*gorm.DB, bool) {
+	var actions, successes, failures []string
+	for name, info := range auditActions {
+		if action == info.operation || action == name {
+			actions = append(actions, name)
+		}
+		switch info.result {
+		case "success":
+			successes = append(successes, name)
+		case "failure":
+			failures = append(failures, name)
+		}
+	}
+	if action != "" {
+		if len(actions) == 0 {
+			return nil, false
+		}
+		query = query.Where("action IN ?", actions)
+	}
+	switch result {
+	case "":
+		return query, true
+	case "success":
+		return query.Where("action IN ?", successes), true
+	case "failure":
+		return query.Where("action IN ?", failures), true
+	case "recorded":
+		return query.Where("action IS NULL OR action NOT IN ?", append(successes, failures...)), true
+	default:
+		return nil, false
+	}
+}
+
+func (h *Handlers) ListAuditEvents(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "25"))
+	offset, offsetErr := strconv.ParseInt(c.DefaultQuery("offset", "0"), 10, 32)
+	search := strings.TrimSpace(c.Query("q"))
+	query, ok := filterAudit(h.db.DB.WithContext(c.Request.Context()), c.Query("action"), c.Query("result"))
+	if !ok || limitErr != nil || limit < 1 || limit > 100 || offsetErr != nil || offset < 0 || utf8.RuneCountInString(search) > 128 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid audit filters or page"})
+		return
+	}
+	if search != "" {
+		query = query.Where("instr(lower(who), lower(?)) > 0 OR instr(lower(cert_id), lower(?)) > 0", search, search)
+	}
+	// Older timestamps include local offsets. Break ties deterministically.
+	var events []db.AuditEvent
+	if err := query.Order("julianday(timestamp) DESC, id DESC").Offset(int(offset)).Limit(limit + 1).Find(&events).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not load audit events"})
+		return
+	}
+	entries := make([]auditEntry, 0, limit)
+	for _, event := range events[:min(limit, len(events))] {
+		entries = append(entries, publicAuditEntry(event))
+	}
+	c.JSON(http.StatusOK, gin.H{"events": entries, "has_more": len(events) > limit})
+}
