@@ -40,6 +40,7 @@ export interface Certificate {
   status: string
   owner: string
   key_strategy: string
+  key_delivery?: 'prepared' | 'failed'
   key_type: IssueRequest['key_type'] | ''
   created_at: string
   updated_at: string

@@ -58,7 +58,7 @@ func (d *Database) CreateCertificateWithArtifact(
 
 		return tx.Create(event).Error
 	})
-	if err == nil {
+	if err == nil && event.Action != "delivery_failed" {
 		d.certificateCommitted(cert, event)
 	}
 	return err
