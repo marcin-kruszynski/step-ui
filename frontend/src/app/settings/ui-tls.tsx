@@ -3,6 +3,7 @@
 import { isAxiosError } from 'axios'
 import { useEffect, useState, type FormEvent } from 'react'
 import { certificateApi, type UITLSStatus } from '@/lib/api'
+import { useAuth } from '@/contexts/AuthContext'
 
 function choice(days: number) {
   if (days === -1) return 'max'
@@ -10,6 +11,7 @@ function choice(days: number) {
 }
 
 export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStatus; canEdit: boolean }) {
+  const { admin } = useAuth()
   const [status, setStatus] = useState(initial)
   const [mode, setMode] = useState(choice(initial.days))
   const [days, setDays] = useState(initial.days > 0 ? String(initial.days) : '')
@@ -29,9 +31,26 @@ export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStat
         // Keep the last status across a temporary interruption.
       }
     }
+    // A pending operation or persistent error must not keep an idle SSO
+    // session alive by generating protected requests indefinitely.
+    if (admin?.auth_source === 'oidc') {
+      let last = Date.now()
+      const onActivity = () => {
+        if (document.hidden || Date.now() - last < 5000) return
+        last = Date.now()
+        void refresh()
+      }
+      window.addEventListener('keydown', onActivity)
+      window.addEventListener('pointerdown', onActivity)
+      return () => {
+        cancelled = true
+        window.removeEventListener('keydown', onActivity)
+        window.removeEventListener('pointerdown', onActivity)
+      }
+    }
     const timer = window.setInterval(() => { void refresh() }, 5000)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [status.pending, status.error])
+  }, [status.pending, status.error, admin?.auth_source])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

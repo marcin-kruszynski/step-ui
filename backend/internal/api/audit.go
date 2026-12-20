@@ -96,46 +96,77 @@ func certificateFailureReason(status int, reason string) string {
 // Legacy actions and expiry alerts with mixed results may have no reliable
 // outcome. Only mark an event successful if its action is known to commit.
 var auditActions = map[string]struct{ operation, result string }{
-	"issued":                  {"issue", "success"},
-	"issue_failed":            {"issue", "failure"},
-	"signed_csr":              {"sign", "success"},
-	"sign_failed":             {"sign", "failure"},
-	"renewed":                 {"renew", "success"},
-	"renew_failed":            {"renew", "failure"},
-	"revoked":                 {"revoke", "success"},
-	"revoke_failed":           {"revoke", "failure"},
-	"delivery_failed":         {"delivery", "failure"},
-	"archived":                {"archive", "success"},
-	"restored":                {"restore", "success"},
-	"admin.create":            {"account", "success"},
-	"admin.password_reset":    {"account", "success"},
-	"account.create":          {"account", "success"},
-	"account.update":          {"account", "success"},
-	"account.delete":          {"account", "success"},
-	"account.password_change": {"account", "success"},
-	"admin.login":             {"session", "success"},
-	"admin.logout":            {"session", "success"},
-	"oidc.login":              {"session", "success"},
-	"sso_settings_changed":    {"settings", "success"},
-	"alerts_settings_changed": {"settings", "success"},
-	"ui_tls_validity_updated": {"settings", "success"},
-	"expiry_alert":            {"alert", "recorded"},
+	"oidc.verification_unavailable": {"session", "failure"},
+	"oidc.verification_recovered":   {"session", "success"},
+	"oidc.role_changed":             {"session", "success"},
+	"oidc.session_ended":            {"session", "success"},
+	"issued":                        {"issue", "success"},
+	"issue_failed":                  {"issue", "failure"},
+	"signed_csr":                    {"sign", "success"},
+	"sign_failed":                   {"sign", "failure"},
+	"renewed":                       {"renew", "success"},
+	"renew_failed":                  {"renew", "failure"},
+	"revoked":                       {"revoke", "success"},
+	"revoke_failed":                 {"revoke", "failure"},
+	"delivery_failed":               {"delivery", "failure"},
+	"archived":                      {"archive", "success"},
+	"restored":                      {"restore", "success"},
+	"admin.create":                  {"account", "success"},
+	"admin.password_reset":          {"account", "success"},
+	"account.create":                {"account", "success"},
+	"account.update":                {"account", "success"},
+	"account.delete":                {"account", "success"},
+	"account.password_change":       {"account", "success"},
+	"admin.login":                   {"session", "success"},
+	"admin.logout":                  {"session", "success"},
+	"oidc.login":                    {"session", "success"},
+	"oidc.access_revoked":           {"session", "success"},
+	"oidc.groups_unconfirmed":       {"session", "success"},
+	"oidc.sessions_revoked":         {"session", "success"},
+	"sso_settings_changed":          {"settings", "success"},
+	"alerts_settings_changed":       {"settings", "success"},
+	"ui_tls_validity_updated":       {"settings", "success"},
+	"expiry_alert":                  {"alert", "recorded"},
+}
+
+var ssoReasons = map[string]string{
+	"user_logout":         "User signed out of Step UI",
+	"account_removed":     "Administrator removed the Step UI account",
+	"grant_rejected":      "Provider rejected this session’s refresh grant",
+	"grant_unreadable":    "Stored grant could not be verified",
+	"unverified_identity": "Could not confirm the same provider identity",
+	"admin_request":       "Administrator requested sign-out",
+	"no_allowed_group":    "No allowed group remains",
+	"groups_missing":      "Group membership missing",
+	"groups_invalid":      "Invalid group data",
+	"downgrade":           "Administrator changed to viewer",
+	"downgrade_continued": "Administrator changed to viewer. One session continued as viewer.",
+	"access_restored":     "Access restored on sign-in",
+	"new_role":            "New role requires a fresh sign-in",
 }
 
 type auditEntry struct {
-	ID        uint      `json:"id"`
-	Timestamp time.Time `json:"timestamp"`
-	Who       string    `json:"who"`
-	Action    string    `json:"action"`
-	Result    string    `json:"result"`
-	CertID    string    `json:"cert_id,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
+	TargetUsername string    `json:"target_username,omitempty"`
+	SessionsEnded  *int64    `json:"sessions_ended,omitempty"`
+	TargetUserID   uint64    `json:"target_user_id,omitempty"`
+	ID             uint      `json:"id"`
+	Timestamp      time.Time `json:"timestamp"`
+	Who            string    `json:"who"`
+	Action         string    `json:"action"`
+	Result         string    `json:"result"`
+	CertID         string    `json:"cert_id,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
 }
 
 func publicAuditEntry(event db.AuditEvent) auditEntry {
 	entry := auditEntry{
 		ID: event.ID, Timestamp: event.Timestamp.UTC(), Who: event.Who, CertID: event.CertID,
 		Action: event.Action, Result: auditActions[event.Action].result,
+	}
+	if event.Action == "oidc.sessions_revoked" && event.TargetUserID == 0 {
+		if id, err := strconv.ParseUint(event.Details, 10, 32); err == nil {
+			entry.TargetUserID = id
+		}
 	}
 	switch entry.Result {
 	case "":
@@ -146,6 +177,19 @@ func publicAuditEntry(event db.AuditEvent) auditEntry {
 		} else {
 			entry.Reason = failureReasons[event.Details]
 		}
+	}
+	switch event.Action {
+	case "admin.logout", "oidc.sessions_revoked", "oidc.access_revoked", "oidc.groups_unconfirmed", "oidc.session_ended", "oidc.role_changed":
+		if event.TargetUserID != 0 {
+			entry.TargetUserID = uint64(event.TargetUserID)
+			entry.TargetUsername = event.TargetUsername
+			entry.SessionsEnded = event.SessionsEnded
+			entry.Reason = ssoReasons[event.SSOReason]
+		}
+	case "oidc.verification_unavailable":
+		entry.Reason = "Repeated provider failures for at least one minute"
+	case "oidc.verification_recovered":
+		entry.Reason = "Provider verification succeeded"
 	}
 	return entry
 }
@@ -211,7 +255,7 @@ func (h *Handlers) ListAuditEvents(c *gin.Context) {
 		return
 	}
 	if search != "" {
-		query = query.Where("instr(lower(who), lower(?)) > 0 OR instr(lower(cert_id), lower(?)) > 0", search, search)
+		query = query.Where("instr(lower(who), lower(?)) > 0 OR instr(lower(cert_id), lower(?)) > 0 OR instr(lower(target_username), lower(?)) > 0", search, search, search)
 	}
 	// Older timestamps include local offsets. Break ties deterministically.
 	var events []db.AuditEvent

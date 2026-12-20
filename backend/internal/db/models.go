@@ -25,12 +25,16 @@ type Certificate struct {
 }
 
 type AuditEvent struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	CertID    string    `gorm:"index" json:"cert_id"`
-	Who       string    `json:"who"`
-	Action    string    `json:"action"`
-	Details   string    `json:"details"`
-	Timestamp time.Time `json:"timestamp"`
+	TargetUserID   uint      `json:"target_user_id,omitempty"`
+	TargetUsername string    `json:"target_username,omitempty"`
+	SessionsEnded  *int64    `json:"sessions_ended,omitempty"`
+	SSOReason      string    `json:"-"`
+	ID             uint      `gorm:"primaryKey" json:"id"`
+	CertID         string    `gorm:"index" json:"cert_id"`
+	Who            string    `json:"who"`
+	Action         string    `json:"action"`
+	Details        string    `json:"details"`
+	Timestamp      time.Time `json:"timestamp"`
 }
 
 type CASettings struct {

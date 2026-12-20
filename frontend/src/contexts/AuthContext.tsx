@@ -16,7 +16,13 @@ type AuthStatus =
   | 'loading'
   | 'authenticated'
   | 'unauthenticated'
+  | 'sso-unavailable'
   | 'error'
+
+function verificationUnavailable(error: unknown) {
+  return axios.isAxiosError(error) && error.response?.status === 503 &&
+    error.response.data?.code === 'sso_unavailable'
+}
 
 interface AuthContextValue {
   status: AuthStatus
@@ -43,7 +49,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       setAdmin(null)
 
-      if (axios.isAxiosError(error) && error.response?.status === 401) {
+      if (verificationUnavailable(error)) {
+        setStatus('sso-unavailable')
+      } else if (axios.isAxiosError(error) && error.response?.status === 401) {
         setStatus('unauthenticated')
       } else {
         setStatus('error')
@@ -56,9 +64,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh])
 
   useEffect(() => {
+    // Respond to actual use, never to an idle tab's timer. The server
+    // enforces freshness even when the browser sends no activity signals.
+    if (admin?.auth_source !== 'oidc' || status !== 'authenticated') return
+    let last = Date.now()
+    let stopped = false
+    const active = () => {
+      if (document.hidden || Date.now() - last < 30_000) return
+      last = Date.now()
+      void authApi.me().catch(error => {
+        if (!stopped && axios.isAxiosError(error) && error.response?.status === 401) {
+          setAdmin(null)
+          setStatus('unauthenticated')
+        }
+      })
+    }
+    window.addEventListener('pointerdown', active)
+    window.addEventListener('keydown', active)
+    return () => {
+      stopped = true
+      window.removeEventListener('pointerdown', active)
+      window.removeEventListener('keydown', active)
+    }
+  }, [admin?.auth_source, status])
+
+  useEffect(() => {
+    // A check can reduce the role on any response, including a 403.
+    const reflectRole = (role: unknown) => {
+      if (role === 'viewer') {
+        setAdmin(user => user?.auth_source === 'oidc' && user.role === 'admin' ? { ...user, role: 'viewer' } : user)
+      }
+    }
     const interceptor = api.interceptors.response.use(
-      response => response,
+      response => {
+        reflectRole(response.headers['x-step-ui-role'])
+        return response
+      },
       error => {
+        if (verificationUnavailable(error)) {
+          setAdmin(null)
+          setStatus('sso-unavailable')
+        } else if (axios.isAxiosError(error)) {
+          reflectRole(error.response?.headers?.['x-step-ui-role'])
+        }
         if (
           axios.isAxiosError(error) &&
           error.response?.status === 401 &&

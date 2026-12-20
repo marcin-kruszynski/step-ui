@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"path/filepath"
 	"testing"
@@ -147,5 +148,61 @@ func TestInvalidSessionRejected(t *testing.T) {
 		if _, err := ValidateSession(database.DB, token); err == nil {
 			t.Fatalf("invalid token %q was accepted", token)
 		}
+	}
+}
+
+// Older Step UI sessions could last 12 or 72 hours. Reopening must neither
+// resurrect them nor revoke the local recovery account's sessions.
+func TestUpgradeExpiresOnlyLegacySSO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	old, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	_, err = old.Exec(`
+		CREATE TABLE admin_users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT NOT NULL, role TEXT, auth_source TEXT, oidc_issuer TEXT, oidc_subject TEXT);
+		INSERT INTO admin_users VALUES (1,'local','test','admin','local','',NULL), (2,'sso','','admin','oidc','https://id.example.test','alice');
+		CREATE TABLE admin_sessions (id INTEGER PRIMARY KEY, admin_id INTEGER NOT NULL, token_hash TEXT NOT NULL, expires_at DATETIME NOT NULL, created_at DATETIME);
+		CREATE TABLE session_policies (id INTEGER PRIMARY KEY, hours INTEGER NOT NULL);
+		INSERT INTO session_policies VALUES (1,72);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeSession := func(id int) string {
+		t.Helper()
+		token, err := GenerateSessionToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		if _, err := old.Exec("INSERT INTO admin_sessions (admin_id,token_hash,expires_at,created_at) VALUES (?,?,?,?)", id, sessionTokenHash(token), now.Add(72*time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	local, first, second := makeSession(1), makeSession(2), makeSession(2)
+	old.Close()
+	for range 2 {
+		d, err := db.NewDatabase(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, _ := d.DB.DB()
+		if _, err := ValidateSession(d.DB, local); err != nil || d.SessionLifetime != 72*time.Hour {
+			t.Fatal("local session or policy changed")
+		}
+		for _, token := range []string{first, second} {
+			if _, err := ValidateSession(d.DB, token); err != ErrInvalidSession {
+				t.Fatal("legacy SSO still accepted")
+			}
+		}
+		var user db.AdminUser
+		var active int64
+		if d.DB.First(&user, 2).Error != nil || user.OIDCSubject == nil || *user.OIDCSubject != "alice" || user.Role != db.RoleAdmin ||
+			d.DB.Model(&db.AdminSession{}).Where("admin_id = ?", 2).Count(&active).Error != nil || active != 0 {
+			t.Fatal("expected preserved identity without sessions")
+		}
+		conn.Close()
 	}
 }

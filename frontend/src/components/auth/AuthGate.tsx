@@ -9,7 +9,7 @@ import ThemeToggle from '@/components/ThemeToggle'
 import { LoginScreen } from './LoginScreen'
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { status, refresh } = useAuth()
+  const { status, refresh, logout } = useAuth()
 
   if (status === 'loading') {
     return (
@@ -27,7 +27,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     )
   }
 
-  if (status === 'error') {
+  if (status === 'error' || status === 'sso-unavailable') {
     return (
       <main className="relative flex min-h-screen items-center justify-center bg-canvas px-4">
         <div className="absolute right-4 top-4"><ThemeToggle /></div>
@@ -37,8 +37,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
           </h1>
 
           <p className="mt-3 text-sm text-body">
-            Step UI could not contact the authentication service.
-            Check the connection and try again.
+            {status === 'sso-unavailable'
+              ? 'SSO verification is temporarily unavailable. Access is paused. Try again in 20 seconds. Your previous action will not be repeated.'
+              : 'Step UI could not contact the authentication service. Check the connection and try again.'}
           </p>
 
           <button
@@ -48,6 +49,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
           >
             Retry connection
           </button>
+          {status === 'sso-unavailable' && (
+            <button type="button" className="ml-4 text-sm text-brand hover:underline" onClick={() => void logout().catch(() => refresh())}>
+              Sign out
+            </button>
+          )}
         </div>
       </main>
     )

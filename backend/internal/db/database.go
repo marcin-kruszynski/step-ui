@@ -32,9 +32,10 @@ func (d *Database) certificateCommitted(cert *Certificate, event *AuditEvent) {
 
 type Database struct {
 	// Optional nonblocking observer, set once before serving requests.
-	OnCertificate   func(CertificateEvent)
-	DB              *gorm.DB
-	SessionLifetime time.Duration
+	OnCertificate     func(CertificateEvent)
+	OnSSOAvailability func(SSOAvailability)
+	DB                *gorm.DB
+	SessionLifetime   time.Duration
 }
 
 func NewDatabase(dbPath string) (*Database, error) {

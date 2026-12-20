@@ -49,7 +49,7 @@ func (s *Service) dispatch(ctx context.Context, cfg Config, version uint64, d De
 	// settings save must never have to wait for network I/O.
 	s.configMu.Lock()
 	stale := s.configVersion.Load() != version
-	if stale && msg.Event == nil && !msg.Test {
+	if stale && msg.Event == nil && msg.SSO == nil && !msg.Test {
 		current, err := s.loadConfig()
 		stale = err != nil || !unchangedDestination(cfg, current, d)
 	}

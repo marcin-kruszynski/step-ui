@@ -69,19 +69,25 @@ func TestForkLoginAndRoles(t *testing.T) {
 
 func TestOIDCIdentityBindsProviderAndSubject(t *testing.T) {
 	_, database := setupAuthHTTPTest(t)
-	h := NewHandlers(database, nil)
-	a, err := h.provisionOIDCUser("https://a.example", "sub", "alice", db.RoleAdmin)
+	h := ssoTestHandler(t, database)
+	signIn := func(issuer, subject, username string, role db.Role) (*db.AdminUser, error) {
+		login := verifiedLogin(role)
+		login.issuer, login.subject, login.username = issuer, subject, username
+		user, _, err := h.finishOIDCLogin(login)
+		return user, err
+	}
+	a, err := signIn("https://a.example", "sub", "alice", db.RoleAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.provisionOIDCUser("https://b.example", "sub", "alice", db.RoleViewer); err == nil {
+	if _, err := signIn("https://b.example", "sub", "alice", db.RoleViewer); err == nil {
 		t.Fatal("two providers shared an account")
 	}
-	b, err := h.provisionOIDCUser("https://b.example", "sub", "bob", db.RoleViewer)
+	b, err := signIn("https://b.example", "sub", "bob", db.RoleViewer)
 	if err != nil || b.ID == a.ID {
 		t.Fatal("different providers should get separate accounts", err)
 	}
-	again, err := h.provisionOIDCUser("https://a.example", "sub", "renamed", db.RoleViewer)
+	again, err := signIn("https://a.example", "sub", "renamed", db.RoleViewer)
 	if err != nil || a.ID != again.ID || again.Role != db.RoleViewer {
 		t.Fatal("same provider did not retain the account", err)
 	}

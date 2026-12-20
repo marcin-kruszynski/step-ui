@@ -25,10 +25,11 @@ interface ResetPasswordFormData {
 // this is purely about not showing controls that can't work, not the actual
 // access control.
 export default function UserManagement() {
-  const { admin: currentUser } = useAuth()
+  const { admin: currentUser, refresh } = useAuth()
   const [users, setUsers] = useState<UserAccount[]>([])
   const [loading, setLoading] = useState(true)
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null)
+  const [revoking, setRevoking] = useState<number | null>(null)
 
   const loadUsers = async () => {
     try {
@@ -84,6 +85,22 @@ export default function UserManagement() {
     }
   }
 
+  const revokeSessions = async (user: UserAccount) => {
+    if (revoking !== null || user.auth_source !== 'oidc') return
+    const self = user.id === currentUser?.id
+    if (!confirm(`End all Step UI sessions for "${user.username}"?${self ? ' This signs you out too.' : ''} The account will stay. They can sign in again if their SSO groups allow it.`)) return
+    setRevoking(user.id)
+    try {
+      await accountsApi.revokeSSOSessions(user.id)
+      toast.success(`Ended all Step UI sessions for "${user.username}"`)
+      if (self) await refresh()
+    } catch {
+      toast.error('Could not end SSO sessions')
+    } finally {
+      setRevoking(null)
+    }
+  }
+
   const handleDelete = async (targetUser: UserAccount) => {
     const prompt =
       targetUser.auth_source === 'oidc'
@@ -136,8 +153,8 @@ export default function UserManagement() {
         <p className="mt-1 text-sm text-subtle">
           Admins can do everything below; viewers can view certificates and CA settings but
           can&apos;t issue, sign, renew, revoke, or manage accounts. Accounts marked SSO sign in
-          through the identity provider: they&apos;re created at first sign-in and their role
-          follows their identity-provider groups, so it can&apos;t be changed here.
+          through the identity provider. Their role reflects the last confirmed groups.
+          Step UI rechecks active SSO sessions automatically. End sessions here for immediate sign-out.
         </p>
       </div>
 
@@ -182,31 +199,40 @@ export default function UserManagement() {
                       {isSelf && <span className="ml-2 text-xs text-subtle">(you)</span>}
                     </td>
                     <td data-label="Role" className="px-4 py-2.5 whitespace-nowrap">
-                      <select
+                      {isSso ? (
+                        <span className="text-sm">{u.role === 'none' ? 'No access' : u.role}</span>
+                      ) : <select
                         aria-label={`Role for ${u.username}`}
                         value={u.role}
                         onChange={(e) => handleRoleChange(u, e.target.value as Role)}
-                        disabled={isSso}
-                        title={isSso ? 'Set by identity-provider group membership at each sign-in' : undefined}
                         className="text-sm border-control rounded-md shadow-sm focus:ring-brand focus:border-brand disabled:bg-canvas disabled:text-subtle disabled:cursor-not-allowed"
                       >
                         <option value="admin">admin</option>
                         <option value="viewer">viewer</option>
-                      </select>
+                      </select>}
                     </td>
                     <td data-label="Created" className="px-4 py-2.5 whitespace-nowrap text-sm text-subtle">
                       {formatDate(u.created_at)}
                     </td>
                     <td data-label="Actions" className="px-4 py-2.5 whitespace-nowrap text-sm font-medium">
                       <div className="flex space-x-3">
-                        <button
+                        {isSso ? (
+                          <button
+                            type="button"
+                            onClick={() => revokeSessions(u)}
+                            disabled={revoking !== null}
+                            aria-label={`End all Step UI sessions for ${u.username}`}
+                            className="text-brand hover:underline disabled:text-subtle disabled:cursor-not-allowed"
+                          >
+                            {revoking === u.id ? 'Ending…' : 'End sessions'}
+                          </button>
+                        ) : <button
                           onClick={() => setResetTarget(u)}
-                          disabled={isSso}
                           className="text-brand hover:text-brand disabled:text-subtle disabled:cursor-not-allowed"
-                          title={isSso ? 'SSO accounts have no step-ui password' : 'Change password'}
+                          title="Change password"
                         >
                           <KeyRound className="h-4 w-4" />
-                        </button>
+                        </button>}
                         <button
                           onClick={() => handleDelete(u)}
                           disabled={isSelf}

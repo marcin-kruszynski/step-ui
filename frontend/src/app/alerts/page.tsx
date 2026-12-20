@@ -516,7 +516,8 @@ function AdminAlerts() {
               )}
               {draft.destinations.map((dest) => {
                 const s = schemaFor(dest.type)
-                const events = s?.fields.filter((f) => f.key.startsWith('notify_')) ?? []
+                const events = s?.fields.filter((f) => f.key.startsWith('notify_') && f.key !== 'notify_sso') ?? []
+                const availability = s?.fields.find((f) => f.key === 'notify_sso')
                 const renderField = (f: AlertField) => (
                   <FieldInput
                     key={f.key}
@@ -595,7 +596,7 @@ function AdminAlerts() {
                     {s && <p className="mt-2 text-xs text-subtle">{s.description}</p>}
 
                     <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {s?.fields.filter((f) => !events.includes(f) && f.key !== 'hide_names').map(renderField)}
+                      {s?.fields.filter((f) => !events.includes(f) && f !== availability && f.key !== 'hide_names').map(renderField)}
                     </div>
                     {events.length > 0 && (
                       <fieldset className="mt-5 border-t border-line">
@@ -609,6 +610,16 @@ function AdminAlerts() {
                         <div className="mt-4">
                           {s?.fields.filter((f) => f.key === 'hide_names').map(renderField)}
                         </div>
+                      </fieldset>
+                    )}
+                    {availability && (
+                      <fieldset className="mt-5 border-t border-line">
+                        <legend className="pr-3 text-sm font-medium text-ink">Service availability</legend>
+                        <div className="mt-3">{renderField(availability)}</div>
+                        <p className="mt-1 text-xs text-subtle">
+                          Send one alert after repeated provider failures spanning at least a minute, then one when verification succeeds.
+                          Detection depends on SSO activity. No user details are sent.
+                        </p>
                       </fieldset>
                     )}
                   </div>

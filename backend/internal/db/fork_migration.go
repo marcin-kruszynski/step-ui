@@ -22,14 +22,23 @@ type sessionPolicy struct {
 // audit and settings tables. All schema and data changes commit together.
 func migrate(tx *gorm.DB) error {
 	m := tx.Migrator()
+	legacySSO := m.HasTable(&AdminSession{}) && !m.HasColumn(&AdminSession{}, "oidc_due_at")
 	forkUsers := m.HasTable("users") && m.HasColumn("users", "role") && m.HasColumn("users", "password_hash")
 	// v1 predates accounts. Only the operator can identify an unmarked database
 	// with certainty. Other forks stored hex digits in the same serial column.
 	forkSerials := (forkUsers || os.Getenv("STEP_UI_MIGRATE_FROM") == "kyle") &&
 		m.HasColumn("certificates", "serial") && !m.HasColumn("certificates", "serial_format")
 
-	if err := tx.AutoMigrate(&Certificate{}, &AuditEvent{}, &CASettings{}, &AdminUser{}, &AdminSession{}, &CertificateArtifact{}, &sessionPolicy{}); err != nil {
+	if err := tx.AutoMigrate(&Certificate{}, &AuditEvent{}, &CASettings{}, &AdminUser{}, &AdminSession{}, &CertificateArtifact{}, &sessionPolicy{}, &SSOHealth{}); err != nil {
 		return err
+	}
+	// Pre-upgrade SSO sessions have no refresh state. Local sessions
+	// retain their original expiry, including on subsequent restarts.
+	if legacySSO {
+		ids := tx.Model(&AdminUser{}).Select("id").Where("auth_source = ?", AuthSourceOIDC)
+		if err := tx.Where("admin_id IN (?)", ids).Delete(&AdminSession{}).Error; err != nil {
+			return err
+		}
 	}
 	hours := DefaultSessionHours
 	if forkUsers {

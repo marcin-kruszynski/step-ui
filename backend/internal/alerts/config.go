@@ -178,6 +178,7 @@ func init() {
 			Field{Key: "notify_signed_csr", Label: "CSR signed", Kind: "checkbox"},
 			Field{Key: "notify_renewed", Label: "Certificate renewed", Kind: "checkbox"},
 			Field{Key: "notify_revoked", Label: "Certificate revoked", Kind: "checkbox"},
+			Field{Key: "notify_sso", Label: "SSO verification outage and recovery", Kind: "checkbox"},
 			Field{Key: "hide_names", Label: "Hide certificate names and step-ui links in all notifications", Kind: "checkbox"},
 		)
 	}
@@ -349,6 +350,11 @@ func applyUpdate(cur Config, up ConfigUpdate, store *settings.Store) (Config, er
 				return cur, fmt.Errorf("destination %q no longer exists -- reload the page", name)
 			}
 			if prev.Type == d.Type {
+				// Older clients do not send the SSO choice. Only an explicit
+				// selection may change this destination's consent.
+				if _, present := du.Settings["notify_sso"]; !present && prev.Settings["notify_sso"] == "true" {
+					d.Settings["notify_sso"] = "true"
+				}
 				for k, v := range prev.Secrets {
 					d.Secrets[k] = v
 				}

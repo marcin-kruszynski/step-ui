@@ -146,3 +146,38 @@ test('late admin settings cannot replace the viewer summary or trigger more requ
   assert.equal(document.querySelector('input, button, select'), null)
   assert.equal(notices.size, 0)
 })
+
+test('SSO availability is a separate, explicit choice for each destination', async t => {
+  const fields = [
+    { key: 'notify_issued', kind: 'checkbox', label: 'Certificate issued' },
+    { key: 'notify_sso', kind: 'checkbox', label: 'SSO verification outage and recovery' },
+  ]
+  const config = {
+    enabled: true, trust_ca_root: false, thresholds: [7],
+    destinations: ['one', 'two'].map(id => ({
+      id, name: id, type: 'webhook', enabled: true, settings: { notify_issued: 'true' }, secrets: {},
+    })),
+  }
+  let saved
+  const { render } = setup(t, {
+    async get(path) {
+      if (path.endsWith('/schema')) return { data: { types: [{ type: 'webhook', label: 'Webhook', fields }] } }
+      return { data: path.endsWith('/config') ? config : details }
+    },
+    async put(path, body) {
+      assert.equal(path, '/api/alerts/config')
+      saved = body
+      return { data: body }
+    },
+  })
+  await render(admin)
+  const controls = [...document.querySelectorAll('fieldset')].filter(el => el.querySelector('legend').textContent === 'Service availability')
+  assert.equal(controls.length, 2)
+  const inputs = controls.map(el => el.querySelector('input'))
+  assert.deepEqual(inputs.map(i => i.checked), [false, false])
+  await act(async () => inputs[1].click())
+  await act(async () => [...document.querySelectorAll('button')].find(el => el.textContent === 'Save changes').click())
+  assert.deepEqual(saved.destinations.map(d => d.settings), [{ notify_issued: 'true' }, { notify_issued: 'true', notify_sso: 'true' }])
+  await render(viewer)
+  assert.doesNotMatch(document.body.textContent, /SSO verification outage/)
+})

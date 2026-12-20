@@ -149,6 +149,7 @@ func main() {
 		}
 		notifications.Start(ctx)
 		database.OnCertificate = notifications.Notify
+		database.OnSSOAvailability = notifications.NotifySSO
 		extensions = append(extensions, notifications.Routes())
 	}
 	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
