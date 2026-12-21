@@ -64,16 +64,14 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Initialize database
-	database, err := db.NewDatabase(cfg.DBPath)
+	var database *db.Database
+	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+		database, err = db.NewBundledDatabase(cfg.DBPath, cfg.CARootFingerprint)
+	} else {
+		database, err = db.NewDatabase(cfg.DBPath)
+	}
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
-	}
-
-	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
-		if err := database.BindBundledCA(cfg.CARootFingerprint); err != nil {
-			log.Fatal(err)
-		}
 	}
 
 	if err := bootstrapAdmin(database, cfg); err != nil {
