@@ -22,6 +22,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 		if c.GetHeader("Origin") == trustedOrigin {
 			c.Header("Access-Control-Allow-Origin", trustedOrigin)
 			c.Header("Access-Control-Allow-Credentials", "true")
+			c.Header("Access-Control-Expose-Headers", "X-Step-UI-Role, Retry-After")
 		}
 		c.Next()
 	})
@@ -89,6 +90,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 	admin.POST("/users", handlers.CreateUser)
 	admin.PUT("/users/:id", handlers.ChangeUser)
 	admin.DELETE("/users/:id", handlers.ChangeUser)
+	admin.POST("/users/:id/revoke-sessions", handlers.RevokeSSOSessions)
 	admin.GET("/settings/sso", handlers.GetSSOSettings)
 	admin.PUT("/settings/sso", handlers.PutSSOSettings)
 	admin.POST("/settings/sso/test", handlers.TestSSOSettings)

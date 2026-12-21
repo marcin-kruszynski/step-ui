@@ -64,16 +64,14 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Initialize database
-	database, err := db.NewDatabase(cfg.DBPath)
+	var database *db.Database
+	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+		database, err = db.NewBundledDatabase(cfg.DBPath, cfg.CARootFingerprint)
+	} else {
+		database, err = db.NewDatabase(cfg.DBPath)
+	}
 	if err != nil {
 		log.Fatalf("Failed to initialize database: %v", err)
-	}
-
-	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
-		if err := database.BindBundledCA(cfg.CARootFingerprint); err != nil {
-			log.Fatal(err)
-		}
 	}
 
 	if err := bootstrapAdmin(database, cfg); err != nil {
@@ -149,6 +147,7 @@ func main() {
 		}
 		notifications.Start(ctx)
 		database.OnCertificate = notifications.Notify
+		database.OnSSOAvailability = notifications.NotifySSO
 		extensions = append(extensions, notifications.Routes())
 	}
 	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {

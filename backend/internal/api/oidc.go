@@ -21,7 +21,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/oauth2"
-	"gorm.io/gorm"
 )
 
 // OIDC single sign-on, built as a standard authorization-code flow with
@@ -41,14 +40,16 @@ import (
 //     -- the very same session cookie a password login produces.
 //  4. The browser is redirected to the frontend, which sees a valid session.
 //
-// After step 3, nothing about the session is OIDC-specific: RequireSession,
-// RequireRole, logout and expiry all work exactly as for local accounts.
+// OIDC sessions use the same cookie as local accounts, with a much shorter
+// server-side deadline for checking group membership again.
 
 const (
 	oidcStateCookieName = "step_ui_oidc_state"
 	oidcStateCookiePath = "/api/auth/oidc"
 	// How long a user has to finish signing in at the provider.
-	oidcPendingLifetime = 10 * time.Minute
+	oidcPendingLifetime     = auth.MaxOIDCCheckInterval
+	minOIDCCheckSeconds     = 30
+	defaultOIDCCheckSeconds = int(auth.MaxOIDCCheckInterval / time.Second)
 	// The login endpoint is reachable without a session (it has to be), so
 	// cap how many half-finished sign-ins are remembered at once -- stops a
 	// flood of hits from growing this map without bound.
@@ -65,6 +66,9 @@ const (
 	ssoErrExpired         = "state_expired"
 	ssoErrFailed          = "sso_failed"
 	ssoErrNotAuthorized   = "not_authorized"
+	ssoErrGroupsMissing   = "groups_missing"
+	ssoErrGroupsInvalid   = "groups_invalid"
+	ssoErrRefreshMissing  = "refresh_required"
 	ssoErrUsernameClash   = "username_conflict"
 	ssoErrServer          = "server_error"
 	ssoErrTooManyAttempts = "too_many_attempts"
@@ -73,6 +77,7 @@ const (
 type pendingOIDCLogin struct {
 	nonce    string
 	verifier string
+	started  time.Time
 	expires  time.Time
 }
 
@@ -89,6 +94,7 @@ type oidcRuntime struct {
 // OIDCOptions is a resolved, ready-to-use SSO configuration (secret
 // decrypted). It comes from the settings store -- see SSOManager.
 type OIDCOptions struct {
+	CheckInterval time.Duration
 	ProviderName  string
 	IssuerURL     string
 	ClientID      string
@@ -120,6 +126,9 @@ type OIDCAuth struct {
 // ensureRuntime. frontendURL is where the browser is sent once signed in
 // (and back to /login on any failure).
 func NewOIDCAuth(opts OIDCOptions, frontendURL string, trust *catrust.Fetcher) *OIDCAuth {
+	if opts.CheckInterval == 0 {
+		opts.CheckInterval = auth.MaxOIDCCheckInterval
+	}
 	if opts.GroupsClaim == "" {
 		opts.GroupsClaim = "groups"
 	}
@@ -157,7 +166,8 @@ func (o *OIDCAuth) ensureRuntime(ctx context.Context) (*oidcRuntime, error) {
 	pool, warn := o.trust.Pool(ctx, o.opts.TrustCARoot, o.opts.ExtraCAPEM)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second}
+	client := &http.Client{Transport: providerTransport{transport}, Timeout: 12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	// Deliberately NOT the request's own context: go-oidc keeps this
 	// context for fetching the provider's signing keys later, so it must
@@ -177,13 +187,29 @@ func (o *OIDCAuth) ensureRuntime(ctx context.Context) (*oidcRuntime, error) {
 		scopes = append([]string{oidc.ScopeOpenID}, scopes...)
 	}
 
+	// Do not probe a second authentication style on a failed exchange.
+	// Retrying a single-use refresh token can invalidate its replacement.
+	endpoint := provider.Endpoint()
+	var metadata struct {
+		Methods []string `json:"token_endpoint_auth_methods_supported"`
+	}
+	if err := provider.Claims(&metadata); err != nil {
+		return nil, errors.New("invalid provider metadata")
+	}
+	endpoint.AuthStyle = oauth2.AuthStyleInHeader
+	if !slices.Contains(metadata.Methods, "client_secret_basic") && slices.Contains(metadata.Methods, "client_secret_post") {
+		endpoint.AuthStyle = oauth2.AuthStyleInParams
+	}
+	if !validURL(endpoint.TokenURL) || (provider.UserInfoEndpoint() != "" && !validURL(provider.UserInfoEndpoint())) {
+		return nil, errors.New("token and UserInfo endpoints must use HTTPS or HTTP loopback")
+	}
 	o.runtime = &oidcRuntime{
 		provider: provider,
 		oauth2: oauth2.Config{
 			ClientID:     o.opts.ClientID,
 			ClientSecret: o.opts.ClientSecret,
 			RedirectURL:  o.opts.RedirectURL,
-			Endpoint:     provider.Endpoint(),
+			Endpoint:     endpoint,
 			Scopes:       scopes,
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: o.opts.ClientID}),
@@ -196,7 +222,7 @@ func (o *OIDCAuth) ensureRuntime(ctx context.Context) (*oidcRuntime, error) {
 // failure line in the backend log for troubleshooting.
 func (o *OIDCAuth) Probe() {
 	if _, err := o.ensureRuntime(context.Background()); err != nil {
-		log.Printf("WARNING: OIDC provider discovery failed (%v) -- SSO will retry at the next sign-in attempt; local login is unaffected", err)
+		log.Print("WARNING: OIDC discovery failed. SSO will retry on demand.")
 		return
 	}
 	log.Printf("OIDC provider discovered at %s", o.opts.IssuerURL)
@@ -234,36 +260,77 @@ func (o *OIDCAuth) takePending(state string) (pendingOIDCLogin, bool) {
 // roleFor maps the user's groups to a step-ui role. Admin wins if the user
 // is in both groups. No match means no access -- the identity provider
 // letting someone through is not, by itself, enough.
-func (o *OIDCAuth) roleFor(groups []string) (db.Role, bool) {
+func (o *OIDCAuth) roleFor(groups []string) db.Role {
 	if o.opts.AdminGroup != "" && slices.Contains(groups, o.opts.AdminGroup) {
-		return db.RoleAdmin, true
+		return db.RoleAdmin
 	}
 	if o.opts.ViewerGroup != "" && slices.Contains(groups, o.opts.ViewerGroup) {
-		return db.RoleViewer, true
+		return db.RoleViewer
 	}
-	return "", false
+	return db.RoleNone
 }
 
-// stringsClaim reads a claim that should be a list of strings, tolerating
-// a single string too. The bool reports whether the claim was present.
-func stringsClaim(claims map[string]any, name string) ([]string, bool) {
-	v, ok := claims[name]
-	if !ok || v == nil {
-		return nil, false
+func (rt *oidcRuntime) userInfo(ctx context.Context, token *oauth2.Token) func() (map[string]any, error) {
+	if rt.provider.UserInfoEndpoint() == "" {
+		return nil
 	}
-	switch t := v.(type) {
-	case string:
-		return []string{t}, true
-	case []any:
-		out := make([]string, 0, len(t))
-		for _, item := range t {
-			if s, ok := item.(string); ok {
-				out = append(out, s)
+	return func() (map[string]any, error) {
+		info, err := rt.provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
+		if err != nil {
+			return nil, err
+		}
+		var data map[string]any
+		err = info.Claims(&data)
+		return data, err
+	}
+}
+
+// An explicit empty list is authoritative. A partial, null or missing
+// claim cannot confirm either membership or its loss.
+func (o *OIDCAuth) loginGroups(claims map[string]any, subject string, userInfo func() (map[string]any, error)) ([]string, string) {
+	value, present := claims[o.opts.GroupsClaim]
+	// UserInfo, when offered, is authoritative even when it omits the
+	// group claim. An ID token can still contain an older membership.
+	if userInfo != nil {
+		info, err := userInfo()
+		if err != nil {
+			if unavailable(err) {
+				return nil, ssoErrUnavailable
+			}
+			return nil, ssoErrFailed
+		}
+		if iss, ok := info["iss"]; ok && iss != o.opts.IssuerURL {
+			return nil, ssoErrFailed
+		}
+		if info["sub"] != subject {
+			return nil, ssoErrFailed
+		}
+		value, present = info[o.opts.GroupsClaim]
+		for k, v := range info {
+			if _, exists := claims[k]; claims != nil && !exists {
+				claims[k] = v
 			}
 		}
-		return out, true
 	}
-	return nil, false
+	if !present {
+		return nil, ssoErrGroupsMissing
+	}
+	if single, ok := value.(string); ok {
+		value = []any{single}
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, ssoErrGroupsInvalid
+	}
+	groups := make([]string, 0, len(items))
+	for _, item := range items {
+		group, ok := item.(string)
+		if !ok || strings.TrimSpace(group) == "" {
+			return nil, ssoErrGroupsInvalid
+		}
+		groups = append(groups, group)
+	}
+	return groups, ""
 }
 
 func stringClaim(claims map[string]any, name string) string {
@@ -326,7 +393,8 @@ func (h *Handlers) OIDCLogin(c *gin.Context) {
 
 	rt, err := o.ensureRuntime(c.Request.Context())
 	if err != nil {
-		log.Printf("OIDC: provider discovery failed: %v", err)
+		h.providerError(o, err)
+		log.Print("OIDC provider discovery failed")
 		c.Redirect(http.StatusFound, o.loginPageWithError(ssoErrUnavailable))
 		return
 	}
@@ -339,10 +407,12 @@ func (h *Handlers) OIDCLogin(c *gin.Context) {
 	}
 	verifier := oauth2.GenerateVerifier()
 
+	started := time.Now().UTC()
 	if !o.storePending(state, pendingOIDCLogin{
+		started:  started,
 		nonce:    nonce,
 		verifier: verifier,
-		expires:  time.Now().Add(oidcPendingLifetime),
+		expires:  started.Add(oidcPendingLifetime),
 	}) {
 		log.Printf("OIDC: too many sign-ins in progress; refusing a new one")
 		c.Redirect(http.StatusFound, o.loginPageWithError(ssoErrTooManyAttempts))
@@ -361,8 +431,9 @@ func (h *Handlers) OIDCCallback(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "SSO is not configured"})
 		return
 	}
-	fail := func(code, logMsg string, args ...any) {
-		log.Printf("OIDC: "+logMsg, args...)
+	fail := func(code string) {
+		// Never log token endpoint bodies, raw claims or provider error descriptions.
+		log.Printf("OIDC sign-in failed (%s)", code)
 		c.Redirect(http.StatusFound, o.loginPageWithError(code))
 	}
 
@@ -375,160 +446,129 @@ func (h *Handlers) OIDCCallback(c *gin.Context) {
 		if e == "access_denied" {
 			code = ssoErrAccessDenied
 		}
-		fail(code, "provider returned error %q: %s", e, c.Query("error_description"))
+		fail(code)
 		return
 	}
 
 	state := c.Query("state")
 	if state == "" || stateCookie == "" || subtle.ConstantTimeCompare([]byte(state), []byte(stateCookie)) != 1 {
-		fail(ssoErrState, "state parameter missing or doesn't match this browser's state cookie")
+		fail(ssoErrState)
 		return
 	}
 	pending, ok := o.takePending(state)
 	if !ok {
-		fail(ssoErrExpired, "unknown or expired state (sign-in took too long, was already used, or the backend restarted)")
+		fail(ssoErrExpired)
 		return
 	}
 
 	rt, err := o.ensureRuntime(c.Request.Context())
 	if err != nil {
-		fail(ssoErrUnavailable, "provider discovery failed: %v", err)
+		h.providerError(o, err)
+		fail(ssoErrUnavailable)
 		return
 	}
 
 	ctx := oidc.ClientContext(c.Request.Context(), rt.client)
 	token, err := rt.oauth2.Exchange(ctx, c.Query("code"), oauth2.VerifierOption(pending.verifier))
 	if err != nil {
-		fail(ssoErrFailed, "code exchange failed: %v", err)
+		h.providerError(o, err)
+		if unavailable(err) {
+			fail(ssoErrUnavailable)
+		} else {
+			fail(ssoErrFailed)
+		}
 		return
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
-		fail(ssoErrFailed, "token response contained no id_token")
+		fail(ssoErrFailed)
 		return
 	}
 	idToken, err := rt.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
-		fail(ssoErrFailed, "ID token verification failed: %v", err)
+		fail(ssoErrFailed)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(pending.nonce)) != 1 {
-		fail(ssoErrFailed, "ID token nonce mismatch")
+		fail(ssoErrFailed)
 		return
 	}
 
 	claims := map[string]any{}
 	if err := idToken.Claims(&claims); err != nil {
-		fail(ssoErrFailed, "couldn't decode ID token claims: %v", err)
+		fail(ssoErrFailed)
 		return
 	}
 
-	// Authentik puts groups in the ID token via its default "profile"
-	// scope mapping. Other providers may only put them in userinfo, so
-	// fall back to that when the ID token doesn't carry the claim.
-	groups, haveGroups := stringsClaim(claims, o.opts.GroupsClaim)
-	if !haveGroups {
-		if info, err := rt.provider.UserInfo(ctx, oauth2.StaticTokenSource(token)); err == nil {
-			infoClaims := map[string]any{}
-			if err := info.Claims(&infoClaims); err == nil && info.Subject == idToken.Subject {
-				groups, haveGroups = stringsClaim(infoClaims, o.opts.GroupsClaim)
-				for k, v := range infoClaims {
-					if _, exists := claims[k]; !exists {
-						claims[k] = v
-					}
-				}
-			}
-		} else {
-			log.Printf("OIDC: userinfo request failed: %v", err)
-		}
-	}
-
-	username := o.usernameFrom(claims, idToken.Subject)
-	role, ok := o.roleFor(groups)
-	if !ok {
-		if !haveGroups {
-			fail(ssoErrNotAuthorized, "%q has no %q claim -- check the provider's scope mappings", username, o.opts.GroupsClaim)
-		} else {
-			fail(ssoErrNotAuthorized, "%q is in neither OIDC_ADMIN_GROUP (%q) nor OIDC_VIEWER_GROUP (%q); their groups: %v",
-				username, o.opts.AdminGroup, o.opts.ViewerGroup, groups)
-		}
+	if azp, ok := claims["azp"]; ok && azp != o.opts.ClientID {
+		fail(ssoErrFailed)
 		return
 	}
-
-	user, err := h.provisionOIDCUser(idToken.Issuer, idToken.Subject, username, role)
-	if err != nil {
-		if errors.Is(err, errUsernameTaken) {
-			fail(ssoErrUsernameClash, "username %q is already used by a different account: %v", username, err)
-		} else {
-			fail(ssoErrServer, "couldn't create or update account for %q: %v", username, err)
-		}
+	if strings.TrimSpace(idToken.Subject) == "" || idToken.Issuer != o.opts.IssuerURL {
+		fail(ssoErrFailed)
 		return
 	}
-
-	if err := h.startSession(c, user); err != nil {
-		fail(ssoErrServer, "couldn't create session for %q: %v", user.Username, err)
+	// Start the clock before the redirect. Neither a slow callback nor an
+	// older ID token can extend the window. Allow modest IdP clock skew.
+	if idToken.IssuedAt.IsZero() || idToken.IssuedAt.After(time.Now().Add(time.Minute)) {
+		fail(ssoErrFailed)
 		return
 	}
-
-	log.Printf("OIDC: %q signed in as %s", user.Username, user.Role)
-	c.Redirect(http.StatusFound, o.frontendURL+"/")
-}
-
-var errUsernameTaken = errors.New("username already taken")
-
-// provisionOIDCUser finds the account for this provider identity (by the
-// stable "sub" claim), creating it on first sign-in, and brings its
-// username and role up to date with what the provider says now.
-//
-// An SSO identity never takes over an existing account with the same
-// username -- in particular not a local one, or an Authentik user who
-// happened to be called "admin" would walk straight into the local admin
-// account. That case is refused and logged instead.
-func (h *Handlers) provisionOIDCUser(issuer, subject, username string, role db.Role) (*db.AdminUser, error) {
-	var user db.AdminUser
-	err := h.db.DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Where("auth_source = ? AND oidc_issuer = ? AND oidc_subject = ?", db.AuthSourceOIDC, issuer, subject).First(&user).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		isNew := errors.Is(err, gorm.ErrRecordNotFound)
-		var taken int64
-		if err := tx.Model(&db.AdminUser{}).Where("username = ? AND id <> ?", username, user.ID).Count(&taken).Error; err != nil {
-			return err
-		}
-		if isNew {
-			if taken > 0 {
-				return errUsernameTaken
-			}
-			user = db.AdminUser{Username: username, Role: role, AuthSource: db.AuthSourceOIDC, OIDCIssuer: issuer, OIDCSubject: &subject}
-			return tx.Create(&user).Error
-		}
-		if taken == 0 {
-			user.Username = username
-		}
-		if user.Role != role {
-			if err := tx.Where("admin_id = ?", user.ID).Delete(&db.AdminSession{}).Error; err != nil {
-				return err
-			}
-		}
-		user.Role = role
-		return tx.Save(&user).Error
-	})
-	return &user, err
-}
-
-func (h *Handlers) startSession(c *gin.Context, user *db.AdminUser) error {
-	var token string
-	err := h.db.DB.Transaction(func(tx *gorm.DB) error {
-		var err error
-		token, err = auth.CreateSessionWithDuration(tx, user.ID, h.db.SessionLifetime)
-		if err != nil {
-			return err
-		}
-		return tx.Create(&db.AuditEvent{Who: user.Username, Action: "oidc.login", Timestamp: time.Now().UTC()}).Error
-	})
-	if err == nil {
-		h.setSessionCookie(c, token, int(h.db.SessionLifetime.Seconds()))
+	deadline := pending.expires
+	if until := idToken.IssuedAt.Add(o.opts.CheckInterval); until.Before(deadline) {
+		deadline = until
 	}
-	return err
+	if until := time.Now().UTC().Add(o.opts.CheckInterval); until.Before(deadline) {
+		deadline = until
+	}
+	groups, code := o.loginGroups(claims, idToken.Subject, rt.userInfo(ctx, token))
+	login := oidcLogin{
+		issuer: idToken.Issuer, subject: idToken.Subject, username: o.usernameFrom(claims, idToken.Subject),
+		started: pending.started, deadline: deadline, policy: o.policy(),
+		refresh: token.RefreshToken, nonce: pending.nonce,
+	}
+	switch code {
+	case "":
+		login.role = o.roleFor(groups)
+		if login.refresh != "" {
+			h.observeSSO(o, true, time.Now().UTC())
+		}
+	case ssoErrUnavailable:
+		h.observeSSO(o, false, time.Now().UTC())
+		fail(code)
+		return
+	case ssoErrGroupsMissing, ssoErrGroupsInvalid:
+		login.groupError = code
+		// The identity is verified but membership is unknown. End sessions
+		// without recording a definitive loss of the last known role.
+	default:
+		fail(code)
+		return
+	}
+	// A settings reload also invalidates callbacks already exchanging a code.
+	h.sso.mu.RLock()
+	if h.sso.current != o {
+		h.sso.mu.RUnlock()
+		fail(ssoErrExpired)
+		return
+	}
+	_, session, err := h.finishOIDCLogin(login)
+	h.sso.mu.RUnlock()
+	switch {
+	case errors.Is(err, errStaleLogin):
+		fail(ssoErrExpired)
+	case errors.Is(err, errUsernameTaken):
+		fail(ssoErrUsernameClash)
+	case err != nil:
+		fail(ssoErrServer)
+	case code != "":
+		fail(code)
+	case login.role == db.RoleNone:
+		fail(ssoErrNotAuthorized)
+	case login.refresh == "":
+		fail(ssoErrRefreshMissing)
+	default:
+		h.setSessionCookie(c, session, int(h.db.SessionLifetime.Seconds()))
+		c.Redirect(http.StatusFound, o.frontendURL+"/")
+	}
 }

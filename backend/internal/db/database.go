@@ -32,12 +32,23 @@ func (d *Database) certificateCommitted(cert *Certificate, event *AuditEvent) {
 
 type Database struct {
 	// Optional nonblocking observer, set once before serving requests.
-	OnCertificate   func(CertificateEvent)
-	DB              *gorm.DB
-	SessionLifetime time.Duration
+	OnCertificate     func(CertificateEvent)
+	OnSSOAvailability func(SSOAvailability)
+	DB                *gorm.DB
+	SessionLifetime   time.Duration
 }
 
 func NewDatabase(dbPath string) (*Database, error) {
+	return openDatabase(dbPath, nil)
+}
+
+// NewBundledDatabase checks the CA in the migration transaction. A mismatched
+// volume must not commit schema changes or invalidate legacy sessions.
+func NewBundledDatabase(dbPath, fingerprint string) (*Database, error) {
+	return openDatabase(dbPath, &fingerprint)
+}
+
+func openDatabase(dbPath string, bundledFingerprint *string) (*Database, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -53,10 +64,17 @@ func NewDatabase(dbPath string) (*Database, error) {
 
 	var policy sessionPolicy
 	if err = backupBeforeMigration(db, dbPath); err == nil {
-		err = db.Transaction(migrate)
-	}
-	if err == nil {
-		err = db.First(&policy, 1).Error
+		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := migrate(tx); err != nil {
+				return err
+			}
+			if bundledFingerprint != nil {
+				if err := bindBundledCA(tx, *bundledFingerprint); err != nil {
+					return err
+				}
+			}
+			return tx.First(&policy, 1).Error
+		})
 	}
 	if err != nil {
 		if sqlDB, openErr := db.DB(); openErr == nil {

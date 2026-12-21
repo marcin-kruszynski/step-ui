@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -22,7 +24,25 @@ func (h *Handlers) sessionWithRole(role db.Role) gin.HandlerFunc {
 			return
 		}
 
-		admin, err := auth.ValidateSession(h.db.DB, cookie.Value)
+		state, err := auth.LookupSession(h.db.DB, cookie.Value)
+		logout := c.Request.Method == http.MethodPost && c.FullPath() == "/api/auth/logout"
+		if err == nil && !state.User.IsLocal() && !logout {
+			o := h.ssoAuth()
+			if o == nil || !state.Renewable || o.policy() != state.Policy || o.opts.IssuerURL != state.User.OIDCIssuer {
+				err = auth.ErrInvalidSession
+			} else if !state.Current() {
+				h.checkOIDC(state.SessionID)
+				state, err = auth.LookupSession(h.db.DB, cookie.Value)
+				if err == nil && (o != h.ssoAuth() || !state.Current()) {
+					c.Header("Retry-After", strconv.Itoa(int(oidcRetryDelay/time.Second)))
+					c.Header("Cache-Control", "no-store")
+					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": "sso_unavailable", "error": "SSO verification temporarily unavailable"})
+					return
+				}
+			} else {
+				h.scheduleCheck(state, o)
+			}
+		}
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": "Invalid or expired session",
@@ -30,6 +50,10 @@ func (h *Handlers) sessionWithRole(role db.Role) gin.HandlerFunc {
 			return
 		}
 
+		admin := &state.User
+		if !admin.IsLocal() {
+			c.Header("X-Step-UI-Role", string(admin.Role))
+		}
 		if role != "" && admin.Role != role {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Insufficient permissions"})
 			return

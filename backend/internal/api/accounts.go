@@ -138,7 +138,15 @@ func (h *Handlers) ChangeUser(c *gin.Context) {
 				return accountError("Keep at least one local administrator")
 			}
 		}
-		if remove || hash != "" || (input.Role != "" && input.Role != user.Role) {
+		if remove && user.AuthSource == db.AuthSourceOIDC {
+			ended, err := endOIDCSessions(tx, &user, 0)
+			if err != nil {
+				return err
+			}
+			if err := auditSSOSessions(tx, actor.Username, &user, "oidc.sessions_revoked", "account_removed", ended); err != nil {
+				return err
+			}
+		} else if remove || hash != "" || (input.Role != "" && input.Role != user.Role) {
 			if err := tx.Where("admin_id = ?", user.ID).Delete(&db.AdminSession{}).Error; err != nil {
 				return err
 			}

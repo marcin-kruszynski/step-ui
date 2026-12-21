@@ -126,7 +126,7 @@ export type AuthSource = 'local' | 'oidc'
 export interface UserAccount {
   id: number
   username: string
-  role: Role
+  role: Role | 'none'
   auth_source: AuthSource
   created_at: string
 }
@@ -138,6 +138,7 @@ export interface AuthConfig {
 
 export interface SSOSettings {
   enabled: boolean
+  check_seconds: number
   provider_name: string
   issuer_url: string
   client_id: string
@@ -290,6 +291,10 @@ export const accountsApi = {
   updateUser: async (id: number, data: { password?: string; role?: Role }): Promise<UserAccount> => {
     const response = await api.put(`/api/users/${id}`, data)
     return response.data.user
+  },
+
+  revokeSSOSessions: async (id: number): Promise<void> => {
+    await api.post(`/api/users/${id}/revoke-sessions`)
   },
 
   deleteUser: async (id: number): Promise<void> => {

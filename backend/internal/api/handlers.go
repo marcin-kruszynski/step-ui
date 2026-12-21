@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -24,6 +25,9 @@ import (
 )
 
 type Handlers struct {
+	checks           oidcChecks
+	oidcMu           sync.Mutex
+	firstDenials     map[oidcIdentity]time.Time
 	terminal         *terminalDownloads
 	sso              *SSOManager
 	uiTLS            *uitls.Manager

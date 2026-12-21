@@ -35,6 +35,7 @@ const ssoSettingsKey = "sso"
 // SSOSettings is what's stored. ClientSecret is sealed (settings.Store.Seal).
 type SSOSettings struct {
 	Enabled       bool   `json:"enabled"`
+	CheckSeconds  int    `json:"check_seconds"`
 	ProviderName  string `json:"provider_name"`
 	IssuerURL     string `json:"issuer_url"`
 	ClientID      string `json:"client_id"`
@@ -50,7 +51,7 @@ type SSOSettings struct {
 }
 
 func defaultSSOSettings() SSOSettings {
-	return SSOSettings{ProviderName: "SSO", GroupsClaim: "groups", UsernameClaim: "preferred_username",
+	return SSOSettings{CheckSeconds: defaultOIDCCheckSeconds, ProviderName: "SSO", GroupsClaim: "groups", UsernameClaim: "preferred_username",
 		Scopes: "openid profile email"}
 }
 
@@ -88,8 +89,12 @@ func (m *SSOManager) options(s SSOSettings) (OIDCOptions, error) {
 	if err != nil {
 		return OIDCOptions{}, errors.New("the stored client secret can't be decrypted (the settings key changed?) -- re-enter it on the Settings page")
 	}
+	if s.CheckSeconds < minOIDCCheckSeconds || s.CheckSeconds > defaultOIDCCheckSeconds {
+		return OIDCOptions{}, errors.New("SSO check interval must be between 30 and 300 seconds")
+	}
 	return OIDCOptions{
-		ProviderName: s.ProviderName, IssuerURL: s.IssuerURL, ClientID: s.ClientID, ClientSecret: secret,
+		CheckInterval: time.Duration(s.CheckSeconds) * time.Second,
+		ProviderName:  s.ProviderName, IssuerURL: s.IssuerURL, ClientID: s.ClientID, ClientSecret: secret,
 		RedirectURL: s.RedirectURL, AdminGroup: s.AdminGroup, ViewerGroup: s.ViewerGroup,
 		GroupsClaim: s.GroupsClaim, UsernameClaim: s.UsernameClaim,
 		Scopes:      strings.Fields(strings.ReplaceAll(s.Scopes, ",", " ")),
@@ -249,6 +254,7 @@ func (m *SSOManager) view(s SSOSettings) ssoView {
 
 type ssoUpdate struct {
 	SSOSettings
+	CheckSeconds *int `json:"check_seconds"`
 	// ClientSecret here: a new value to set, or "" to keep the current one.
 }
 
@@ -287,6 +293,14 @@ func (h *Handlers) PutSSOSettings(c *gin.Context) {
 	}
 
 	next := up.SSOSettings
+	next.CheckSeconds = cur.CheckSeconds
+	if up.CheckSeconds != nil {
+		next.CheckSeconds = *up.CheckSeconds
+	}
+	if next.CheckSeconds < minOIDCCheckSeconds || next.CheckSeconds > defaultOIDCCheckSeconds {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose a check interval from 30 to 300 seconds."})
+		return
+	}
 	trim := func(p *string) { *p = strings.TrimSpace(*p) }
 	for _, p := range []*string{&next.ProviderName, &next.IssuerURL, &next.ClientID, &next.RedirectURL,
 		&next.AdminGroup, &next.ViewerGroup, &next.GroupsClaim, &next.UsernameClaim, &next.Scopes} {
@@ -390,14 +404,17 @@ func (h *Handlers) TestSSOSettings(c *gin.Context) {
 	defer cancel()
 	rt, err := NewOIDCAuth(opts, h.sso.frontendURL, h.sso.trust).ensureRuntime(ctx)
 	if err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "issuer did not match") {
-			msg += " -- copy the issuer exactly as the provider shows it (Authentik: include the trailing slash)"
+		msg := "Could not verify provider discovery. Check the URL and trust settings."
+		if strings.Contains(err.Error(), "issuer did not match") {
+			msg = "Copy the exact provider issuer, including any trailing slash."
 		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": msg})
 		return
 	}
-	var warnings []string
+	warnings := []string{"Discovery cannot confirm a refresh grant or current group data. Verify both with a test sign-in"}
+	if rt.provider.UserInfoEndpoint() == "" {
+		warnings = append(warnings, "No UserInfo endpoint. Refresh must return a fresh signed ID token with groups")
+	}
 	if missing := missingRequired(s); len(missing) > 0 {
 		warnings = append(warnings, "still missing before SSO can be switched on: "+strings.Join(missing, ", "))
 	}

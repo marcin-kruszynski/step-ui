@@ -18,7 +18,8 @@ func TestLocalPasswordChange(t *testing.T) {
 	const replacement = "My new local password!"
 	const origin = "https://step-ui.example.test"
 	router := gin.New()
-	SetupRoutes(router, NewHandlers(database, nil), origin)
+	h := ssoTestHandler(t, database)
+	SetupRoutes(router, h, origin)
 
 	session := func(id uint) string {
 		t.Helper()
@@ -89,11 +90,11 @@ func TestLocalPasswordChange(t *testing.T) {
 		t.Fatalf("audit: %v, %v", events, err)
 	}
 
-	oidc := db.AdminUser{Username: "sso", Role: db.RoleViewer, AuthSource: db.AuthSourceOIDC}
-	if err := database.DB.Create(&oidc).Error; err != nil {
+	_, sso, err := h.finishOIDCLogin(verifiedLogin(db.RoleViewer))
+	if err != nil {
 		t.Fatal(err)
 	}
-	change(session(oidc.ID), origin, "wrong", replacement, 403)
+	change(sso, origin, "wrong", replacement, 403)
 	change(adminSession, origin, old, replacement, 204)
 	checkSession(adminSession, true)
 }

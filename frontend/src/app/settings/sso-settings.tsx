@@ -97,6 +97,7 @@ export default function SSOSettingsCard() {
 
   const secretState = saved.client_secret // 'set' | 'unset' | 'undecryptable'
   const editingSecret = secretState !== 'set' || replacingSecret
+  const validInterval = Number.isInteger(draft.check_seconds) && draft.check_seconds >= 30 && draft.check_seconds <= 300
 
   const save = async () => {
     setSaving(true)
@@ -108,7 +109,7 @@ export default function SSOSettingsCard() {
       setReplacingSecret(false)
       setTestResult(null)
       toast.success(
-        result.enabled ? 'Single sign-on settings saved. The next sign-in uses them.' : 'Single sign-on settings saved. SSO is off.'
+        result.enabled ? 'Single sign-on settings saved. Changed access settings require a new sign-in.' : 'Single sign-on settings saved. SSO is off.'
       )
     } catch (err: any) {
       toast.error(err.response?.data?.error || 'Failed to save single sign-on settings', { duration: 8000 })
@@ -302,6 +303,21 @@ export default function SSOSettingsCard() {
           </Field>
         </div>
 
+        <Field
+          id="sso-check"
+          label="Check active sessions every (seconds)"
+          help="30–300 seconds, default 300. Idle sessions are checked on their next request. Changing the interval requires a new SSO sign-in."
+        >
+          <input id="sso-check" type="number" min={30} max={300} step={1} required
+            className={inputClass} value={draft.check_seconds || ''} aria-invalid={!validInterval}
+            onChange={event => set('check_seconds', Number(event.target.value))} />
+        </Field>
+        <p className="text-sm text-subtle">
+          Enable the refresh token grant for this client and include current groups in UserInfo.
+          If your provider requires an extra scope or consent, configure it under Advanced and at the provider.
+          Test a sign-in after setup. Discovery alone cannot confirm refresh or group access.
+        </p>
+
         {/* Advanced */}
         <div>
           <button
@@ -401,7 +417,7 @@ export default function SSOSettingsCard() {
           </button>
           <button
             onClick={save}
-            disabled={!dirty || saving}
+            disabled={!dirty || saving || !validInterval}
             className="px-4 py-2 rounded-md text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {saving ? 'Saving…' : 'Save'}

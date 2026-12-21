@@ -74,9 +74,14 @@ existing deployment. Kyle's contribution is described in [issue #4](https://gith
    automatically. On first upgrade Step UI writes
    `certs.db.before-kyle-upgrade.bak` beside the database before migrating it.
    Users keep their passwords, roles and OIDC identities. Sign in once for a
-   fresh session. Migrated multi-user installations keep their 72-hour session lifetime. Upstream and fresh installations use 12 hours. The first successful local login upgrades the stored bcrypt
-   hash to Argon2id. Existing upstream sessions continue to use their original
-   hashed session records.
+   fresh session. For local accounts, migrated multi-user installations keep
+   their 72-hour session lifetime. Upstream and fresh installations use 12 hours.
+   The first successful local login upgrades the stored bcrypt hash to Argon2id.
+   Existing upstream local sessions keep their original hashed session records.
+   The upgrade ends older SSO sessions once because they lack refresh state.
+   Configure [SSO refresh and current groups](administration.md#sso-sessions-and-group-changes)
+   before upgrading. The default five minutes is the interval for a silent
+   authorization check. It does not shorten or extend the session lifetime.
 5. Check Inventory, Settings and Alerts. Certificates, owners, audit events,
    encrypted settings and alert history stay in the database. A previously
    delivered alert resumes at its next threshold. Complete legacy `OIDC_*`

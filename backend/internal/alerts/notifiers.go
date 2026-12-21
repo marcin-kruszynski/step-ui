@@ -38,6 +38,7 @@ type Item struct {
 // so ten certificates expiring at once means one notification, not ten.
 type Message struct {
 	Event  *db.CertificateEvent
+	SSO    *db.SSOAvailability
 	Title  string
 	Body   string // plain text, one line per item
 	Items  []Item
@@ -184,7 +185,7 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 		headers["Title"] = msg.Title
 		headers["Priority"] = "default"
 		headers["Tags"] = "warning"
-		if msg.Event != nil {
+		if msg.Event != nil || msg.SSO != nil {
 			headers["Tags"] = "information_source"
 		}
 		if msg.Urgent {
@@ -220,6 +221,9 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 			payload["event"] = msg.Event.Action
 			payload["certificate"] = msg.Event
 		}
+		if msg.SSO != nil {
+			payload = map[string]any{"event": msg.SSO.Event(), "timestamp": msg.SSO.Timestamp.UTC(), "message": msg.Body}
+		}
 		body, _ = json.Marshal(payload)
 		headers["Content-Type"] = "application/json"
 	}
@@ -238,7 +242,7 @@ func sendWebhook(ctx context.Context, d Destination, msg Message, env sendEnv) e
 	// Keep the existing expiry-only redirect behavior. For opted-in
 	// destinations, tests and alerts must reach the configured URL directly.
 	for action := range eventTitles {
-		if d.setting("notify_"+action) == "true" {
+		if d.setting("notify_"+action) == "true" || d.setting("notify_sso") == "true" {
 			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			break
 		}
@@ -427,6 +431,9 @@ func sendMQTT(ctx context.Context, d Destination, msg Message, env sendEnv) erro
 		return publish(prefix+"/test", map[string]any{"title": msg.Title, "message": msg.Body, "sent_at": time.Now()}, false)
 	}
 
+	if msg.SSO != nil {
+		return publish(prefix+"/alerts", map[string]any{"event": msg.SSO.Event(), "timestamp": msg.SSO.Timestamp.UTC(), "message": msg.Body}, false)
+	}
 	if msg.Event != nil {
 		return publish(prefix+"/alerts", msg.Event, false)
 	}

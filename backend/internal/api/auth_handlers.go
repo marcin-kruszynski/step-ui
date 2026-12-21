@@ -117,8 +117,12 @@ func (h *Handlers) LogoutAdmin(c *gin.Context) {
 	}
 
 	err = h.db.DB.Transaction(func(tx *gorm.DB) error {
-		if err := auth.RevokeSession(tx, token); err != nil {
+		ended, err := auth.RevokeSessionCount(tx, token)
+		if err != nil {
 			return err
+		}
+		if !admin.IsLocal() {
+			return auditSSOSessions(tx, admin.Username, admin, "admin.logout", "user_logout", ended)
 		}
 
 		return tx.Create(&db.AuditEvent{

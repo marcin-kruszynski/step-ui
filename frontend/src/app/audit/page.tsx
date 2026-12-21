@@ -13,6 +13,9 @@ interface AuditEvent {
   result: 'success' | 'failure' | 'recorded'
   reason?: string
   cert_id?: string
+  target_user_id?: number
+  target_username?: string
+  sessions_ended?: number
 }
 
 interface AuditPage {
@@ -31,6 +34,11 @@ const labels: Record<string, string> = {
   renewed: actions.renew, renew_failed: actions.renew, revoked: actions.revoke, revoke_failed: actions.revoke,
   delivery_failed: actions.delivery, archived: actions.archive, restored: actions.restore,
   'admin.login': 'Sign in', 'admin.logout': 'Sign out', 'oidc.login': 'Sign in with SSO',
+  'oidc.sessions_revoked': 'End SSO sessions', 'oidc.access_revoked': 'SSO access removed',
+  'oidc.groups_unconfirmed': 'SSO sessions ended (groups unconfirmed)',
+  'oidc.session_ended': 'SSO session ended', 'oidc.role_changed': 'SSO role changed',
+  'oidc.verification_unavailable': 'SSO verification unavailable',
+  'oidc.verification_recovered': 'SSO verification restored',
   'admin.create': 'Create administrator', 'admin.password_reset': 'Reset password',
   'account.create': 'Create account', 'account.update': 'Update account', 'account.delete': 'Delete account',
   'account.password_change': 'Change password', sso_settings_changed: 'Update SSO settings',
@@ -64,7 +72,15 @@ function EventTable({ events }: { events: AuditEvent[] }) {
                 <time dateTime={event.timestamp}>{event.timestamp.slice(0, 10)} <span className="text-subtle">{event.timestamp.slice(11, 19)}</span></time>}
             </td>
             <td data-label="Actor" className="py-3 font-medium [overflow-wrap:anywhere]">{event.who || 'Unknown'}</td>
-            <td data-label="Action" className="py-3">{labels[event.action] || 'Other event'}</td>
+            <td data-label="Action" className="py-3">
+              {labels[event.action] || 'Other event'}
+              {event.target_user_id && <span className="block text-xs text-subtle [overflow-wrap:anywhere]">
+                {event.target_username || 'User'} #{event.target_user_id}
+              </span>}
+              {event.sessions_ended !== undefined && (
+                <span className="block text-xs text-subtle">{event.sessions_ended} {event.sessions_ended === 1 ? 'session' : 'sessions'} ended</span>
+              )}
+            </td>
             <td data-label="Result" className="py-3">
               <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${color}`}>{result}</span>
               {event.reason && <p className="mt-1 text-xs text-subtle">{event.reason}</p>}
@@ -121,8 +137,8 @@ export default function AuditLog() {
       <div className="list-toolbar" role="search" aria-label="Filter audit events">
         <label className="search-field" htmlFor="audit-search">
           <Search size={16} aria-hidden="true" />
-          <span className="sr-only">Search by actor or certificate ID</span>
-          <input id="audit-search" type="search" placeholder="Actor or certificate ID" maxLength={128}
+          <span className="sr-only">Search by actor, target user or certificate ID</span>
+          <input id="audit-search" type="search" placeholder="Actor, user or certificate ID" maxLength={128}
             value={filters.q} onChange={event => load({ ...filters, q: event.target.value, offset: 0 })} />
         </label>
         <select aria-label="Action" value={filters.action} onChange={event => load({ ...filters, action: event.target.value, offset: 0 })}>

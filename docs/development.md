@@ -33,6 +33,27 @@ checks the setup actions and mode flags. Run
 `bash tests/test_bundled_bootstrap.sh` for the one-time initialization and
 recovery tests in disposable Docker volumes.
 
+### SSO session tests
+
+From the repository root, run the focused tests with Go 1.27 and Node.js 24.
+The backend tests use temporary SQLite databases, a loopback OIDC test provider
+and a test clock. They need no Step CA or external provider.
+
+```sh
+(cd backend && go test -race -count=1 -run 'Test(OIDC|RevokeSSO|UpgradeExpiresOnlyLegacySSO)' ./internal/api ./internal/auth)
+(cd frontend && npm ci && node --test tests/sso-sessions.test.mjs)
+```
+
+For a separate provider integration check, use a disposable realm and test
+accounts. Check the [group change outcomes](administration.md#sso-sessions-and-group-changes)
+with two independent sign-ins. Verify group membership at the provider and
+use only the identity endpoint to check each session. Test both a missing
+claim and an explicit empty array. Keycloak's group membership mapper can
+omit the claim when the last group is removed. Enable refresh rotation with
+zero reuse. Check continuity for two intervals, an idle first request,
+concurrent reads, a provider outage and recovery, account removal and
+disablement. Confirm the local administrator remains signed in.
+
 ## Image builds and version information
 
 Both images provide a Docker health check. `./scripts/build.sh` builds using `VERSION`,

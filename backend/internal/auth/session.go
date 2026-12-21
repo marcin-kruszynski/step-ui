@@ -15,6 +15,9 @@ import (
 
 const SessionDuration = db.DefaultSessionHours * time.Hour
 
+// Hard upper bound between verified OIDC authorization decisions.
+const MaxOIDCCheckInterval = 5 * time.Minute
+
 var ErrInvalidSession = errors.New("invalid or expired session")
 
 func validSessionToken(token string) bool {
@@ -41,58 +44,92 @@ func CreateSession(database *gorm.DB, adminID uint) (string, error) {
 	return CreateSessionWithDuration(database, adminID, SessionDuration)
 }
 func CreateSessionWithDuration(database *gorm.DB, adminID uint, duration time.Duration) (string, error) {
-	token, err := GenerateSessionToken()
+	session, token, err := NewSession(adminID, time.Now().UTC().Add(duration))
 	if err != nil {
 		return "", err
 	}
-
-	session := db.AdminSession{
-		AdminID:   adminID,
-		TokenHash: sessionTokenHash(token),
-		ExpiresAt: time.Now().UTC().Add(duration),
-	}
-
 	if err := database.Create(&session).Error; err != nil {
 		return "", err
 	}
-
 	return token, nil
 }
 
-// ValidateSession verifies that a token exists, has not expired,
-// and belongs to an existing administrator.
-func ValidateSession(database *gorm.DB, token string) (*db.AdminUser, error) {
+// NewSession lets an OIDC login bind its encrypted grant to the session before insert.
+func NewSession(adminID uint, expiry time.Time) (db.AdminSession, string, error) {
+	token, err := GenerateSessionToken()
+	if err != nil {
+		return db.AdminSession{}, "", err
+	}
+	return db.AdminSession{AdminID: adminID, TokenHash: sessionTokenHash(token),
+		CreatedAt: time.Now().UTC(), ExpiresAt: expiry.UTC()}, token, nil
+}
+
+// SessionState carries no credentials. An overdue session is only eligible
+// for a provider check or explicit logout, never for authorization.
+type SessionState struct {
+	User      db.AdminUser `gorm:"embedded"`
+	SessionID uint
+	ExpiresAt time.Time
+	CheckedAt *time.Time
+	DueAt     *time.Time
+	Policy    string
+	Renewable bool
+}
+
+func (s *SessionState) Current() bool {
+	return s.User.IsLocal() || s.DueAt != nil && time.Now().Before(*s.DueAt)
+}
+
+// Look up the session and current owner in one snapshot, including sessions
+// which cannot yet be used until the server has revalidated them.
+func LookupSession(database *gorm.DB, token string) (*SessionState, error) {
 	if !validSessionToken(token) {
 		return nil, ErrInvalidSession
 	}
-
-	var session db.AdminSession
-
-	if err := database.
-		Where("token_hash = ? AND expires_at > ?",
-			sessionTokenHash(token), time.Now().UTC()).
-		First(&session).Error; err != nil {
+	var state SessionState
+	err := database.Model(&db.AdminUser{}).Select(`admin_users.*, s.id AS session_id, s.expires_at,
+		s.oidc_checked_at AS checked_at, s.oidc_due_at AS due_at,
+		s.oidc_policy AS policy, COALESCE(s.oidc_refresh,'') <> '' AS renewable`).
+		Joins("JOIN admin_sessions AS s ON s.admin_id = admin_users.id").
+		Where("s.token_hash = ?", sessionTokenHash(token)).
+		Where(`auth_source = ? OR (auth_source = ? AND role IN ?
+			AND s.oidc_checked_at >= oidc_not_before)`,
+			db.AuthSourceLocal, db.AuthSourceOIDC, []db.Role{db.RoleAdmin, db.RoleViewer}).
+		Take(&state).Error
+	// SQLite can wait for a concurrent refresh to commit. Compare against
+	// the clock after the read so its new check time never appears future-dated.
+	now := time.Now().UTC()
+	if err != nil || !state.ExpiresAt.After(now) {
 		return nil, ErrInvalidSession
 	}
-
-	var admin db.AdminUser
-
-	if err := database.First(&admin, session.AdminID).Error; err != nil {
+	if !state.User.IsLocal() && (!state.Renewable || state.CheckedAt == nil || state.CheckedAt.After(now) ||
+		state.DueAt == nil || state.DueAt.After(state.CheckedAt.Add(MaxOIDCCheckInterval))) {
 		return nil, ErrInvalidSession
 	}
+	return &state, nil
+}
 
-	return &admin, nil
+func ValidateSession(database *gorm.DB, token string) (*db.AdminUser, error) {
+	state, err := LookupSession(database, token)
+	if err != nil || !state.Current() {
+		return nil, ErrInvalidSession
+	}
+	return &state.User, nil
 }
 
 // RevokeSession deletes the stored token hash, invalidating the session.
 func RevokeSession(database *gorm.DB, token string) error {
-	if !validSessionToken(token) {
-		return ErrInvalidSession
-	}
+	_, err := RevokeSessionCount(database, token)
+	return err
+}
 
-	return database.
-		Where("token_hash = ?", sessionTokenHash(token)).
-		Delete(&db.AdminSession{}).Error
+// RevokeSessionCount distinguishes a logout from an already-ended session.
+func RevokeSessionCount(database *gorm.DB, token string) (int64, error) {
+	if !validSessionToken(token) {
+		return 0, ErrInvalidSession
+	}
+	removed := database.Where("token_hash = ?", sessionTokenHash(token)).Delete(&db.AdminSession{})
+	return removed.RowsAffected, removed.Error
 }
 
 func GenerateSessionToken() (string, error) {

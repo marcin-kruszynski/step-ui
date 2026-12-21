@@ -11,8 +11,11 @@ import { accountsApi, publicApiEndpoint, type AuthConfig } from '@/lib/api'
 
 const SSO_ERROR_MESSAGES: Record<string, string> = {
   sso_unavailable: "Couldn't reach the identity provider. Try again, or sign in with a local account below.",
+  refresh_required: 'SSO setup is incomplete. Ask your administrator to enable the refresh token grant for this client and check the required scopes and consent in Single Sign-On settings. No session was started.',
   access_denied: 'The identity provider refused the sign-in (you may not be allowed to use this application).',
   not_authorized: "You signed in, but you're not in a group that's allowed to use step-ui. Ask an admin to add you.",
+  groups_missing: 'Your identity provider did not send group membership. Previous Step UI sessions ended. Ask an admin to check your groups.',
+  groups_invalid: 'Your identity provider sent invalid group data. Previous Step UI sessions ended. Ask an admin to check the SSO mapping.',
   username_conflict: 'Your SSO username matches an existing step-ui account, so it was not signed in. Ask an admin.',
   state_mismatch: 'That sign-in attempt could not be verified. Please try again.',
   state_expired: 'That sign-in attempt expired. Please try again.',
