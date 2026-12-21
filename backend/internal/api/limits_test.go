@@ -75,10 +75,10 @@ func TestProductionRouterRefusesOversizedBody(t *testing.T) {
 	const origin = "https://step-ui.mjm.internal"
 	SetupRoutes(router, NewHandlers(database, nil), origin)
 
-	post := func(body string) *httptest.ResponseRecorder {
+	post := func(body, requestOrigin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Origin", origin)
+		req.Header.Set("Origin", requestOrigin)
 		req.RemoteAddr = "192.0.2.10:12345"
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -86,10 +86,37 @@ func TestProductionRouterRefusesOversizedBody(t *testing.T) {
 	}
 
 	huge := `{"username":"testadmin","password":"` + strings.Repeat("x", int(MaxRequestBodyBytes)) + `"}`
-	if w := post(huge); w.Code != http.StatusRequestEntityTooLarge {
+	normal := `{"username":"testadmin","password":"wrong"}`
+
+	// The trusted origin must still be able to read the 413 -- the CORS
+	// headers it depends on come from middleware registered ahead of the
+	// body limiter, not from the limiter itself.
+	w := post(huge, origin)
+	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized login: got %d, want 413", w.Code)
 	}
-	if w := post(`{"username":"testadmin","password":"wrong"}`); w.Code == http.StatusRequestEntityTooLarge {
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("oversized login from the trusted origin: Access-Control-Allow-Origin = %q, want %q", got, origin)
+	}
+	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("oversized login from the trusted origin: Access-Control-Allow-Credentials = %q, want \"true\"", got)
+	}
+
+	if w := post(normal, origin); w.Code == http.StatusRequestEntityTooLarge {
 		t.Fatal("a normal login body was refused as too large")
+	}
+
+	// An untrusted origin gets the same 413 (the limit doesn't depend on
+	// origin) but none of the trusted origin's CORS headers.
+	const untrusted = "https://evil.example"
+	w = post(huge, untrusted)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized login from an untrusted origin: got %d, want 413", w.Code)
+	}
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("oversized login from an untrusted origin: Access-Control-Allow-Origin = %q, want none", got)
+	}
+	if got := w.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+		t.Fatalf("oversized login from an untrusted origin: Access-Control-Allow-Credentials = %q, want none", got)
 	}
 }
