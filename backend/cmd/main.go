@@ -162,7 +162,7 @@ func main() {
 
 	// Start server
 	log.Printf("Starting server on port %d", cfg.Port)
-	if err := r.Run(fmt.Sprintf(":%d", cfg.Port)); err != nil {
+	if err := newServer(fmt.Sprintf(":%d", cfg.Port), r).ListenAndServe(); err != nil {
 		log.Fatalf("Failed to start server: %v", err)
 	}
 }

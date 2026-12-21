@@ -25,6 +25,10 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 		}
 		c.Next()
 	})
+	// Bound memory before any handler reads a body. Registered after CORS so a
+	// 413 still carries the trusted origin's Access-Control-Allow-* headers --
+	// otherwise a browser-based UI on a different origin can't read it.
+	r.Use(LimitRequestBody(MaxRequestBodyBytes))
 	r.OPTIONS("/api/*path", func(c *gin.Context) {
 		if c.GetHeader("Origin") != trustedOrigin {
 			c.AbortWithStatus(http.StatusForbidden)
