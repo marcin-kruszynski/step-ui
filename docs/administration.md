@@ -14,10 +14,11 @@ Local administrators and viewers can use **Settings → Change my password** and
 
 To enable OIDC, open **Settings → Single sign-on**. Register the displayed callback
 at the identity provider, enter its issuer URL, client ID and secret, then map
-your administrator and viewer groups. Test discovery and enable sign-in. Existing
-Authentik installations can keep their group and username claims, scopes and
-custom CA trust. The password login stays available. Provider identities use
-the issuer and subject together.
+your administrator and viewer groups. Configure refresh and current group
+claims as described below, then test discovery and sign-in. For existing
+authentik installations, check the `offline_access` scope on both sides.
+Local password login stays available. Step UI identifies each SSO user by
+the combination of issuer and subject.
 
 ### SSO sessions and group changes
 

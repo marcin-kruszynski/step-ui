@@ -431,7 +431,7 @@ func validateDestination(d Destination) error {
 		default:
 			return fmt.Errorf("broker URL scheme %q isn't supported -- use tcp:// or ssl://", u.Scheme)
 		}
-		// The broker URL is a plain setting, shown to every signed-in user.
+		// The broker URL is a plain setting visible to administrators.
 		// Credentials belong in the Username and Password fields, where the
 		// password is stored encrypted and never returned.
 		if u.User != nil {

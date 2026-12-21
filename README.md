@@ -9,6 +9,8 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 **Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
 
+**Upgrading with SSO?** [Enable refresh tokens and current group claims](docs/administration.md#sso-sessions-and-group-changes) before upgrading to 3.2.0. Existing SSO users must sign in once after the update.
+
 ## Quick start
 
 **Run the UI and Step CA together on your computer.** You need Docker running with Compose 2.24.4 or newer. Download and unpack this repository, or clone it with Git.

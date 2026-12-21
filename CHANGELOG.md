@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.2.0 — 2026-12-22
+
+### Security update for SSO
+
+**Upgrade if you use OpenID Connect.** In Step UI 3.0.0, 3.1.0 and 3.1.1, removing a user from the authorized groups could leave an existing session usable until expiry. A former administrator could still issue or revoke certificates. Local accounts were unaffected. Until you can update, restrict access to both the UI and API to currently authorized users at your network boundary.
+
+Step UI now checks active SSO sessions silently every five minutes by default (configurable from 30 to 300 seconds). After inactivity, the first protected request past the deadline must pass a check. Allow for any delay in the provider's group data. A confirmed loss of all allowed groups ends all sessions for that identity. On demotion, only the rechecked session continues as Viewer. A rejected refresh grant ends that session. An outage blocks overdue requests with HTTP 503 until verification succeeds. Unchanged permissions preserve the original expiry.
+
+Administrators can use **Settings → User Accounts → End sessions**, review session events in **Audit Log**, and opt into SSO outage and recovery notifications under **Alerts → Service availability**. [SSO configuration and behavior](https://github.com/marcin-kruszynski/step-ui/blob/v3.2.0/docs/administration.md#sso-sessions-and-group-changes)
+
+### Before upgrading from 3.1.1
+
+1. Confirm local administrator access. Stop the stack and [back up the matching volumes, database, settings key and configuration](https://github.com/marcin-kruszynski/step-ui/blob/v3.2.0/docs/operations.md#storage-and-backups). Keep the same Compose project name.
+2. **If you used the shared API token**, restrict direct access to the backend before removing the old token settings and secret mounts. The browser ticket and shared token check have been retired. Nonempty legacy settings can prevent startup. Replace the old secrets example with `docker-compose.provisioner.example.yml`. [Migration steps](https://github.com/marcin-kruszynski/step-ui/blob/v3.2.0/docs/migration.md#api-auth-token) · [#30](https://github.com/marcin-kruszynski/step-ui/pull/30)
+3. **If you use SSO**, enable refresh tokens and provide current groups in UserInfo when available. With authentik, request `offline_access` and enable the provider's matching scope mapping. Without a refresh token, new SSO sign-ins cannot complete. Existing SSO sessions end once at upgrade. Local sessions retain their original expiry.
+4. Rebuild and recreate the backend and frontend together. Verify local and SSO access, roles, Inventory and alert settings. To roll back, restore the matching pre-upgrade data, configuration and images together.
+
+### Certificates, access and reliability
+
+- Step UI now checks that the bundled CA matches the inventory before it commits a database migration. A mismatch rolls back schema and session changes. Restore the matching volumes before retrying.
+- Administrators can filter **Audit Log** by actor, certificate, action and result, including failed issuance, CSR signing, renewal and revocation. If key packaging fails after issuance, Inventory retains the certificate and serial for revocation. Revoke that serial before retrying. [#31](https://github.com/marcin-kruszynski/step-ui/pull/31) · [#32](https://github.com/marcin-kruszynski/step-ui/pull/32)
+- Viewers see alert status only. Destination details, recipients and diagnostics are restricted to administrators. Step UI now rejects MQTT broker URLs containing a username or password before the host and redacts that part of previously saved URLs in configuration responses and connection errors. Keep secrets out of all URL fields, including paths and query strings. Move any existing credentials to the dedicated fields and rotate passwords that may have been exposed. [#29](https://github.com/marcin-kruszynski/step-ui/pull/29) · [#39](https://github.com/marcin-kruszynski/step-ui/pull/39)
+- Certificate common names are trimmed and validated before reaching the CA. Empty names, leading hyphens, control characters and names over 64 characters are rejected. [#40](https://github.com/marcin-kruszynski/step-ui/pull/40)
+- The API caps request bodies at 1 MiB and sets HTTP timeouts. Oversized requests with a declared length return HTTP 413 with the appropriate headers for the trusted origin. Step CLI operations have deadlines and support cancellation. [#33](https://github.com/marcin-kruszynski/step-ui/pull/33) · [#41](https://github.com/marcin-kruszynski/step-ui/pull/41)
+- Updated frontend dependencies and lockfile entries for brace-expansion, cross-spawn, glob, sucrase, postcss-selector-parser, picomatch and semver. [#34](https://github.com/marcin-kruszynski/step-ui/pull/34) · [#35](https://github.com/marcin-kruszynski/step-ui/pull/35) · [#36](https://github.com/marcin-kruszynski/step-ui/pull/36) · [#37](https://github.com/marcin-kruszynski/step-ui/pull/37) · [#38](https://github.com/marcin-kruszynski/step-ui/pull/38)
+
+### Thank you, Kyle
+
+Thank you to **Kyle Mercer (@KyleMercer)** for [the detailed review of Step UI](https://github.com/marcin-kruszynski/step-ui/issues/26), the MQTT, common name and HTTP changes, the private SSO report and the independent verification with authentik.
+
+[Compare v3.1.1 to v3.2.0](https://github.com/marcin-kruszynski/step-ui/compare/v3.1.1...v3.2.0)
+
 ## 3.1.1 — 2026-12-19
 
 Fresh builds of the bundled Step CA could fail with a `digest mismatch` when GitHub regenerated the source archive. BuildKit now fetches the source directly from Git using the same full commit SHA. If you hit this error, retry the build with Step UI 3.1.1.

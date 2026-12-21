@@ -20,7 +20,7 @@ func TestNewServerSetsTimeouts(t *testing.T) {
 			t.Errorf("%s is not set", name)
 		}
 	}
-	// Issuing a certificate can run up to three one-minute step commands.
+	// Keep headroom for issuance, packaging and response delivery.
 	if s.WriteTimeout < 4*time.Minute {
 		t.Errorf("WriteTimeout %v would cut off a slow but legitimate issuance", s.WriteTimeout)
 	}
