@@ -8,9 +8,8 @@ import (
 // newServer returns the HTTP server with timeouts, so a slow or stalled
 // client can't hold a connection (and its goroutine and memory) open forever.
 //
-// WriteTimeout covers the whole handler, so it must outlast the slowest
-// legitimate request: issuing a certificate runs up to three step commands
-// of a minute each.
+// WriteTimeout covers the whole handler. Leave room for the CA operation,
+// bundle preparation and delivery of the response.
 func newServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
