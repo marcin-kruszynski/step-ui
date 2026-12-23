@@ -1,6 +1,6 @@
-export default function KeyTypeOptions() {
+export default function KeyTypeOptions({ compact = false }: { compact?: boolean }) {
   return <>
-    <option value="ec-p384">ECDSA P-384 (recommended)</option>
+    <option value="ec-p384">{compact ? 'ECDSA P-384' : 'ECDSA P-384 (recommended)'}</option>
     <option value="rsa-3072">RSA-3072</option>
     <optgroup label="Post-quantum signatures">
       <option value="ml-dsa-44">ML-DSA-44</option>

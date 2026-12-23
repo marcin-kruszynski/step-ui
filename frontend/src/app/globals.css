@@ -9,7 +9,7 @@
     --surface: #fff;
     --soft: #ecf1ee;
     --line: #d7dfdb;
-    --control: #8d9f97;
+    --control: #788b81;
     --ink: #172a24;
     --body: #40574e;
     --subtle: #586d64;
@@ -192,7 +192,7 @@
     .metric-icon { display: none; }
     .section-heading { flex-wrap: wrap; }
     .inventory-filters .search-field { flex-basis: 100%; max-width: none; }
-    .inventory-filters select { flex: 1; min-width: 0; }
+    .inventory-filters select { flex: 1 1 11rem; min-width: 0; }
     .login-card { grid-template-columns: 1fr; margin-block: 1rem; }
     .login-art { display: none; }
     .workspace input:not([type="checkbox"], [type="radio"]), .workspace select, .workspace textarea { font-size: 1rem; }
@@ -204,9 +204,21 @@
   .format-options label { padding: .5rem .65rem; border: 1px solid var(--control); border-radius: .6rem; cursor: pointer; }
   .format-options label:has(:checked) { border-color: var(--brand); background: var(--tint); }
   .format-options small { display: block; color: var(--subtle); }
-  .record-table td button[title], .record-table td button[aria-label] { min-width: 2.4rem; min-height: 2.4rem; display: inline-grid; place-items: center; border-radius: .45rem; }
-  .renew-link { min-width: 2.4rem; min-height: 2.4rem; display: inline-grid; place-items: center; border-radius: .45rem; }
-  .renew-link:hover { background: var(--soft); }
+  .wrapping-name-field { display: grid; }
+  /* Match the wrapped textarea height in browsers without field-sizing. */
+  .wrapping-name-field::after, .wrapping-name-field textarea {
+    grid-area: 1 / 1; width: 100%; padding: .375rem .65rem;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    font: inherit; line-height: 1.5;
+  }
+  .wrapping-name-field::after {
+    content: attr(data-value) " "; visibility: hidden; border: 1px solid transparent;
+  }
+  .wrapping-name-field textarea { resize: none; }
+  .record-table td :is(button[title], button[aria-label]):where(:not(.record-action)) { min-width: 2.4rem; min-height: 2.4rem; display: inline-grid; place-items: center; border-radius: .45rem; }
+  .record-action { display: inline-flex; align-items: center; min-height: 2.4rem; border-radius: .45rem; padding-inline: .5rem; }
+  .record-action:hover { background: var(--soft); }
+  .inventory-actions { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; }
   .inventory-sort { text-align: left; }
   .inventory-sort button { display: flex; align-items: center; gap: .35rem; width: 100%; min-height: var(--control-height); color: var(--subtle); font-size: .75rem; font-weight: 600; white-space: nowrap; }
   .inventory-sort button:hover, .inventory-sort[aria-sort] button { color: var(--brand); }
@@ -214,7 +226,14 @@
   .record-table :is(td,th) { padding-inline: .75rem; }
   .record-table td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 9rem; }
   .record-table td:first-child .font-medium { font-weight: 650; }
-  @container records (min-width: 52.01rem) {
+  @container records (width > 52rem) {
+    .inventory-table { width: 100%; table-layout: fixed; }
+    .inventory-table :is(th, td) { padding-inline: .625rem; }
+    .inventory-table th:nth-child(1) { width: 23%; }
+    .inventory-table th:nth-child(2) { width: 16%; }
+    .inventory-table th:is(:nth-child(3), :nth-child(5)) { width: 13%; }
+    .inventory-table th:nth-child(4) { width: 10.5%; }
+    .inventory-table .actions-heading { width: 24.5%; }
     .record-table td[data-label="Actions"] { padding-block: .35rem; }
   }
   .panel:has(.record-table) { overflow: clip; }
@@ -231,11 +250,14 @@
     .record-table td[data-label] { display: block; position: relative; min-height: 1.45rem; padding: .15rem 0 .15rem 6rem; white-space: normal; overflow-wrap: anywhere; }
     .record-table td[data-label]::before { content: attr(data-label) / ""; position: absolute; left: 0; width: 5.6rem; color: var(--subtle); font-size: .75rem; padding-top: .1rem; }
     .record-table td[data-label]:first-child { font-weight: 650; margin-bottom: .35rem; }
+    .inventory-table td[data-label="Actions"] { padding: .35rem 0 0; }
+    .inventory-table td[data-label="Actions"]::before { content: none; }
+    .inventory-actions { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
     .record-table td[colspan] { display: block; }
   }
   @media (pointer: coarse) {
     :root { --control-height: 2.75rem; }
-    .icon-button, .renew-link, .record-table td button[title], .record-table td button[aria-label] { min-width: 2.75rem; min-height: 2.75rem; }
+    .icon-button, .record-action, .record-table td :is(button[title], button[aria-label]):where(:not(.record-action)) { min-width: 2.75rem; min-height: 2.75rem; }
     .nav-group a, .format-options label { min-height: 2.75rem; }
   }
 }
