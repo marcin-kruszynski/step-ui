@@ -34,10 +34,11 @@ type IssuanceFailure =
   | { kind: 'delivery_failed' | 'inventory_failed'; message: string; serial: string }
   | { kind: 'unconfirmed'; message: string }
 
-const knownRecoveryText = {
-  delivery_failed: 'Revoke this serial in Inventory before trying again.',
-  inventory_failed: 'Revoke this serial at the CA.',
+const issuanceFailureDescription = {
+  delivery_failed: 'The CA issued the certificate, but Step UI could not prepare the private key bundle.',
+  inventory_failed: 'The CA issued the certificate, but Step UI could not save it in Inventory.',
 }
+const serverRevocationAdvice = /(?:[,:;\p{Pd}]\s*)?\b(?:please\s+)?revoke this serial (?:at the CA|in Inventory before trying again)\b[\s.,:;!?…\p{Pd}]*/giu
 const checkInventoryAdvice = 'Check Inventory before trying again.'
 const nameLineBreaks = /[\r\n\u0085\u2028\u2029]/
 
@@ -298,11 +299,12 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       const problem = error.response?.data
       const code: unknown = problem?.code
       if (code === 'delivery_failed' || code === 'inventory_failed') {
+        // Keep the cause. The UI supplies the revocation advice for the available serial.
         const message = typeof problem.error === 'string' ? problem.error.trim() : ''
-        const recoveryText = knownRecoveryText[code]
+        const cause = message.replace(serverRevocationAdvice, ' ').trim()
         setFailure({
           kind: code,
-          message: message.endsWith(recoveryText) ? message.slice(0, -recoveryText.length).trimEnd() : message,
+          message: cause === issuanceFailureDescription[code] ? '' : cause,
           serial: problem.certificate?.serial || problem.serial || '',
         })
       } else if (!error.response || error.response.status === 408 || error.response.status >= 500) {
@@ -520,9 +522,8 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
                   <h3 className="font-semibold text-ink">{source ? 'Replacement' : 'Issued certificate'}</h3>
                   <p className="text-xs text-subtle">Serial number</p>
                   <code className="block text-ink">{failure.serial || 'Unavailable'}</code>
-                  <p>{failure.message || (failure.kind === 'delivery_failed'
-                    ? 'Step UI recorded the certificate but could not prepare the key bundle.'
-                    : 'The CA issued the certificate, but Step UI could not save it in Inventory.')}</p>
+                  <p>{issuanceFailureDescription[failure.kind]}</p>
+                  {failure.message && <p>{failure.message}</p>}
                   <p>{failure.serial
                     ? failure.kind === 'delivery_failed'
                       ? <>Revoke this serial in <Link href="/inventory" className="font-medium text-brand underline">Inventory</Link> before retrying.</>

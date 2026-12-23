@@ -908,6 +908,51 @@ for (const code of ['delivery_failed', 'inventory_failed']) {
   }
 }
 
+for (const [code, cause, instruction] of [
+  ['delivery_failed', 'Bundle preparation timed out. Revoke operation unavailable. Contact the CA administrator', 'Revoke this serial in Inventory before trying again!'],
+  ['inventory_failed', 'Inventory write failed', 'Revoke this serial at the CA'],
+]) {
+  const examples = ['. ', ': ', '; ', ' – '].map(separator => ({
+    layout: `"${separator.trim()}" before recovery`,
+    error: `${cause}${separator}${instruction}`,
+    expectedCause: separator === '. ' ? `${cause}.` : cause,
+  }))
+  const followingCause = code === 'inventory_failed' ? 'inventory transaction failed.' : `${cause}.`
+  for (const separator of ['; ', ' — ', ' – ', ' - ']) {
+    examples.push({
+      layout: `recovery before "${separator.trim()}" and the cause`,
+      error: `${instruction.replace(/!$/, '')}${separator}${followingCause}`,
+      expectedCause: followingCause,
+    })
+  }
+  for (const serial of [failed.serial, '']) {
+    for (const { layout, error, expectedCause } of examples) {
+      test(`${code} with ${layout} shows one instruction ${serial ? 'for the serial' : 'for finding the serial'}`, async t => {
+        const ui = setup(t, [server])
+        ui.problem = { status: 500, data: { code, serial, error } }
+        await ui.render('/issue?renew=source')
+        await click('button[type=submit]')
+
+        const result = find('[role=alert] h3').parentElement
+        assert.equal(result.querySelector('code').textContent, serial || 'Unavailable')
+        assert.ok([...result.querySelectorAll('p')].some(paragraph => paragraph.textContent === expectedCause))
+        const recorded = code === 'delivery_failed'
+        const expected = serial
+          ? recorded ? 'Revoke this serial in Inventory before retrying.' : 'Revoke this serial directly at the CA before retrying.'
+          : recorded
+            ? 'Confirm the new serial in Inventory before revoking it there. If you cannot confirm it there, ask a CA administrator'
+            : 'Ask a CA administrator to identify the replacement'
+        assert.ok(result.lastElementChild.textContent.startsWith(expected))
+        assert.equal(result.textContent.split(expected).length, 2)
+        assert.equal(result.textContent.includes(instruction), false)
+        assert.equal(result.textContent.match(/Revoke this serial/g)?.length ?? 0, serial ? 1 : 0)
+        assert.equal(result.querySelector('a')?.getAttribute('href'), recorded ? '/inventory' : undefined)
+        assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/source/renew'])
+      })
+    }
+  }
+}
+
 test('an outage keeps the API error and tells the operator to check Inventory', async t => {
   const ui = setup(t, [server])
   ui.problem = { status: 503, data: { error: 'The test service did not respond.' } }
