@@ -1,10 +1,18 @@
 # Certificate downloads and renewal
 
+**Inventory** shows unarchived certificates recorded by this Step UI instance. Certificates issued elsewhere, including via ACME, may be missing. An empty list or a search with no matches does not mean Step CA has no such certificate. Clear the filters, check **Archive** or verify the serial with the CA. If loading fails, select **Try again**.
+
+Viewers can search and inspect records. Only administrators can issue, reissue, revoke, archive or restore certificates.
+
 ## Choose how to deliver the key
 
 Use **Issue Certificate** when Step UI should generate the keypair. Enter the names that clients use and select a lifetime allowed by the CA. **CA default** asks the CA to apply its normal lifetime.
 
-New requests start with **ECDSA P-384** and the CA lifetime. Administrators can set the initial key type and validity in whole days under **Settings → Certificate Issuance Defaults**. The validity also applies to the **Sign CSR** form. Leave it blank to use the CA lifetime. Both forms allow per-request overrides. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients. The renewal form starts with the recorded key type.
+Enter one common name and separate SANs with commas or line breaks. To submit, activate **Issue Certificate**.
+Step UI trims leading and trailing whitespace from a new or edited common name.
+If Step UI appends a DNS suffix, **Certificate name** shows the name it will send. Step UI adds the suffix to a short name and recognizes both the domain itself and a full name that already includes it.
+
+New requests start with **ECDSA P-384** and the CA lifetime. Administrators can set the initial key type and validity in whole days under **Settings → Certificate Issuance Defaults**. The validity also applies to the **Sign CSR** form. Leave it blank to use the CA lifetime. Both forms allow per-request overrides. Choose **RSA-3072** for systems that require RSA. ECDSA P-256 and RSA-2048 remain available for older clients.
 
 For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA-87**. The bundled issuer supports all three. With an external CA, confirm that it accepts ML-DSA CSRs. The service and its clients must support the selected signature algorithm and certificate chain. A classical CA signing an ML-DSA leaf still uses a classical signature. TLS negotiates its key exchange independently of this choice.
 
@@ -20,9 +28,28 @@ For PFX, use a single-line password without trailing whitespace. The exporter ca
 
 ## If key delivery fails
 
-**Key delivery failed** means the CA issued a certificate but Step UI could not prepare its private key bundle. The certificate can still be active. Search **Inventory** for the serial shown in the error and revoke that serial before trying again. For a renewal, the error identifies the new certificate. The original remains unchanged. Retained public PEM files cannot recover the private key.
+The CA can issue an active certificate even if Step UI cannot deliver the bundle. Retained public PEM files cannot recover the private key. Before trying again, revoke the **new serial** shown in the error.
 
-The issue and renew APIs return HTTP 500 with `code` set to `delivery_failed` and the new `certificate`, including its ID and serial. The certificate's `key_delivery` field records `failed` or `prepared` independently of revocation and expiry. It is absent for older records and CSR signing. `prepared` means the server built the bundle. Step UI cannot confirm that a client saved it. If the inventory transaction itself fails, the response contains `inventory_failed` and the serial for revocation directly at the CA.
+If issuance could not be confirmed, check **Inventory**. If the result is missing or unclear, ask a CA administrator to check whether the CA issued a certificate for that request before you retry. If it did and you have no bundle, verify and revoke the new serial. Leave a working original in place.
+
+### Key bundle unavailable
+
+**Key delivery failed** is the status shown alongside the recorded certificate status in **Inventory**. The issue and renew APIs return `code` set to `delivery_failed` and the new `certificate`, including its ID and serial. Search **Inventory** for the new serial and revoke it there. If you cannot confirm the serial in Inventory, ask a CA administrator to identify the certificate in the Step CA that issued it. Verify the serial before revoking it with the step CLI.
+
+### Certificate could not be saved to Inventory
+
+The issue and renew APIs return `code` set to `inventory_failed`. If the error shows the new serial, revoke it directly at the CA that issued the certificate. If the serial is missing, ask a CA administrator to identify the certificate in the issuing Step CA. Verify the serial before revoking it with the step CLI.
+
+### Original certificate
+
+If the original certificate was working, leave it in place after either error. If its own key delivery failed, revoke it separately even if the replacement succeeds.
+
+- If the **original serial** is on record, revoke that serial in **Inventory**.
+- If the original serial is missing, ask a CA administrator to identify the original certificate in the Step CA that issued it. Verify the serial before revoking it with the step CLI.
+
+If you still need a certificate after revoking the original, start with **Issue Certificate** because revoked records no longer offer **Reissue with a new key**.
+
+The certificate's `key_delivery` field records `failed` or `prepared` independently of revocation and expiry. It is absent for older records and CSR signing. `prepared` means the server built the bundle. Step UI cannot confirm that a client saved it.
 
 ## Download once from a terminal
 
@@ -32,8 +59,17 @@ The issue and renew APIs return HTTP 500 with `code` set to `delivery_failed` an
 
 ## Renew, revoke or archive
 
-In **Inventory**, find the hostname and open its details to check the serial and expiry. Choose **Renew** to review the existing hostname, SANs and key type. The lifetime starts at the last requested number of days, or 0 (CA default) for older records without a saved duration. Edit it, choose the key and download format, then submit. The replacement gets its own inventory row. Download its new private key from the result. For a device-managed key, submit a fresh CSR. Install and test the replacement before revoking the old serial.
+### Replace an active certificate
 
-Step CA confirms revocation. With its default passive revocation policy, revoking a serial blocks future renewal. Immediate rejection by clients requires a revocation list and clients configured to consult it.
+1. In **Inventory**, match the original by hostname and full serial, then check its expiry. For a server-generated key with working delivery, select **Reissue with a new key**. For a device-managed key, select **Sign a fresh CSR** and submit a new request from the device.
+2. If the original shows **Key delivery failed**, select **Review recovery options**. Revoke the original serial promptly and use **Issue Certificate** if you still need a certificate. If the serial is missing, find it in Step CA and use the step CLI to revoke it. **Continue to reissue anyway** opens the form without submitting it. The original can remain active and still needs separate revocation.
+3. Review the hostname, SANs, recorded key type and download format. Enter one common name and separate SANs with commas or line breaks. Enter in a name field edits the text. Select **Reissue with a new key** to submit and then save the bundle. The lifetime starts at the last requested number of days, or 0 (CA default) if none was recorded.
+4. The replacement gets a separate Inventory record. For a working original, install and test the replacement before revoking the original serial. If delivery of the replacement key fails, follow [If key delivery fails](#if-key-delivery-fails).
 
-Archive expired or revoked records to remove them from the active inventory and expiry checks. Restore a record from **Archive** to return it to Inventory. Archiving and restoring affect the inventory listing only.
+### Revoke or archive
+
+Select **Revoke** and verify the hostname and full serial before confirming. When Step CA accepts the request, it marks that serial as revoked and blocks further renewal of that certificate. Whether and when clients reject it depends on how they check for revocation.
+
+If Step UI shows the serial as unavailable, identify the certificate in Step CA. Verify its serial and use the step CLI to revoke it.
+
+**Archive** hides an expired or revoked record from Inventory and excludes it from expiry reminders. It does not revoke the certificate. Select **Restore** in **Archive** to return the record to Inventory without changing its expiry or revocation status.

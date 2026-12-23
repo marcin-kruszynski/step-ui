@@ -7,7 +7,7 @@ import { PageTitle } from '@/app/navigation'
 // 2026-10-24: Certificate archive.
 // Archived certificates remain in the database and retain their CA status.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { certificateApi, Certificate } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Archive, RotateCcw, Search } from 'lucide-react'
@@ -15,28 +15,60 @@ import { toast } from 'react-hot-toast'
 
 import { useAuth } from '@/contexts/AuthContext'
 
+type LoadState = 'loading' | 'ready' | 'error' | 'retrying'
+
 export default function CertificateArchive() {
   const { admin } = useAuth()
   const [certificates, setCertificates] = useState<Certificate[]>([])
-  const [loadError, setLoadError] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [loadState, setLoadState] = useState<LoadState>('loading')
+  const [refreshFailedAfterRestore, setRefreshFailedAfterRestore] = useState(false)
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
+  const searchField = useRef<HTMLInputElement>(null)
+  const listPanel = useRef<HTMLDivElement>(null)
+  const retryControl = useRef<HTMLButtonElement>(null)
+  const retryPending = useRef(false)
+  const restorePending = useRef(false)
+  const focusAfterLoad = useRef<'search' | 'retry' | null>(null)
 
-  const loadCertificates = async () => {
+  useLayoutEffect(() => {
+    const focus = focusAfterLoad.current
+    focusAfterLoad.current = null
+    if (!focus || document.activeElement !== document.body) return
+    const target = focus === 'retry' ? retryControl.current : searchField.current
+    target?.focus()
+  }, [certificates, loadState])
+
+  const loadCertificates = async ({ afterRestore = false, retryButton }: {
+    afterRestore?: boolean
+    retryButton?: HTMLButtonElement
+  } = {}) => {
+    if (retryButton) {
+      if (retryPending.current) return
+      retryPending.current = true
+      retryButton.focus()
+      setLoadState('retrying')
+    }
+
     try {
       const response = await certificateApi.listArchivedCertificates({
         limit: 500,
       })
 
+      const active = document.activeElement
+      if ((afterRestore && listPanel.current?.contains(active)) || active === retryButton) focusAfterLoad.current = 'search'
       setCertificates(response.certificates || [])
-      setLoadError(false)
+      setRefreshFailedAfterRestore(false)
+      setLoadState('ready')
     } catch (error) {
-      setLoadError(true)
+      if (afterRestore) {
+        setRefreshFailedAfterRestore(true)
+        if (listPanel.current?.contains(document.activeElement)) focusAfterLoad.current = 'retry'
+      }
+      setLoadState('error')
       console.error('Failed to load archive:', error)
-      toast.error('Failed to load certificate archive')
     } finally {
-      setLoading(false)
+      if (retryButton) retryPending.current = false
     }
   }
 
@@ -45,21 +77,23 @@ export default function CertificateArchive() {
   }, [])
 
   const handleRestore = async (cert: Certificate) => {
+    if (restorePending.current || restoringId !== null) return
     if (
       !confirm(
-        `Restore ${cert.cn} to the certificate inventory?\n\n` +
+        `Restore ${cert.cn} to the certificate inventory?\nSerial number\n${cert.serial || 'Unavailable'}\n\n` +
         'This will NOT renew the certificate or reverse its revocation.'
       )
     ) {
       return
     }
 
+    restorePending.current = true
     setRestoringId(cert.id)
 
     try {
       await certificateApi.restoreCertificate(cert.id)
       toast.success('Certificate restored to inventory')
-      await loadCertificates()
+      await loadCertificates({ afterRestore: true })
     } catch (error: any) {
       console.error('Failed to restore certificate:', error)
       toast.error(
@@ -67,6 +101,7 @@ export default function CertificateArchive() {
         'Failed to restore certificate'
       )
     } finally {
+      restorePending.current = false
       setRestoringId(null)
     }
   }
@@ -80,17 +115,7 @@ export default function CertificateArchive() {
     )
   })
 
-  if (loading) {
-    return (
-      <div className="loading-area">
-        <p role="status">Loading…</p>
-      </div>
-    )
-  }
-
-  if (loadError) return <div className="error-panel" role="alert">
-    Could not load the certificate archive. <button onClick={loadCertificates}>Try again</button>
-  </div>
+  const retrying = loadState === 'retrying'
 
   return (
     <div className="bg-canvas">
@@ -98,14 +123,32 @@ export default function CertificateArchive() {
 
         <header className="page-heading">
           <PageTitle>Certificate archive</PageTitle>
-          <span className="record-count" role="status">{searchTerm ? `${filteredCertificates.length} of ${certificates.length}` : certificates.length} archived</span>
+          <span className="record-count" role="status">
+            {loadState === 'ready'
+              ? <>{searchTerm ? `${filteredCertificates.length} of ${certificates.length}` : certificates.length} archived</>
+              : <span aria-hidden="true" className="invisible">0 archived</span>}
+          </span>
         </header>
-        <div className="panel overflow-hidden">
+        {loadState === 'loading' ? (
+          <div className="panel loading-area"><p role="status">Loading…</p></div>
+        ) : loadState !== 'ready' ? (
+          <div className="error-panel mt-0 flex flex-wrap items-center justify-between gap-3">
+            <p role={retrying ? 'status' : 'alert'}>
+              {refreshFailedAfterRestore && 'Certificate restored to inventory. '}
+              {retrying ? (refreshFailedAfterRestore ? 'Reloading the list…' : 'Loading…') : refreshFailedAfterRestore
+                ? 'Could not refresh the certificate archive. Try again reloads the list.'
+                : 'Could not load the certificate archive.'}
+            </p>
+            <button ref={retryControl} type="button" aria-disabled={retrying}
+              className="record-action border border-control bg-surface px-3 text-body aria-disabled:cursor-wait aria-disabled:opacity-70"
+              onClick={event => loadCertificates({ retryButton: event.currentTarget })}>Try again</button>
+          </div>
+        ) : <div ref={listPanel} className="panel overflow-hidden">
           <div className="list-toolbar">
             <label className="search-field">
               <Search size={16} aria-hidden="true" />
               <span className="sr-only">Search archived certificates by name or serial number</span>
-              <input type="search" placeholder="Search by name or serial" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} />
+              <input ref={searchField} type="search" placeholder="Search by name or serial" value={searchTerm} onChange={event => setSearchTerm(event.target.value)} />
             </label>
             <p className="text-sm text-subtle">Restoring a certificate preserves its validity and revocation status.</p>
           </div>
@@ -191,14 +234,15 @@ export default function CertificateArchive() {
                         {admin?.role === 'admin' && (<button
                           type="button"
                           onClick={() => handleRestore(cert)}
-                          disabled={restoringId !== null}
-                          className="inline-flex items-center gap-2 text-brand hover:underline disabled:opacity-50 text-sm font-medium"
+                          aria-disabled={restoringId !== null}
+                          className="record-action gap-2 text-sm font-medium text-brand aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                         >
-                          <RotateCcw className="h-4 w-4" />
+                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
 
                           {restoringId === cert.id
-                            ? 'Restoring...'
+                            ? 'Restoring…'
                             : 'Restore'}
+                          <span className="sr-only"> {cert.cn}, {cert.serial ? `serial ${cert.serial}` : 'serial unavailable'}</span>
                         </button>)}
                       </td>
                     </tr>
@@ -207,7 +251,7 @@ export default function CertificateArchive() {
               </table>
             </div>
           )}
-        </div>
+        </div>}
       </div>
     </div>
   )
