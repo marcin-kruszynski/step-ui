@@ -196,6 +196,26 @@ export default function Inventory() {
   const [savingId, setSavingId] = useState<string>()
   const saving = !!savingId && savingId === selectedCert?.id
   const [editorId, setEditorId] = useState<number>()
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('record')
+    if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    window.addEventListener('pointerdown', cancel)
+    window.addEventListener('keydown', cancel)
+    certificateApi.getCertificate(id, controller.signal).then(({ certificate }) => {
+      if (controller.signal.aborted || certificate.id !== id) return
+      setEditorId(isAdmin ? admin.id : undefined)
+      setFormBase(certificate)
+    }).catch(() => {
+      if (!controller.signal.aborted) toast.error('Could not open the requested Inventory record.')
+    })
+    return () => {
+      cancel()
+      window.removeEventListener('pointerdown', cancel)
+      window.removeEventListener('keydown', cancel)
+    }
+  }, [admin, isAdmin])
   const [failure, setFailure] = useState<{ id: string, message: string }>()
   const { staleAccount, accountWarning } = useInventoryAccount(admin)
   const canEdit = isAdmin && !staleAccount

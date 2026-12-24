@@ -23,6 +23,9 @@ func (d *Database) CreateCertificateWithArtifact(
 	artifact *CertificateArtifact,
 	event *AuditEvent,
 ) error {
+	return d.createCertificateWithArtifact(cert, artifact, event, "")
+}
+func (d *Database) createCertificateWithArtifact(cert *Certificate, artifact *CertificateArtifact, event *AuditEvent, operationID string) error {
 	if cert == nil || cert.ID == "" {
 		return errors.New("certificate requires a nonempty ID")
 	}
@@ -56,7 +59,17 @@ func (d *Database) CreateCertificateWithArtifact(
 			}
 		}
 
-		return tx.Create(event).Error
+		if err := tx.Create(event).Error; err != nil {
+			return err
+		}
+		if operationID == "" {
+			return nil
+		}
+		state := "completed"
+		if event.Action == "delivery_failed" {
+			state = "delivery_failed"
+		}
+		return transition(tx, operationID, "signed", state, cert.Serial, cert.ID)
 	})
 	if err == nil && event.Action != "delivery_failed" {
 		d.certificateCommitted(cert, event)

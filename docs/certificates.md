@@ -40,6 +40,10 @@ For post-quantum service authentication, select **ML-DSA-44, ML-DSA-65 or ML-DSA
 
 For PFX, use a single-line password without trailing whitespace. The exporter cannot encode characters above U+FFFF, including most emoji. Step UI checks the password before contacting the CA.
 
+## Lost signing response
+
+Keep the operation number and select **Check status**. If the result is unknown, do not issue or sign again. Follow [Recovering a signing operation](signing-operations.md) for status checks, manual verification and the API contract.
+
 ## If key delivery fails
 
 The CA can issue an active certificate even if Step UI cannot deliver the bundle. Retained public PEM files cannot recover the private key. Before trying again, revoke the **new serial** shown in the error.

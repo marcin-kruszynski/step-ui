@@ -59,6 +59,7 @@ func (h *Handlers) sessionWithRole(role db.Role) gin.HandlerFunc {
 			return
 		}
 		c.Set(authenticatedAdminKey, admin)
+		c.Set("sessionID", state.SessionID)
 		c.Next()
 	}
 }

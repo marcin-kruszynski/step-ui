@@ -51,11 +51,11 @@ async function enterText(selector, value) {
   })
 }
 
-function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 : 1280) {
+function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 : 1280, integrated = false) {
   const window = new Window({ width })
   // Happy DOM omits the default size that react-hook-form uses to detect edited selects.
   if (!('size' in window.HTMLSelectElement.prototype)) window.HTMLSelectElement.prototype.size = 0
-  const ui = { admin: { id: 11, role }, certificates, inventoryReads: 0, archiveReads: 0, downloadReads: 0, posts: [], errors: [], successes: [], approve: false }
+  const ui = { admin: { id: 11, role, operation_scope: 'scope', operation_session: 'session' }, certificates, inventoryReads: 0, archiveReads: 0, downloadReads: 0, posts: [], errors: [], successes: [], approve: false }
   Object.defineProperty(window.navigator, 'clipboard', {
     value: { writeText: async value => { ui.copied = value; await ui.copyDelay } },
   })
@@ -72,6 +72,10 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   const http = {
     interceptors: { request: { use() {} } },
     async get(path, { params = {} } = {}) {
+      if (path === '/api/operations/status') {
+        ui.statusReads = (ui.statusReads ?? 0) + 1
+        return { data: { operation: await ui.operation } }
+      }
       if (path === '/api/settings/ca') {
         await ui.settingsDelay
         return { data: ui.settings ?? {} }
@@ -98,17 +102,26 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
       return { data: { certificate: certificates.find(c => path === '/api/certs/' + c.id) } }
     },
     async put(path, body) { return ui.put(path, body) },
-    async post(path, body) {
+    async post(path, body, config) {
+      ui.lastHeaders = config?.headers
       ui.posts.push({ path, body })
       await ui.postDelay
       if (ui.networkFailure) throw new Error('Network request failed')
-      if (ui.problem) throw { response: ui.problem }
+      if (ui.problem) throw { isAxiosError: true, response: {
+        headers: [400, 422].includes(ui.problem.status) ? { 'x-step-operation': 'rejected' } : {},
+        ...ui.problem,
+      } }
       return { data: ui.result }
     },
   }
+  const watchSigning = () => () => {}
+  const verifySigning = async () => {
+    if (ui.session) ui.refreshRequested = true
+    return !ui.session
+  }
   const mocks = {
     '@/lib/api': load('lib/api.ts', { axios: { default: { create: () => http } } }),
-    '@/contexts/AuthContext': { useAuth: () => ({ admin: ui.admin }) },
+    '@/contexts/AuthContext': { useAuth: () => ({ admin: ui.admin, verifySigning, watchSigning }) },
     '@/app/navigation': { PageTitle: ({ children }) => createElement('div', { className: 'title-row' },
       createElement('button', { type: 'button', 'aria-label': 'Open navigation' }), createElement('h1', null, children)) },
     '@/lib/navigation-guard': { useRegisterNavigationGuard() {} },
@@ -127,13 +140,31 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
     } },
     'react-hot-toast': { toast: { success: text => ui.successes.push(text), error: text => ui.errors.push(text) } },
   }
+  mocks['@/lib/auth'] = { authApi: { me: async () => ({ ...ui.admin, admin: ui.admin, ...ui.session }) } }
+  let wrap = child => child
+  if (integrated) {
+    const auth = { me: async () => {
+      if (ui.me) return ui.me()
+      return { authenticated: true, ...ui.admin, admin: ui.admin }
+    } }
+    http.interceptors.response = { use(ok, fail) { ui.fail = fail }, eject() {} }
+    const context = load('contexts/AuthContext.tsx', { ...mocks, '@/lib/auth': { authApi: auth } })
+    mocks['@/contexts/AuthContext'] = context
+    const { AuthGate, CertificateAccess } = load('components/auth/AuthGate.tsx', {
+      ...mocks, '@/components/ThemeToggle': {}, './LoginScreen': { LoginScreen: () => 'Sign in' },
+      '@/lib/page-access': load('lib/page-access.ts'), 'next/navigation': { usePathname: () => '/issue' },
+    })
+    wrap = child => createElement(context.AuthProvider, null, createElement(AuthGate, null, createElement(CertificateAccess, null, child)))
+  }
+  mocks['@/lib/operation'] = load('lib/operation.ts')
+  mocks['@/components/SigningOperation'] = load('components/SigningOperation.tsx', mocks)
   mocks['@/components/IssuanceDefaults'] = load('components/IssuanceDefaults.tsx', mocks)
   const pages = new Map()
   ui.render = async (href, { reusePage = false } = {}) => {
     const [page, search] = href.split('?')
     ui.search = search
     if (!reusePage || !pages.has(page)) pages.set(page, load('app' + page + '/page.tsx', mocks).default)
-    await act(async () => root.render(createElement(pages.get(page))))
+    await act(async () => root.render(wrap(createElement(pages.get(page)))))
   }
   return ui
 }
@@ -1119,13 +1150,17 @@ for (const error of [
   })
 }
 
-test('a delivery failure leaves the reissue form available for another attempt', async t => {
+test('a delivery failure requires a deliberate new request before another attempt', async t => {
   const ui = setup(t, [server])
   ui.problem = problems[0]
   await ui.render('/issue?renew=source')
   await click('button[type=submit]')
   assert.match(find('[role=alert]').textContent, /Key bundle unavailable/)
   assert.equal(find('button[type=submit]').disabled, false)
+  ui.operation = { key: ui.lastHeaders['Idempotency-Key'], state: 'delivery_failed', serial: failed.serial, certificate_id: failed.id }
+  await act(async () => find('form').requestSubmit())
+  assert.equal(ui.posts.length, 1)
+  await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Start a new request').click())
   ui.problem = null
   ui.result = { certificate: { ...server, id: 'replacement', serial: '222' }, download: { filename: 'example.zip' } }
   await click('button[type=submit]')
@@ -3240,4 +3275,270 @@ test('retry confirms a still archived record without losing the draft or moving 
   await act(async () => field.form.requestSubmit())
   assert.equal(writes, 1)
   assert.equal(ui.inventoryReads, 3)
+})
+
+for (const [page, field, value] of [
+  ['/issue', '#cn', 'one.example.test'],
+  ['/issue?renew=source', '#cn', 'two.example.test'],
+  ['/sign-csr', '#csr_pem', 'synthetic-request'],
+]) {
+  test('operation recovery ' + page + ' uses GET only and isolates the next account', async t => {
+    const ui = setup(t, [server], 'admin', 360)
+    ui.networkFailure = true
+    await ui.render(page)
+    await enterText(field, value)
+    await click('button[type=submit]')
+    const key = ui.lastHeaders['Idempotency-Key']
+    assert.match(key, /^ui\.[0-9a-f]{32}$/)
+    assert.equal(ui.lastHeaders['X-Step-Session'], 'session')
+    assert.match(document.body.textContent, /Outcome unknown\. Do not (issue|sign) again/)
+    assert.equal(window.sessionStorage.length, 1)
+    assert.equal(window.sessionStorage.getItem(window.sessionStorage.key(0)), key)
+    await act(async () => find('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+    assert.equal(ui.posts.length, 1)
+    ui.operation = { state: 'completed', key, serial: server.serial, certificate_id: server.id }
+    await ui.render(page)
+    assert.ok(document.body.textContent.includes(server.serial))
+    assert.ok(find('a[href="/inventory?record=source"]'))
+    assert.equal(document.activeElement, find('[aria-label="Signing status"]'))
+    await act(async () => find('form').requestSubmit())
+    assert.equal(ui.posts.length, 1)
+    const reads = ui.statusReads
+    ui.admin = { id: 12, role: 'admin', operation_scope: 'other', operation_session: 'other-session' }
+    await ui.render(page)
+    assert.ok(!document.body.textContent.includes(key))
+    assert.equal(ui.statusReads, reads)
+    assert.equal(ui.posts.length, 1)
+  })
+}
+
+test('a late status read cannot replace the next operation or remove the open bundle', async t => {
+  const ui = setup(t, [])
+  ui.result = { certificate: server, download: { filename: 'example.zip' } }
+  await ui.render('/issue')
+  await enterText('#cn', server.cn)
+  await click('button[type=submit]')
+  const first = ui.lastHeaders['Idempotency-Key']
+  await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Start a new request').click())
+  let release
+  ui.operation = new Promise(resolve => { release = resolve })
+  await click('[aria-label="Signing status"] button')
+  assert.ok(find('#issued-certificate-title'))
+  assert.match(document.body.textContent, /Save the bundle before leaving/)
+  window.confirm = () => true
+  ui.result = { certificate: failed, download: { filename: 'second.zip' } }
+  await click('button[type=submit]')
+  const second = ui.lastHeaders['Idempotency-Key']
+  assert.notEqual(first, second)
+  await act(async () => release({ key: first, state: 'unknown' }))
+  assert.ok(document.body.textContent.includes(second))
+  assert.ok(!document.body.textContent.includes(first))
+  assert.ok(find('#issued-certificate-title'))
+  assert.equal(ui.posts.length, 2)
+})
+
+test('a session changed in another tab cannot send the old decision', async t => {
+  const ui = setup(t, [server])
+  await ui.render('/issue?renew=source')
+  ui.session = { operation_scope: 'different-account', operation_session: 'different-session' }
+  await click('button[type=submit]')
+  assert.equal(ui.refreshRequested, true)
+  assert.deepEqual(ui.posts, [])
+  assert.equal(window.sessionStorage.length, 0)
+})
+
+test('double submit during signing creates one request and exposes the number before the response', async t => {
+  const ui = setup(t, [server])
+  let release
+  ui.postDelay = new Promise(resolve => { release = resolve })
+  ui.result = { certificate: failed, download: { filename: 'example.zip' } }
+  await ui.render('/issue?renew=source')
+  await act(async () => {
+    for (let n = 0; n < 2; n++) find('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  assert.equal(ui.posts.length, 1)
+  assert.ok(document.body.textContent.includes(ui.lastHeaders['Idempotency-Key']))
+  assert.match(document.body.textContent, /Processing.*Check status/)
+  await act(async () => release())
+  assert.ok(find('#issued-certificate-title'))
+  assert.equal(ui.posts.length, 1)
+})
+
+async function openSigningResult(t) {
+  const ui = setup(t, [server], 'admin', 320, true)
+  ui.result = { certificate: server, download: { filename: 'example.zip' } }
+  await ui.render('/issue')
+  await enterText('#cn', server.cn)
+  await click('button[type=submit]')
+  assert.ok(find('#issued-certificate-title'))
+  return ui
+}
+
+test('signing gate locks an open bundle during verification, preserves it for the same owner and clears it on 401', async t => {
+  const ui = await openSigningResult(t)
+  const bundle = find('#issued-certificate-title')
+  let resolve
+  ui.me = () => new Promise(done => { resolve = done })
+  await click('[aria-label="Signing status"] button')
+  assert.ok(bundle.closest('[hidden][inert]'))
+  ui.admin = { ...ui.admin, operation_session: 'renewed' }
+  ui.me = undefined
+  await act(async () => resolve({ authenticated: true, admin: ui.admin, ...ui.admin }))
+  assert.equal(find('#issued-certificate-title'), bundle)
+  assert.equal(bundle.closest('[hidden]'), null)
+  assert.match(document.body.textContent, /Save the bundle before leaving/)
+  ui.me = async () => { throw { isAxiosError: true, response: { status: 401 } } }
+  await click('[aria-label="Signing status"] button')
+  assert.equal(find('#issued-certificate-title'), null)
+  assert.match(document.body.textContent, /Sign in/)
+  assert.equal(ui.posts.length, 1)
+})
+
+for (const next of ['viewer', 'account', '401']) {
+  test('signing gate on return handles SSO uncertainty then ' + next, async t => {
+    const ui = await openSigningResult(t)
+    const bundle = find('#issued-certificate-title')
+    await act(async () => ui.fail({ isAxiosError: true, response: { status: 503, data: { code: 'sso_unavailable' } } }).catch(() => {}))
+    assert.ok(bundle.closest('[hidden][inert]'))
+    await click('main[role=status] button')
+    assert.equal(find('#issued-certificate-title'), bundle)
+    assert.equal(bundle.closest('[hidden]'), null)
+    if (next === '401') ui.me = async () => { throw { isAxiosError: true, response: { status: 401 } } }
+    else if (next === 'viewer') ui.admin = { ...ui.admin, role: 'viewer', operation_scope: '' }
+    else ui.admin = { ...ui.admin, id: 22, operation_scope: 'other', operation_session: 'other' }
+    await act(async () => window.dispatchEvent(new window.Event('pageshow')))
+    assert.equal(find('#issued-certificate-title'), null)
+    assert.ok(!document.body.textContent.includes(ui.lastHeaders['Idempotency-Key']))
+    assert.equal(ui.posts.length, 1)
+  })
+}
+
+for (const stage of ['POST', 'GET']) {
+  test('signing gate discards late ' + stage + ' after account change', async t => {
+    const ui = setup(t, [server], 'admin', 320, true)
+    let release
+    const delay = new Promise(resolve => { release = resolve })
+    ui.result = { certificate: server, download: { filename: 'example.zip' } }
+    if (stage === 'POST') ui.postDelay = delay
+    await ui.render('/issue')
+    await enterText('#cn', server.cn)
+    await click('button[type=submit]')
+    const key = ui.lastHeaders['Idempotency-Key']
+    if (stage === 'GET') {
+      ui.operation = delay
+      await click('[aria-label="Signing status"] button')
+    }
+    ui.admin = { ...ui.admin, id: 33, operation_scope: 'next', operation_session: 'next' }
+    await act(async () => window.dispatchEvent(new window.Event('pageshow')))
+    await act(async () => release({ key, state: 'completed', serial: server.serial, certificate_id: server.id }))
+    assert.equal(find('#issued-certificate-title'), null)
+    assert.equal(find('#cn').value, '')
+    assert.ok(!document.body.textContent.includes(key))
+    assert.ok(!document.body.textContent.includes(server.serial))
+    assert.equal(ui.posts.length, 1)
+  })
+}
+
+test('oversized CSR with an explicit refusal can be corrected', async t => {
+  const ui = setup(t, [])
+  ui.problem = { status: 413, headers: { 'x-step-operation': 'rejected' }, data: { error: 'Request body too large' } }
+  await ui.render('/sign-csr')
+  await enterText('#csr_pem', 'synthetic-request')
+  await click('button[type=submit]')
+  assert.match(document.body.textContent, /Signing did not start.*too large/)
+  assert.equal(window.sessionStorage.length, 0)
+  assert.equal(find('button[type=submit]').disabled, false)
+  assert.equal(ui.posts.length, 1)
+})
+
+function sessionChannel(t) {
+  const original = globalThis.BroadcastChannel
+  let channel
+  globalThis.BroadcastChannel = class {
+    constructor(name) { if (name === 'step-ui-session') channel = this }
+    close() {}
+  }
+  t.after(() => { globalThis.BroadcastChannel = original })
+  return () => channel.onmessage()
+}
+
+test('signing gate handles a second-tab login without losing the open files or replaying a decision', async t => {
+  const broadcast = sessionChannel(t)
+  const ui = await openSigningResult(t)
+  const bundle = find('#issued-certificate-title')
+  const key = ui.lastHeaders['Idempotency-Key']
+  let stale
+  ui.me = () => new Promise(resolve => { stale = resolve })
+  await act(async () => broadcast())
+  assert.ok(bundle.closest('[hidden][inert]'))
+  ui.me = undefined
+  ui.admin = { ...ui.admin, operation_session: 'second-login' }
+  ui.operation = { key, state: 'completed', certificate_id: server.id, serial: server.serial }
+  await act(async () => broadcast())
+  await act(async () => stale({ authenticated: true, admin: { role: 'viewer' } }))
+  assert.equal(find('#issued-certificate-title'), bundle)
+  assert.equal(bundle.closest('[hidden]'), null)
+  assert.ok(find('a[href="/inventory?record=source"]'))
+  assert.match(document.body.textContent, /Save the bundle before leaving/)
+  assert.equal(ui.posts.length, 1)
+})
+
+for (const page of ['/issue', '/issue?renew=source', '/sign-csr']) {
+  test('signing gate keeps a delayed response for the same owner and requires a new decision on ' + page, async t => {
+    const broadcast = sessionChannel(t)
+    const ui = setup(t, [server], 'admin', 320, true)
+    const csr = page === '/sign-csr'
+    let release
+    ui.postDelay = new Promise(resolve => { release = resolve })
+    ui.settings = { retain_certificates: true }
+    ui.result = csr
+      ? { certificate: server, cert_pem: 'synthetic public result', chain_pem: '' }
+      : { certificate: server, download: { filename: 'example.zip', data: 'YWJj', mime_type: 'application/zip' } }
+    await ui.render(page)
+    await enterText(csr ? '#csr_pem' : '#cn', csr ? 'synthetic request' : server.cn)
+    await click('button[type=submit]')
+    const key = ui.lastHeaders['Idempotency-Key']
+    ui.admin = { ...ui.admin, operation_session: 'renewed' }
+    ui.operation = { key, state: 'completed', certificate_id: server.id, serial: server.serial }
+    await act(async () => broadcast())
+    assert.ok(find('a[href="/inventory?record=source"]'))
+    assert.match(document.body.textContent, /Keep this page open/)
+    assert.doesNotMatch(document.body.textContent, /Start a new request/)
+    await act(async () => release())
+    assert.ok(document.body.textContent.includes(key))
+    if (csr) {
+      assert.match(document.body.textContent, /synthetic public result/)
+      assert.doesNotMatch(document.body.textContent, /Download the signed files before leaving/)
+    } else {
+      assert.match(document.body.textContent, /Save the bundle before leaving/)
+      t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+      await click('section[aria-labelledby="issued-certificate-title"] button')
+      assert.match(document.body.textContent, /Bundle download started/)
+    }
+    await act(async () => find('form').requestSubmit())
+    assert.equal(ui.posts.length, 1)
+    assert.equal(ui.lastHeaders['Idempotency-Key'], key)
+    await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Start a new request').click())
+    await click('button[type=submit]')
+    assert.equal(ui.posts.length, 2)
+    assert.notEqual(ui.lastHeaders['Idempotency-Key'], key)
+    assert.equal(ui.lastHeaders['X-Step-Session'], 'renewed')
+  })
+}
+
+test('signing gate rejects a delayed bundle after loss of the admin role', async t => {
+  const broadcast = sessionChannel(t)
+  const ui = setup(t, [server], 'admin', 320, true)
+  let release
+  ui.postDelay = new Promise(resolve => { release = resolve })
+  ui.result = { certificate: server, download: { filename: 'private.zip' } }
+  await ui.render('/issue')
+  await enterText('#cn', server.cn)
+  await click('button[type=submit]')
+  ui.admin = { ...ui.admin, role: 'viewer', operation_scope: '' }
+  await act(async () => broadcast())
+  await act(async () => release())
+  assert.equal(find('#issued-certificate-title'), null)
+  assert.ok(!document.body.textContent.includes(ui.lastHeaders['Idempotency-Key']))
+  assert.equal(ui.posts.length, 1)
 })

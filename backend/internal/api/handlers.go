@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 )
 
 type Handlers struct {
+	running          sync.Map
 	checks           oidcChecks
 	oidcMu           sync.Mutex
 	firstDenials     map[oidcIdentity]time.Time
@@ -164,9 +166,14 @@ func signingFailure(c *gin.Context, err error, reason string) {
 // IssueCertificate issues a new certificate
 func (h *Handlers) IssueCertificate(c *gin.Context) {
 	defer h.auditCertificateFailure(c, "issue_failed")
+	k, ok := h.operationKey(c)
+	if !ok {
+		return
+	}
+	c.Header(outcomeHeader, "rejected")
 	var req IssueRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(400, gin.H{"error": "Invalid certificate parameters"})
 		return
 	}
 
@@ -177,10 +184,20 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 	}
 	req.CN = cn
 
-	h.issueCertificate(c, req, "")
+	if req.Format == "" {
+		req.Format = "pem"
+	}
+	if req.KeyType == "" {
+		req.KeyType = step.DefaultKeyType
+	}
+	k.Request = digest(issueIntent(req, ""), req.Format, req.RetainCertificate, req.TerminalDownload)
+	if h.replay(c, k, false) {
+		return
+	}
+	h.issueCertificate(c, req, "", k)
 }
 
-func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string) {
+func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string, k db.OperationKey) {
 
 	if req.Format != "" && req.Format != "pem" && req.Format != "pfx" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose PEM or PFX"})
@@ -210,11 +227,19 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	if !h.validDuration(c, req.NotAfterDays) {
 		return
 	}
+	kind := "issue"
+	if renewedFrom != "" {
+		kind = "renew"
+	}
+	id, signCtx, release := h.reserve(c, k, kind, issueIntent(req, renewedFrom))
+	if id == "" {
+		return
+	}
+	defer release()
 	// A parsed leaf means issuance succeeded, even if step could not provide the key.
 	ctx := c.Request.Context()
-	bundle, deliveryErr := h.stepClient.IssueCertificate(ctx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
-	if bundle == nil {
-		signingFailure(c, deliveryErr, "ca_issue")
+	bundle, deliveryErr := h.stepClient.IssueCertificate(signCtx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
+	if !h.signed(c, id, bundle, deliveryErr, "ca_issue") {
 		return
 	}
 
@@ -282,22 +307,20 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		Details:   details,
 		Timestamp: time.Now(),
 	}
-	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":   "inventory_failed",
-			"serial": cert.Serial,
-			"error":  "The CA issued the certificate, but Step UI could not save it in Inventory. Revoke this serial at the CA.",
-		})
+	if err := h.db.CommitOperation(id, cert, artifact, auditEvent); err != nil {
+		inventoryFailure(c, cert.Serial)
 		return
 	}
 
 	// The transaction recorded the outcome, including any delivery failure.
+	c.Header(outcomeHeader, "completed")
 	c.Set("certificateAuditRecorded", true)
 	response := certificateResponse(*cert, db.ArtifactAvailability{
 		HasCertificate: artifact != nil,
 		HasChain:       artifact != nil && artifact.ChainPEM != "",
 	})
 	if deliveryErr != nil {
+		c.Header(outcomeHeader, "delivery_failed")
 		c.JSON(stepErrorStatus(deliveryErr, http.StatusInternalServerError), gin.H{
 			"code":        "delivery_failed",
 			"certificate": response,
@@ -318,7 +341,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		ticket, err := h.terminal.offer(downloadData)
 		if err != nil {
 			// Issuance succeeded. Always deliver the original browser copy.
-			log.Printf("Terminal download unavailable: %v", err)
+			log.Print("Terminal download unavailable")
 		} else {
 			download["terminal"] = ticket
 		}
@@ -329,19 +352,38 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 // SignCSR signs a certificate signing request
 func (h *Handlers) SignCSR(c *gin.Context) {
 	defer h.auditCertificateFailure(c, "sign_failed")
+	k, ok := h.operationKey(c)
+	if !ok {
+		return
+	}
+	c.Header(outcomeHeader, "rejected")
 	var req SignCSRRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(400, gin.H{"error": "Invalid CSR parameters"})
 		return
 	}
 
+	csr, err := step.ParseCSR(req.CSRPEM)
+	if err != nil {
+		signingFailure(c, err, "ca_sign")
+		return
+	}
+	intent := digest("csr", csr.Raw, req.NotAfterDays)
+	k.Request = digest(intent, req.RetainCertificate)
+	if h.replay(c, k, false) {
+		return
+	}
 	if !h.validDuration(c, req.NotAfterDays) {
 		return
 	}
+	id, signCtx, release := h.reserve(c, k, "csr", intent)
+	if id == "" {
+		return
+	}
+	defer release()
 	// Sign CSR using step CLI
-	bundle, err := h.stepClient.SignCSR(c.Request.Context(), req.CSRPEM, req.NotAfterDays)
-	if err != nil {
-		signingFailure(c, err, "ca_sign")
+	bundle, err := h.stepClient.SignCSR(signCtx, req.CSRPEM, req.NotAfterDays)
+	if !h.signed(c, id, bundle, err, "ca_sign") {
 		return
 	}
 
@@ -386,11 +428,12 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		Action:    "signed_csr",
 		Timestamp: time.Now(),
 	}
-	if err := h.db.CreateCertificateWithArtifact(cert, artifact, auditEvent); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store certificate metadata"})
+	if err := h.db.CommitOperation(id, cert, artifact, auditEvent); err != nil {
+		inventoryFailure(c, cert.Serial)
 		return
 	}
 
+	c.Header(outcomeHeader, "completed")
 	c.Set("certificateAuditRecorded", true)
 	if stepInterrupted(c, c.Request.Context().Err()) {
 		return
@@ -421,6 +464,42 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 // RenewCertificate renews a certificate
 func (h *Handlers) RenewCertificate(c *gin.Context) {
 	defer h.auditCertificateFailure(c, "renew_failed")
+	k, ok := h.operationKey(c)
+	if !ok {
+		return
+	}
+	c.Header(outcomeHeader, "rejected")
+	if k.Key != "" {
+		// Compare the supplied overrides before reading mutable predecessor defaults.
+		body, err := io.ReadAll(c.Request.Body)
+		var overrides struct {
+			CN       *string
+			SANs     json.RawMessage
+			Days     int     `json:"not_after_days"`
+			Key      *string `json:"key_type"`
+			Format   *string
+			Retain   *bool `json:"retain_certificate"`
+			Terminal bool  `json:"terminal_download"`
+		}
+		if err != nil || (len(bytes.TrimSpace(body)) > 0 && json.Unmarshal(body, &overrides) != nil) {
+			c.JSON(400, gin.H{"error": "Invalid renewal parameters"})
+			return
+		}
+		// Missing inherits the original SANs. Explicit null clears them.
+		if overrides.SANs != nil {
+			var names []string
+			if json.Unmarshal(overrides.SANs, &names) != nil {
+				c.JSON(400, gin.H{"error": "Invalid renewal SANs"})
+				return
+			}
+			overrides.SANs, _ = json.Marshal(append([]string{}, names...))
+		}
+		k.Request = digest("renew", c.Param("id"), overrides)
+		if h.replay(c, k, false) {
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	cert := h.certificateForOperation(c)
 	if cert == nil {
 		return
@@ -453,7 +532,11 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 	// individual fields, including an explicit false retention preference.
 	req := &IssueRequest{CN: cert.CN, SANs: sans, Format: "pem", KeyType: keyType, RetainCertificate: retained > 0}
 	if err := json.NewDecoder(c.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		message := "Invalid renewal parameters"
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			message = "unexpected EOF"
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
 		return
 	}
 	if req == nil {
@@ -474,7 +557,7 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		}
 		req.CN = cn
 	}
-	h.issueCertificate(c, *req, cert.ID)
+	h.issueCertificate(c, *req, cert.ID, k)
 }
 
 // RevokeCertificate revokes a certificate

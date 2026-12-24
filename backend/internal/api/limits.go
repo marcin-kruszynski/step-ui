@@ -18,6 +18,11 @@ const MaxRequestBodyBytes int64 = 1 << 20
 func LimitRequestBody(max int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.ContentLength > max {
+			switch c.FullPath() {
+			case "/api/certs/issue", "/api/certs/:id/renew", "/api/certs/sign-csr":
+				c.Header(outcomeHeader, "rejected")
+				c.Header("Cache-Control", "no-store")
+			}
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
 			return
 		}

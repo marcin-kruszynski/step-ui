@@ -53,7 +53,7 @@ func (h *Handlers) certificateForOperation(c *gin.Context) *db.Certificate {
 // finished. A failed attempt must never notify certificate event observers.
 func (h *Handlers) auditCertificateFailure(c *gin.Context, action string) {
 	status := c.Writer.Status()
-	if status < 400 || c.GetBool("certificateAuditRecorded") {
+	if status < 400 || c.GetBool("skipOperationAudit") || c.GetBool("certificateAuditRecorded") {
 		return
 	}
 	user, ok := CurrentAdmin(c)

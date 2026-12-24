@@ -22,7 +22,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 		if c.GetHeader("Origin") == trustedOrigin {
 			c.Header("Access-Control-Allow-Origin", trustedOrigin)
 			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Access-Control-Expose-Headers", "X-Step-UI-Role, Retry-After")
+			c.Header("Access-Control-Expose-Headers", "X-Step-UI-Role, Retry-After, X-Step-Operation")
 		}
 		c.Next()
 	})
@@ -36,7 +36,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 			return
 		}
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-Step-Session")
 		c.Status(http.StatusNoContent)
 	})
 	// Health check
@@ -77,6 +77,13 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 
 	admin := signed.Group("")
 	admin.Use(adminOnly)
+	admin.GET("/operations/status", func(c *gin.Context) {
+		if origin := c.GetHeader("Origin"); origin != "" && origin != trustedOrigin {
+			c.AbortWithStatus(403)
+			return
+		}
+		handlers.OperationStatus(c)
+	})
 	admin.PUT("/certs/:id/metadata", handlers.UpdateMetadata)
 	admin.POST("/certs/issue", handlers.IssueCertificate)
 	admin.POST("/certs/sign-csr", handlers.SignCSR)

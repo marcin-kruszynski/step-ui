@@ -72,14 +72,46 @@ func keyArguments(keyType string) ([]string, error) {
 // Each CA operation shares one deadline across root, token and the final command.
 const operationTimeout = time.Minute
 
-// authorization returns the common flags for the final CA command.
-func (s *StepClient) authorization(ctx context.Context, dir, subject string, sans []string, revoke bool) ([]string, error) {
-	rootPath := filepath.Join(dir, "root.crt")
+// A prepared root is scoped to the first signing request and its deadline.
+type preparedRoot struct {
+	client *StepClient
+	path   string
+}
+type preparedRootKey struct{}
+
+func (s *StepClient) fetchRoot(ctx context.Context, rootPath string) error {
 	rootArgs := []string{"ca", "root", rootPath, "--ca-url", s.CAURL}
 	if s.CARootFingerprint != "" {
 		rootArgs = append(rootArgs, "--fingerprint", s.CARootFingerprint)
 	}
-	if _, err := runStep(ctx, rootArgs...); err != nil {
+	_, err := runStep(ctx, rootArgs...)
+	return err
+}
+
+// PrepareRoot verifies the configured pin before the first durable binding.
+// The caller must release the temporary root even if it loses the reservation.
+func (s *StepClient) PrepareRoot(parent context.Context) (context.Context, func(), error) {
+	ctx, cancel := context.WithTimeout(parent, operationTimeout)
+	dir, err := os.MkdirTemp("", "step-root-*")
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	release := func() { cancel(); os.RemoveAll(dir) }
+	root := preparedRoot{s, filepath.Join(dir, "root.crt")}
+	if err = s.fetchRoot(ctx, root.path); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return context.WithValue(ctx, preparedRootKey{}, root), release, nil
+}
+
+// authorization returns the common flags for the final CA command.
+func (s *StepClient) authorization(ctx context.Context, dir, subject string, sans []string, revoke bool) ([]string, error) {
+	rootPath := filepath.Join(dir, "root.crt")
+	if root, ok := ctx.Value(preparedRootKey{}).(preparedRoot); ok && root.client == s && !revoke {
+		rootPath = root.path
+	} else if err := s.fetchRoot(ctx, rootPath); err != nil {
 		return nil, err
 	}
 
@@ -148,15 +180,7 @@ func (s *StepClient) IssueCertificate(ctx context.Context, cn string, sans []str
 	return bundle, nil
 }
 
-// CSRInputError identifies a request the caller can correct before signing.
-type CSRInputError string
-
-func (e CSRInputError) Error() string { return string(e) }
-
-func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays int) (*CertBundle, error) {
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-
+func ParseCSR(csrPEM string) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode([]byte(csrPEM))
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
 		return nil, CSRInputError("Upload or paste a PEM-encoded CSR beginning with -----BEGIN CERTIFICATE REQUEST-----.")
@@ -175,6 +199,23 @@ func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays in
 		return nil, CSRInputError("This signing method requires a Common Name (CN). Generate a new CSR with a CN and keep the required SANs.")
 	}
 
+	return csr, nil
+}
+
+// CSRInputError identifies a request the caller can correct before signing.
+type CSRInputError string
+
+func (e CSRInputError) Error() string { return string(e) }
+
+func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays int) (*CertBundle, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+
+	csr, err := ParseCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	cn := strings.TrimSpace(csr.Subject.CommonName)
 	sans := make([]string, 0, len(csr.DNSNames)+len(csr.IPAddresses)+len(csr.EmailAddresses)+len(csr.URIs))
 	sans = append(sans, csr.DNSNames...)
 	for _, ip := range csr.IPAddresses {
@@ -210,7 +251,22 @@ func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays in
 	return bundle, nil
 }
 
-func (s *StepClient) sign(ctx context.Context, args []string, certPath string, notAfterDays int) (*CertBundle, error) {
+// UnconfirmedSigning distinguishes failures after the signing boundary
+// from preparation failures (validation, temporary files, root or token).
+type UnconfirmedSigning struct{ Cause error }
+
+func (e *UnconfirmedSigning) Error() string { return e.Cause.Error() }
+func (e *UnconfirmedSigning) Unwrap() error { return e.Cause }
+
+func (s *StepClient) sign(ctx context.Context, args []string, certPath string, notAfterDays int) (bundle *CertBundle, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = &UnconfirmedSigning{err}
+		}
+	}()
 	if notAfterDays > 0 {
 		args = append(args, "--not-after", fmt.Sprintf("%dh", notAfterDays*24))
 	}

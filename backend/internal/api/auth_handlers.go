@@ -94,7 +94,9 @@ func (h *Handlers) GetCurrentAdmin(c *gin.Context) {
 		return
 	}
 
-	respondIdentity(c, admin)
+	scope, marker := h.operationContext(c)
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"authenticated": true, "admin": admin, "username": admin.Username, "role": admin.Role, "auth_source": admin.AuthSource, "operation_scope": scope, "operation_session": marker})
 }
 
 // LogoutAdmin revokes the authenticated session and clears its cookie.

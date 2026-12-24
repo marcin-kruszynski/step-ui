@@ -1,6 +1,8 @@
 import api, { type AuthSource, type Role } from './api'
 
 export interface AdminUser {
+  operation_scope?: string
+  operation_session?: string
   role: Role
   auth_source: AuthSource
   id: number
@@ -9,6 +11,8 @@ export interface AdminUser {
 
 export interface AuthSession {
   authenticated: boolean
+  operation_scope?: string
+  operation_session?: string
   admin: AdminUser
 }
 
@@ -26,8 +30,8 @@ export const authApi = {
   },
 
   me: async (): Promise<AuthSession> => {
-    const response = await api.get('/api/auth/me')
-    return response.data
+    const { data } = await api.get<AuthSession>('/api/auth/me')
+    return { ...data, admin: { ...data.admin, operation_scope: data.operation_scope, operation_session: data.operation_session } }
   },
 
   changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {
