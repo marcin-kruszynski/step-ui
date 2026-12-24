@@ -24,12 +24,14 @@ interface AuditPage {
 }
 
 const actions = {
+  metadata: 'Edit inventory details',
   issue: 'Issue certificate', sign: 'Sign CSR', renew: 'Renew certificate', revoke: 'Revoke certificate',
   delivery: 'Key delivery', archive: 'Archive certificate', restore: 'Restore certificate',
   session: 'Sessions', account: 'Accounts', settings: 'Settings', alert: 'Expiry alerts',
 }
 
 const labels: Record<string, string> = {
+  metadata_updated: actions.metadata,
   issued: actions.issue, issue_failed: actions.issue, signed_csr: actions.sign, sign_failed: actions.sign,
   renewed: actions.renew, renew_failed: actions.renew, revoked: actions.revoke, revoke_failed: actions.revoke,
   delivery_failed: actions.delivery, archived: actions.archive, restored: actions.restore,

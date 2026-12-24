@@ -418,66 +418,6 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	})
 }
 
-// ListCertificates returns a list of certificates
-func (h *Handlers) ListCertificates(c *gin.Context) {
-	// Parse query parameters
-	limitStr := c.DefaultQuery("limit", "50")
-	offsetStr := c.DefaultQuery("offset", "0")
-	status := c.Query("status")
-
-	limit, err := strconv.Atoi(limitStr)
-	if err != nil {
-		limit = 50
-	}
-
-	offset, err := strconv.Atoi(offsetStr)
-	if err != nil {
-		offset = 0
-	}
-
-	// Get certificates from database
-	certs, err := h.db.ListCertificates(limit, offset, status)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list certificates"})
-		return
-	}
-
-	availability, err := h.db.GetArtifactAvailability()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve certificate availability"})
-		return
-	}
-
-	// Convert to response format
-	var responses []CertResponse
-	for _, cert := range certs {
-		responses = append(responses, certificateResponse(cert, availability[cert.ID]))
-	}
-
-	c.JSON(http.StatusOK, gin.H{"certificates": responses})
-}
-
-// GetCertificate returns a specific certificate
-func (h *Handlers) GetCertificate(c *gin.Context) {
-	certID := c.Param("id")
-
-	cert, err := h.db.GetCertificate(certID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Certificate not found"})
-		return
-	}
-
-	availability, err := h.db.GetArtifactAvailability()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve certificate availability"})
-		return
-	}
-
-	response := certificateResponse(*cert, availability[cert.ID])
-
-	c.JSON(http.StatusOK, gin.H{"certificate": response})
-}
-
 // RenewCertificate renews a certificate
 func (h *Handlers) RenewCertificate(c *gin.Context) {
 	defer h.auditCertificateFailure(c, "renew_failed")

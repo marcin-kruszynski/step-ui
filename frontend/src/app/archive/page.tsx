@@ -13,12 +13,15 @@ import { formatDate } from '@/lib/utils'
 import { Archive, RotateCcw, Search } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 
+import { useInventoryAccount } from '@/lib/inventory-account'
 import { useAuth } from '@/contexts/AuthContext'
 
 type LoadState = 'loading' | 'ready' | 'error' | 'retrying'
 
 export default function CertificateArchive() {
   const { admin } = useAuth()
+  const { staleAccount, accountWarning } = useInventoryAccount(admin)
+  const canRestore = admin?.role === 'admin' && !staleAccount
   const [certificates, setCertificates] = useState<Certificate[]>([])
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [refreshFailedAfterRestore, setRefreshFailedAfterRestore] = useState(false)
@@ -77,7 +80,7 @@ export default function CertificateArchive() {
   }, [])
 
   const handleRestore = async (cert: Certificate) => {
-    if (restorePending.current || restoringId !== null) return
+    if (!canRestore || restorePending.current || restoringId !== null) return
     if (
       !confirm(
         `Restore ${cert.cn} to the certificate inventory?\nSerial number\n${cert.serial || 'Unavailable'}\n\n` +
@@ -129,6 +132,9 @@ export default function CertificateArchive() {
               : <span aria-hidden="true" className="invisible">0 archived</span>}
           </span>
         </header>
+        {staleAccount && <p ref={accountWarning} tabIndex={-1} role="alert" className="p-3 text-sm text-danger">
+          Account changed. Restore to Inventory is unavailable. Reload this page and check your account before continuing.
+        </p>}
         {loadState === 'loading' ? (
           <div className="panel loading-area"><p role="status">Loading…</p></div>
         ) : loadState !== 'ready' ? (
@@ -231,7 +237,7 @@ export default function CertificateArchive() {
                               className="text-sm text-brand hover:underline">Download chain</button>
                           )}
                         </div>
-                        {admin?.role === 'admin' && (<button
+                        {canRestore && (<button
                           type="button"
                           onClick={() => handleRestore(cert)}
                           aria-disabled={restoringId !== null}

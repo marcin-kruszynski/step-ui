@@ -77,6 +77,7 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 
 	admin := signed.Group("")
 	admin.Use(adminOnly)
+	admin.PUT("/certs/:id/metadata", handlers.UpdateMetadata)
 	admin.POST("/certs/issue", handlers.IssueCertificate)
 	admin.POST("/certs/sign-csr", handlers.SignCSR)
 	admin.POST("/certs/:id/renew", handlers.RenewCertificate)

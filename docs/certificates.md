@@ -4,6 +4,20 @@
 
 Viewers can search and inspect records. Only administrators can issue, reissue, revoke, archive or restore certificates.
 
+## Find a certificate and its owner
+
+In **Inventory**, type part of a common name or alternative name, ignoring case. For a serial, enter the complete decimal value or prefix hexadecimal digits with `0x`. For example, `16` and `0x10` find the same known serial. Use **Details → Copy** and paste the entire serial into search. Keep the `0x` prefix shown for confirmed hexadecimal serials, even when they contain only digits. If an older record has no reliable encoding, search for the exact text shown in its details. A full serial match anywhere in Inventory takes priority over partial matches, even if your filters hide that record. Otherwise, search also matches fragments of the displayed serial, ignoring ASCII case. Fragments and unknown formats are never converted. Check the ID and serial before acting on entries with similar names.
+
+Combine status with **Filters → Service**, **Owner**, **Source** and **Expires**. Owner and service accept part of a name. Search accepts up to 1,024 Unicode code points. Owner and Service each accept up to 256, both in filters and in Details. Remove any invisible U+FEFF characters from pasted text before searching or saving. The expiry window includes future expirations within the selected number of days. Status, days left and available actions reflect the server time when the page was queried. Reload Inventory to check for changes. Select a column heading to change the order. Names sort naturally, so `host2` comes before `host10` in ascending order. Results are sorted across all pages, with up to 50 records per page. Changing a filter starts again at page one. Use **Clear filters** to return to all unarchived records.
+
+Open **Details**. **Recorded by** identifies the operator on the original record. **Owner** is the optional person or team to contact. **Service** describes what uses the certificate. Neither field grants access or triggers notifications. Both are visible to viewers. Keep secrets out of these fields.
+
+**Step UI** and **Last observed** refer to the latest linked issuance, reissue, CSR signing or issuance with failed key delivery. **Source unknown** means there is no confirmed event. Reading or editing details does not change this time.
+
+If your account changes while editing, reload the page and verify the signed-in account before editing again or restoring a certificate from **Archive**.
+
+Administrators can edit both fields and select **Save details**. To clear a value, leave it blank and save. Close without saving to discard edits. If the record was archived, look in **Archive**. If someone else saved first, review the latest values before making another edit. If the record stops matching, close the dialog and select **Clear filters**. If the save succeeded but the list failed to load, use **Try again** to refresh the list without repeating the save.
+
 ## Choose how to deliver the key
 
 Use **Issue Certificate** when Step UI should generate the keypair. Enter the names that clients use and select a lifetime allowed by the CA. **CA default** asks the CA to apply its normal lifetime.

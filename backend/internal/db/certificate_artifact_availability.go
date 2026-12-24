@@ -2,6 +2,8 @@
 // Read-only aggregate for inventory, archive, and certificate details.
 package db
 
+import "gorm.io/gorm"
+
 // ArtifactAvailability exposes only whether public PEM material is retained.
 type ArtifactAvailability struct {
 	HasCertificate bool
@@ -9,12 +11,16 @@ type ArtifactAvailability struct {
 }
 
 func (d *Database) GetArtifactAvailability() (map[string]ArtifactAvailability, error) {
+	return artifactAvailability(d.DB)
+}
+
+func artifactAvailability(tx *gorm.DB) (map[string]ArtifactAvailability, error) {
 	var rows []struct {
 		CertificateID  string
 		HasCertificate bool
 		HasChain       bool
 	}
-	if err := d.DB.Model(&CertificateArtifact{}).
+	if err := tx.Model(&CertificateArtifact{}).
 		Select("certificate_id, (length(cert_pem) > 0) AS has_certificate, (length(chain_pem) > 0) AS has_chain").Find(&rows).Error; err != nil {
 		return nil, err
 	}

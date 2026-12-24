@@ -55,7 +55,10 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   const window = new Window({ width })
   // Happy DOM omits the default size that react-hook-form uses to detect edited selects.
   if (!('size' in window.HTMLSelectElement.prototype)) window.HTMLSelectElement.prototype.size = 0
-  const ui = { certificates, inventoryReads: 0, archiveReads: 0, downloadReads: 0, posts: [], errors: [], successes: [], approve: false }
+  const ui = { admin: { id: 11, role }, certificates, inventoryReads: 0, archiveReads: 0, downloadReads: 0, posts: [], errors: [], successes: [], approve: false }
+  Object.defineProperty(window.navigator, 'clipboard', {
+    value: { writeText: async value => { ui.copied = value; await ui.copyDelay } },
+  })
   Object.assign(globalThis, {
     window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
     confirm: text => { ui.prompt = text; return ui.approve },
@@ -68,7 +71,7 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   })
   const http = {
     interceptors: { request: { use() {} } },
-    async get(path) {
+    async get(path, { params = {} } = {}) {
       if (path === '/api/settings/ca') {
         await ui.settingsDelay
         return { data: ui.settings ?? {} }
@@ -77,7 +80,11 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
       if (path === '/api/certs' || path === '/api/certs/archived') {
         if (path === '/api/certs') {
           ui.inventoryReads++
+          if (ui.get) return ui.get(path, params)
           await ui.inventoryDelay
+          if (!ui.offline) return pageOf(ui.certificates.filter(c =>
+            (!params.status || params.status === c.status) &&
+            (!params.q || c.cn.includes(params.q) || c.serial?.includes(params.q) || c.sans?.some(s => s.includes(params.q)))))
         } else {
           ui.archiveReads++
           await ui.archiveDelay
@@ -85,10 +92,12 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
         if (ui.offline) throw new Error('Offline')
         return { data: { certificates: ui.certificates } }
       }
+      if (ui.detail) return ui.detail(path)
       await ui.sourceDelay
       if (ui.sourceError) throw ui.sourceError
       return { data: { certificate: certificates.find(c => path === '/api/certs/' + c.id) } }
     },
+    async put(path, body) { return ui.put(path, body) },
     async post(path, body) {
       ui.posts.push({ path, body })
       await ui.postDelay
@@ -99,11 +108,12 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   }
   const mocks = {
     '@/lib/api': load('lib/api.ts', { axios: { default: { create: () => http } } }),
-    '@/contexts/AuthContext': { useAuth: () => ({ admin: { role } }) },
+    '@/contexts/AuthContext': { useAuth: () => ({ admin: ui.admin }) },
     '@/app/navigation': { PageTitle: ({ children }) => createElement('div', { className: 'title-row' },
       createElement('button', { type: 'button', 'aria-label': 'Open navigation' }), createElement('h1', null, children)) },
     '@/lib/navigation-guard': { useRegisterNavigationGuard() {} },
     '@/lib/utils': load('lib/utils.ts'),
+    '@/lib/inventory-account': load('lib/inventory-account.ts'),
     '@/lib/copy-to-clipboard': {},
     '@/lib/pfx': load('lib/pfx.ts'),
     '@/components/Modal': load('components/Modal.tsx'),
@@ -118,14 +128,12 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
     'react-hot-toast': { toast: { success: text => ui.successes.push(text), error: text => ui.errors.push(text) } },
   }
   mocks['@/components/IssuanceDefaults'] = load('components/IssuanceDefaults.tsx', mocks)
-  let Page
-  let currentPage
+  const pages = new Map()
   ui.render = async (href, { reusePage = false } = {}) => {
     const [page, search] = href.split('?')
     ui.search = search
-    if (!reusePage || page !== currentPage) Page = load('app' + page + '/page.tsx', mocks).default
-    currentPage = page
-    await act(async () => root.render(createElement(Page)))
+    if (!reusePage || !pages.has(page)) pages.set(page, load('app' + page + '/page.tsx', mocks).default)
+    await act(async () => root.render(createElement(pages.get(page))))
   }
   return ui
 }
@@ -174,7 +182,7 @@ for (const role of ['admin', 'viewer']) {
     await enterText('#search', 'worker')
     assert.equal(document.querySelectorAll('tbody tr').length, 1)
     const opener = find(details)
-    assert.equal(opener.getAttribute('aria-label'), `Details for ${worker.cn}, serial ${worker.serial}`)
+    assert.equal(opener.getAttribute('aria-label'), `Details for ${worker.cn}, serial ${worker.serial}, ID ${worker.id}`)
     opener.focus()
     await click(details)
     assert.ok(find('dialog').open)
@@ -192,14 +200,14 @@ for (const role of ['admin', 'viewer']) {
   })
 }
 
-test('Details restores focus to the filter if the opener is gone', async t => {
+test('Details restores focus to sorting if the opener is gone', async t => {
   const ui = setup(t, [server], 'viewer')
   await ui.render('/inventory')
   await click(details)
   await enterText('#search', 'no matching row')
   assert.equal(find(details), null)
   await click('[aria-label="Close dialog"]')
-  assert.equal(document.activeElement, find('#search'))
+  assert.equal(document.activeElement, find('thead button'))
   assert.deepEqual(ui.posts, [])
 })
 
@@ -272,15 +280,19 @@ test('Details loses stale data and returns focus to Try again when an in-flight 
   ui.inventoryDelay = refresh.promise
   ui.approve = true
   ui.offline = true
+  const navigation = document.createElement('dialog')
+  document.body.prepend(navigation)
   // Select Details before the dialog has mounted, then start the write in the same commit.
   await act(async () => {
     find(details).focus()
     find(details).click()
     find(revoke).click()
   })
-  assert.ok(find('dialog')?.open)
+  assert.ok(find('dialog[open]'))
+  assert.equal(find('dialog'), navigation)
   find('[aria-label="Close dialog"]').focus()
   await act(async () => refresh.resolve())
+  navigation.remove()
   assert.equal(find('dialog'), null)
   assert.equal(document.activeElement, find('.error-panel button'))
   ui.offline = false
@@ -394,16 +406,16 @@ test('rows with the same CN expose the full serial in each action and keep their
   const [first, second, expired] = document.querySelectorAll('tbody tr')
   for (const [row, cert] of [[first, server], [second, failed]]) {
     assert.equal(row.querySelector('code').textContent, cert.serial)
-    assert.equal(row.querySelector(details).getAttribute('aria-label'), `Details for ${cert.cn}, serial ${cert.serial}`)
-    assert.equal(row.querySelector(revoke).getAttribute('aria-label'), `Revoke certificate for ${cert.cn}, serial ${cert.serial}`)
+    assert.equal(row.querySelector(details).getAttribute('aria-label'), `Details for ${cert.cn}, serial ${cert.serial}, ID ${cert.id}`)
+    assert.equal(row.querySelector(revoke).getAttribute('aria-label'), `Revoke certificate for ${cert.cn}, serial ${cert.serial}, ID ${cert.id}`)
     const action = cert.key_delivery === 'failed' ? recovery : reissue
-    assert.equal(row.querySelector('a').textContent, `${action} for ${cert.cn}, serial ${cert.serial}`)
+    assert.equal(row.querySelector('a').textContent, `${action} for ${cert.cn}, serial ${cert.serial}, ID ${cert.id}`)
     assert.equal(row.querySelector('a').getAttribute('href'), '/issue?renew=' + cert.id)
     const expires = row.querySelector('time')
     assert.equal(expires.dateTime, cert.not_after)
     assert.match(expires.lastElementChild.textContent, /\d{2}:\d{2} [AP]M/)
   }
-  assert.equal(expired.querySelector(archive).getAttribute('aria-label'), `Archive certificate for ${server.cn}, serial 123`)
+  assert.equal(expired.querySelector(archive).getAttribute('aria-label'), `Archive certificate for ${server.cn}, serial 123, ID expired`)
   await act(async () => second.querySelector(details).click())
   assert.equal(find('dialog code').textContent, failed.serial)
   await click('button[aria-label="Close dialog"]')
@@ -1157,21 +1169,21 @@ test('revoking a failed source returns focus from Details to the Active filter a
   await ui.render('/inventory')
   assert.match(find('tbody').textContent, /Revoke this serial promptly.*Review recovery options/)
   assert.ok(find('tbody a').getAttribute('href').endsWith('renew=replacement'))
-  ui.certificates = [{ ...failed, status: 'revoked' }]
   ui.approve = true
   const filter = find('#status')
   const delay = Promise.withResolvers()
-  ui.inventoryDelay = delay.promise
   await act(async () => {
     filter.value = 'active'
     filter.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
+  ui.inventoryDelay = delay.promise
   find(revoke).focus()
   await click(revoke)
-  assert.equal(ui.inventoryReads, 2)
+  assert.equal(ui.inventoryReads, 3)
   const previous = find(details)
   previous.focus()
   assert.equal(document.activeElement, previous)
+  ui.certificates = [{ ...failed, status: 'revoked' }]
   await act(async () => delay.resolve())
   assert.equal(find('tbody a'), null)
   assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/replacement/revoke'])
@@ -1180,7 +1192,7 @@ test('revoking a failed source returns focus from Details to the Active filter a
   assert.equal(document.activeElement, filter)
 })
 
-test('Revoke returns focus to the filter when Details was remounted during the read', async t => {
+test('a superseded revoke refresh cannot move focus from remounted Details', async t => {
   const ui = setup(t, [failed])
   await ui.render('/inventory')
   const filter = find('#status')
@@ -1191,12 +1203,13 @@ test('Revoke returns focus to the filter when Details was remounted during the r
   await selectStatus('active')
   const previous = find(details)
   const delay = Promise.withResolvers()
-  ui.inventoryDelay = delay.promise
   ui.approve = true
+  ui.inventoryDelay = delay.promise
   find(revoke).focus()
   await click(revoke)
-  assert.equal(ui.inventoryReads, 2)
+  assert.equal(ui.inventoryReads, 3)
 
+  ui.inventoryDelay = null
   await selectStatus('revoked')
   assert.equal(find(details), null)
   await selectStatus('active')
@@ -1205,10 +1218,9 @@ test('Revoke returns focus to the filter when Details was remounted during the r
   remounted.focus()
   assert.equal(document.activeElement, remounted)
 
-  ui.certificates = [{ ...failed, status: 'revoked' }]
   await act(async () => delay.resolve())
-  assert.equal(find(details), null)
-  assert.equal(document.activeElement, filter)
+  assert.equal(find(details), remounted)
+  assert.equal(document.activeElement, remounted)
   assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/replacement/revoke'])
 })
 
@@ -1302,7 +1314,7 @@ for (const serial of [server.serial, '']) {
       action.focus()
       assert.equal(document.activeElement, action)
       await click(selector)
-      assert.ok(ui.prompt.includes(`\nSerial number\n${serial || 'Unavailable'}\n\n`))
+      assert.ok(ui.prompt.includes(`\nSerial number\n${serial || 'Unavailable'}\n`))
       assert.match(ui.prompt, effects)
       assert.equal(ui.posts.length, writesBefore)
       assert.equal(document.activeElement, action)
@@ -1529,4 +1541,1703 @@ test('viewers can see archived records but cannot restore them', async t => {
   assert.ok(find('tbody').textContent.includes(server.serial))
   assert.equal(find('tbody button'), null)
   assert.deepEqual(ui.posts, [])
+})
+
+const pageOf = (certificates, total = certificates.length, has_more = false) => ({ data: { certificates, total, has_more } })
+const submitDetails = 'dialog button[type=submit]'
+const record = { ...server, owner: 'operator', inventory_owner: 'Ada', service: 'Web', version: 1, source: 'step_ui', last_observed_at: server.created_at }
+
+test('a late first page cannot replace a filtered result, even if cancellation is ignored', async t => {
+  const ui = setup(t, [], 'viewer')
+  let resolve
+  ui.get = (_, params) => {
+    assert.equal(params.limit, 50)
+    assert.equal(params.offset, 0)
+    return params.status ? pageOf([{ ...record, status: 'expired' }]) : new Promise(done => { resolve = done })
+  }
+  await ui.render('/inventory')
+  await act(async () => {
+    find('#status').value = 'expired'
+    find('#status').dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await act(async () => resolve(pageOf([csr])))
+  assert.match(find('tbody').textContent, /service.example.test.*Step UI/)
+  await click(details)
+  assert.match(find('dialog').textContent, /Recorded byoperator.*Last observed.*Owner · Ada.*Service · Web/)
+  assert.equal(find(submitDetails), null)
+})
+
+test('conflict replaces stale details and a successful retry survives a failed refresh', async t => {
+  const ui = setup(t, [record])
+  let attempts = 0
+  ui.put = (path, body) => {
+    assert.equal(path, '/api/certs/source/metadata')
+    assert.equal(body.version, ++attempts)
+    if (attempts === 1) {
+      ui.certificates = [{ ...record, version: 2, inventory_owner: 'Lin' }]
+      throw { response: { status: 409, data: { certificate: ui.certificates[0] } } }
+    }
+    ui.offline = true
+    ui.certificates = [{ ...record, version: 3, service: 'Mail', inventory_owner: 'Lin' }]
+    return { data: { certificate: ui.certificates[0] } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  assert.match(find('dialog').textContent, /not saved/)
+  assert.equal(find('[name=inventory_owner]').value, 'Lin')
+  assert.equal(attempts, 1)
+  find('[name=service]').value = 'Mail'
+  await click(submitDetails)
+  assert.equal(find('[name=service]').value, 'Mail')
+  assert.match(find('dialog').textContent, /details saved/)
+  await click('button[aria-label="Close dialog"]')
+  assert.match(find('[role=alert]').textContent, /Could not refresh.*Try again/)
+  assert.equal(find('tbody'), null)
+  ui.offline = false
+  await click('.error-panel button')
+  assert.equal(attempts, 2)
+  assert.ok(find('tbody'))
+})
+
+test('editing the last matching record returns to the last page and keeps filters', async t => {
+  const ui = setup(t, [])
+  const requests = []
+  let saved = false
+  ui.get = (_, params) => {
+    requests.push(params)
+    return pageOf(saved ? (params.offset ? [] : [csr]) : [record], saved ? 50 : 51, !saved && !params.offset)
+  }
+  ui.put = () => {
+    saved = true
+    ui.detail = () => ({ data: { certificate: { ...record, version: 2, service: '' } } })
+    return ui.detail()
+  }
+  await ui.render('/inventory')
+  await act(async () => {
+    const input = find('details input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Web')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await click('nav button:last-child')
+  await click(details)
+  find('[name=service]').value = ''
+  await click(submitDetails)
+  assert.deepEqual(requests.slice(-3).map(p => [p.offset, p.service]), [[50, 'Web'], [50, 'Web'], [0, 'Web']])
+  assert.match(find('dialog').textContent, /no longer matches/)
+  await click('button[aria-label="Close dialog"]')
+  assert.ok(find('nav button:last-child').disabled)
+  await click('.inventory-filters .clear-filters')
+  assert.equal(requests.at(-1).service, '')
+})
+
+for (const [format, expected] of [['hex', '0x101'], ['decimal', '101'], [undefined, '101']]) {
+  test('details display and copy the searchable serial for ' + (format || 'unknown format'), async t => {
+    const ui = setup(t, [{ ...record, key_delivery: 'failed', serial: '101', serial_format: format }], 'viewer')
+    await ui.render('/inventory')
+    assert.equal(find('tbody code').textContent, expected)
+    await click(details)
+    assert.equal(find('dialog code').textContent, expected)
+    await click('dialog code + button')
+    assert.equal(ui.copied, expected)
+    assert.equal(find('dialog [aria-live]').textContent, 'Serial copied.')
+    assert.deepEqual(ui.successes, [])
+  })
+}
+
+test('sorting preserves the header and paging focuses the first header without stealing focus on arrival', async t => {
+  const ui = setup(t, [])
+  ui.get = () => pageOf([record], 51, true)
+  await ui.render('/inventory')
+  const first = find('thead button')
+  const status = find('thead th:nth-child(2) button')
+  let resolve
+  ui.get = () => new Promise(done => { resolve = done })
+  status.focus()
+  await act(async () => status.click())
+  assert.equal(document.activeElement, status)
+  await act(async () => resolve(pageOf([record], 51, true)))
+  assert.equal(document.activeElement, status)
+  assert.equal(status.parentElement.getAttribute('aria-sort'), 'ascending')
+  find('nav button:last-child').focus()
+  await click('nav button:last-child')
+  assert.equal(document.activeElement, first)
+  await act(async () => resolve(pageOf([csr], 51)))
+  assert.equal(document.activeElement, first)
+  await click('nav button:first-child')
+  find('#search').focus()
+  await act(async () => resolve(pageOf([record], 51, true)))
+  assert.equal(document.activeElement, find('#search'))
+})
+
+async function filterBy(selector, value) {
+  await act(async () => {
+    const field = find(selector)
+    if (field.tagName === 'INPUT') {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new window.Event('input', { bubbles: true }))
+    } else {
+      field.value = value
+      field.dispatchEvent(new window.Event('change', { bubbles: true }))
+    }
+  })
+}
+
+for (const [status, conflict] of [['expired', false], ['revoked', true]]) {
+  test('explain ' + status + ' after the active search refreshes successfully', async t => {
+    const ui = setup(t, [record])
+    let finish
+    ui.put = () => {
+      ui.get = () => new Promise(resolve => { finish = resolve })
+      const data = { certificate: { ...record, version: 2, status } }
+      ui.detail = () => ({ data })
+      if (conflict) throw { response: { status: 409, data } }
+      return { data }
+    }
+    await ui.render('/inventory')
+    await filterBy('#status', 'active')
+    await filterBy('#search', record.cn)
+    await click(details)
+    await click(submitDetails)
+    const notice = () => find('dialog [aria-atomic=true][tabindex]').textContent
+    assert.match(notice(), conflict ? /not saved/ : /details saved/)
+    assert.doesNotMatch(notice(), /no longer/)
+    await act(async () => finish(Promise.reject(new Error('offline'))))
+    assert.doesNotMatch(notice(), /no longer/)
+    ui.get = () => pageOf([])
+    await click('dialog [role=alert] button')
+    assert.match(notice(), new RegExp(status + '.*no longer matches.*active status filter.*Clear filters'))
+    await click('button[aria-label="Close dialog"]')
+    assert.equal(find('#search').value, record.cn)
+    assert.match(document.body.textContent, /no longer matches/)
+  })
+}
+
+for (const scenario of ['expiry window', 'Archive', 'Unicode', 'another page']) {
+  test('edit result handles ' + scenario, async t => {
+    const original = { ...record, inventory_owner: 'ΟΣ' }
+    const ui = setup(t, [original])
+    const current = { ...original, version: 2 }
+    ui.put = () => {
+      if (scenario === 'expiry window') current.status = 'expired'
+      if (scenario === 'Archive') current.archived_at = record.created_at
+      ui.detail = () => ({ data: { certificate: current } })
+      ui.get = () => scenario === 'Unicode' ? pageOf([current])
+        : scenario === 'another page' ? pageOf([csr], 51, true) : pageOf([])
+      if (current.archived_at) throw { response: { status: 409, data: { certificate: current } } }
+      return { data: { certificate: current } }
+    }
+    await ui.render('/inventory')
+    if (scenario === 'expiry window') await filterBy('details label:last-child select', '7')
+    else await filterBy('details label:nth-child(2) input', 'οσ')
+    await click(details)
+    await click(submitDetails)
+    const notice = find('dialog [role=status]').textContent
+    if (scenario === 'Archive') {
+      assert.match(notice, /not saved because this certificate was archived/)
+      assert.doesNotMatch(notice, /Another administrator/)
+      assert.equal(find(submitDetails), null)
+    }
+    if (scenario === 'Unicode') assert.match(notice, /Inventory details saved.*ID source/)
+    else assert.ok(notice.includes(scenario), notice)
+    assert.doesNotMatch(notice, /no longer matches/)
+  })
+}
+
+test('canceling revocation shows the confirmed hex serial and sends no write', async t => {
+  const ui = setup(t, [{ ...record, serial: '101', serial_format: 'hex' }])
+  ui.approve = false
+  await ui.render('/inventory')
+  await click(revoke)
+  assert.ok(ui.prompt.includes(`Revoke ${record.cn} in Step CA?\nSerial number\n0x101\nRecord ID: source`))
+  assert.deepEqual(ui.posts, [])
+  assert.deepEqual(ui.successes, [])
+  assert.ok(find(revoke))
+})
+
+async function escapeDetails() {
+  await act(async () => find('dialog').dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  assert.equal(find('dialog'), null)
+}
+
+for (const field of ['service', 'owner']) {
+  test('multi-page ' + field + ' exclusion after ' + (field === 'service' ? 'save' : 'conflict'), async t => {
+    const ui = setup(t, [])
+    const later = field === 'owner'
+    const original = { ...record, service: 'Batch', inventory_owner: 'ΟΣ' }
+    const rows = Array.from({ length: 52 }, (_, i) => ({ ...original, id: 'item' + i }))
+    const id = later ? 'item50' : 'item0'
+    const calls = []
+    ui.get = (_, params) => {
+      calls.push(params.offset)
+      return pageOf(rows.slice(params.offset, params.offset + 50), rows.length, params.offset + 50 < rows.length)
+    }
+    let payload
+    ui.put = (_, body) => {
+      payload = body
+      const [old] = rows.splice(later ? 50 : 0, 1)
+      const data = { certificate: { ...old, version: 2, inventory_owner: later ? 'Ada' : 'ΟΣ',
+        service: later ? 'Batch' : 'Mail', unmatched_filters: [field] } }
+      ui.detail = () => ({ data })
+      if (later) throw { response: { status: 409, data } }
+      return { data }
+    }
+    await ui.render('/inventory')
+    await filterBy('details input', 'Batch')
+    await filterBy('details label:nth-child(2) input', 'οσ')
+    if (later) await click('nav button:last-child')
+    const button = find('#inventory-details-' + id)
+    button.focus()
+    await act(async () => button.click())
+    find('[name=service]').value = 'Mail'
+    const before = calls.length
+    await click(submitDetails)
+    assert.equal(payload.filter_owner, 'οσ')
+    assert.equal(payload.filter_service, 'Batch')
+    assert.deepEqual(calls.slice(before), [later ? 50 : 0])
+    const notice = find('dialog [role=status]').textContent
+    assert.match(notice, later ? /not saved.*no longer matches the Owner filter/ : /saved.*no longer matches the Service filter/)
+    assert.doesNotMatch(notice, /another page/)
+    await escapeDetails()
+    assert.equal(document.activeElement, find('thead button'))
+  })
+}
+
+for (const timing of ['after refresh', 'during refresh', 'while typing']) {
+  test('Escape restores the correct details button ' + timing, async t => {
+    const ui = setup(t, [csr, record])
+    let finish
+    ui.put = () => {
+      const certificate = { ...record, version: 2 }
+      ui.get = () => new Promise(resolve => { finish = () => resolve(pageOf([certificate, csr])) })
+      return { data: { certificate } }
+    }
+    await ui.render('/inventory')
+    const selector = '#inventory-details-source'
+    find(selector).focus()
+    await click(selector)
+    await click(submitDetails)
+    if (timing === 'after refresh') await act(async () => finish())
+    await escapeDetails()
+    if (timing !== 'after refresh') {
+      assert.equal(document.activeElement, find('thead button'))
+      if (timing === 'while typing') find('#search').focus()
+      await act(async () => finish())
+    }
+    assert.equal(document.activeElement, find(timing === 'while typing' ? '#search' : selector))
+  })
+}
+
+for (const outcome of ['save', 'conflict', 'denied']) {
+  test('a late ' + outcome + ' cannot replace another record with the same name and serial', async t => {
+    const other = { ...record, id: 'other', inventory_owner: 'Other team' }
+    const ui = setup(t, [record, other])
+    const pending = Promise.withResolvers()
+    const writes = []
+    ui.put = (path, body) => {
+      writes.push({ path, body })
+      return pending.promise
+    }
+    await ui.render('/inventory')
+    await click('#inventory-details-source')
+    await act(async () => {
+      find(submitDetails).click()
+      find(submitDetails).click()
+    })
+    await escapeDetails()
+    await click('#inventory-details-other')
+    const field = find('[name=inventory_owner]')
+    field.focus()
+    field.value = 'Draft'
+    const data = { certificate: { ...record, version: 2, inventory_owner: 'Changed' } }
+    await act(async () => {
+      if (outcome === 'save') pending.resolve({ data })
+      else pending.reject({ response: { status: outcome === 'denied' ? 403 : 409, data } })
+    })
+    assert.deepEqual(writes.map(write => write.path), ['/api/certs/source/metadata'])
+    assert.equal(document.activeElement, field)
+    assert.equal(field.value, 'Draft')
+    assert.match(find('dialog').textContent, /Record ID: other/)
+    assert.doesNotMatch(find('dialog').textContent, /details saved|not saved|confirm the save|ID source/)
+    await escapeDetails()
+    assert.equal(document.activeElement, find('#inventory-details-other'))
+    assert.match(document.body.textContent, outcome === 'denied' ? /ID: source.*confirm the save/ : /ID source/)
+  })
+}
+
+test('collapsed filters identify all restrictions and clearing resets the server query', async t => {
+  const ui = setup(t, [])
+  let query
+  ui.get = (_, params) => { query = params; return pageOf([]) }
+  await ui.render('/inventory')
+  await filterBy('details input', 'Mail')
+  await filterBy('details label:nth-child(2) input', 'Łódź')
+  await filterBy('details select', 'unknown')
+  await filterBy('details label:last-child select', '30')
+  assert.match(find('summary').textContent, /Service: Mail.*Owner: Łódź.*Source: unknown.*30 days/)
+  assert.equal(query.source, 'unknown')
+  assert.equal(query.expires_in, 30)
+  await click('.inventory-filters .clear-filters')
+  assert.equal(find('summary').textContent, 'Filters')
+  assert.deepEqual([query.owner, query.service, query.source, query.expires_in, query.offset], ['', '', '', 0, 0])
+})
+
+test('cancel discards edits and saving empty fields uses the selected version', async t => {
+  const ui = setup(t, [record])
+  const writes = []
+  ui.put = (_, body) => {
+    writes.push(body)
+    ui.certificates = [{ ...record, ...body, version: 2 }]
+    return { data: { certificate: ui.certificates[0] } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  find('[name=inventory_owner]').value = 'Draft'
+  await escapeDetails()
+  assert.equal(writes.length, 0)
+  await click(details)
+  assert.equal(find('[name=inventory_owner]').value, 'Ada')
+  find('[name=inventory_owner]').value = ''
+  find('[name=service]').value = ''
+  await click(submitDetails)
+  assert.deepEqual(writes.map(w => [w.inventory_owner, w.service, w.version]), [['', '', 1]])
+  assert.equal(document.activeElement, find('dialog [role=status]'))
+})
+
+test('changing search during a revoke never brings back rows for the previous filter', async t => {
+  const ui = setup(t, [server])
+  await ui.render('/inventory')
+  const write = Promise.withResolvers()
+  ui.approve = true
+  ui.postDelay = write.promise
+  await click(revoke)
+  const reads = []
+  ui.get = (_, params) => {
+    const read = Promise.withResolvers()
+    reads.push({ ...read, params })
+    return read.promise
+  }
+  find('#search').focus()
+  await enterText('#search', 'device')
+  assert.equal(find('tbody'), null)
+  await act(async () => write.resolve())
+  assert.equal(find('tbody'), null)
+  assert.deepEqual(reads.map(r => r.params.q), ['device', 'device'])
+  await act(async () => reads[1].resolve(pageOf([csr])))
+  await act(async () => reads[0].resolve(pageOf([server])))
+  assert.equal(find('tbody code').textContent, csr.serial)
+  assert.equal(document.activeElement, find('#search'))
+  assert.match(ui.successes[0], /Record ID: source/)
+  assert.equal(ui.posts.length, 1)
+})
+
+for (const conflict of [false, true]) {
+  test('a failed refresh stays with the focused ' + (conflict ? 'conflict' : 'save') + ' and retry only reads', async t => {
+    const original = { ...record, cn: 'long.'.repeat(39) + 'dev' }
+    const ui = setup(t, [original], 'admin', 320)
+    const refresh = Promise.withResolvers()
+    let writes = 0
+    ui.put = () => {
+      writes++
+      ui.inventoryDelay = refresh.promise
+      ui.offline = true
+      const data = { certificate: { ...original, version: 2, inventory_owner: 'Updated' } }
+      ui.certificates = [data.certificate]
+      if (conflict) throw { response: { status: 409, data } }
+      return { data }
+    }
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    const result = find('dialog [role=status]')
+    assert.equal(document.activeElement, result)
+    const reveal = t.mock.method(result, 'scrollIntoView', () => {})
+    await act(async () => refresh.resolve())
+    assert.equal(find('dialog [role=alert]'), result)
+    assert.equal(result.getAttribute('aria-atomic'), 'true')
+    assert.match(result.textContent, conflict ? /not saved.*ID source.*Could not refresh/ : /details saved.*ID source.*Could not refresh/)
+    assert.equal(result.textContent.includes(original.cn), false)
+    assert.ok(find('dialog').textContent.includes(original.cn))
+    assert.match(result.textContent, /Try again refreshes Inventory without saving again\./)
+    assert.equal(result.querySelector('button').textContent, 'Try again')
+    assert.deepEqual(reveal.mock.calls.at(-1).arguments, [{ block: 'center' }])
+    assert.equal(find('#save-check').textContent, 'Refresh before saving further changes.')
+    assert.doesNotMatch(find('dialog').textContent, /Your draft is still here/i)
+    assert.equal(find(submitDetails).getAttribute('aria-describedby'), 'save-check')
+    await enterText('[name=service]', 'Later edit')
+    ui.offline = false
+    await click('dialog [role=alert] button')
+    assert.equal(find('#save-check'), null)
+    assert.equal(find('[name=service]').value, 'Later edit')
+    assert.equal(ui.inventoryReads, 3)
+    assert.equal(writes, 1)
+    assert.equal(document.activeElement, result)
+    assert.equal(find('dialog [role=alert]'), null)
+    assert.equal(find('[name=inventory_owner]').value, 'Updated')
+  })
+}
+
+test('copy errors stay in Details and a late copy cannot report success on a different record', async t => {
+  const ui = setup(t, [record, csr], 'viewer')
+  await ui.render('/inventory')
+  await click(details)
+  const pending = Promise.withResolvers()
+  ui.copyDelay = pending.promise
+  await click('dialog code + button')
+  await escapeDetails()
+  await click('#inventory-details-device')
+  await act(async () => pending.resolve())
+  assert.equal(find('dialog [aria-live]').textContent, '')
+  const denied = Promise.withResolvers()
+  ui.copyDelay = denied.promise
+  await click('dialog code + button')
+  await act(async () => denied.reject(new Error('Denied')))
+  assert.match(find('dialog [aria-live]').textContent, /Copy failed.*manually/)
+  assert.equal(find('dialog code').textContent, csr.serial)
+  assert.deepEqual(ui.errors, [])
+  assert.doesNotMatch(find('dialog').textContent, /Owner · Owner|Source · Source/)
+})
+
+test('loading and retry stay below the same sort controls through failure and empty results', async t => {
+  const ui = setup(t, [])
+  const read = Promise.withResolvers()
+  ui.inventoryDelay = read.promise
+  ui.offline = true
+  await ui.render('/inventory')
+  const header = find('thead button')
+  const below = selector => assert.ok(header.compareDocumentPosition(find(selector)) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+  below('.loading-area')
+  await act(async () => read.resolve())
+  below('.error-panel')
+  ui.offline = false
+  await click('.error-panel button')
+  below('.empty-state')
+  assert.equal(find('thead button'), header)
+  const sort = Promise.withResolvers()
+  ui.inventoryDelay = sort.promise
+  header.focus()
+  await act(async () => header.click())
+  below('.loading-area')
+  await act(async () => sort.resolve())
+  assert.equal(document.activeElement, header)
+  below('.empty-state')
+})
+
+test('a late list failure after saving does not interrupt a draft in a different dialog', async t => {
+  const other = { ...record, id: 'other' }
+  const ui = setup(t, [record, other], 'admin', 320)
+  const write = Promise.withResolvers()
+  const read = Promise.withResolvers()
+  ui.put = () => write.promise
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  await escapeDetails()
+  await click('#inventory-details-other')
+  const field = find('[name=service]')
+  field.focus()
+  field.value = 'Draft'
+  ui.get = () => read.promise
+  await act(async () => write.resolve({ data: { certificate: { ...record, version: 2 } } }))
+  await act(async () => read.reject(new Error('Offline')))
+  assert.equal(document.activeElement, field)
+  assert.equal(field.value, 'Draft')
+  assert.equal(find('dialog [role=alert]'), null)
+  assert.doesNotMatch(find('dialog').textContent, /details saved|ID source|Try again/)
+  await escapeDetails()
+  assert.equal(document.activeElement, find('.error-panel button'))
+  assert.match(document.body.textContent, /details saved.*ID source.*Could not refresh/)
+})
+
+for (const [format, expected, recovery, problem] of [
+  ['hex', '0x101', true, null],
+  ['hex', '0x101', false, problems[0]],
+  ['hex', '0x101', true, problems[2]],
+  ['decimal', '101', false, null],
+  [undefined, '101', true, problems[0]],
+  [undefined, '00AB', false, null],
+]) {
+  test(`Inventory to Issue keeps ${expected} (${format ?? 'legacy'}, ${problem?.data.code ?? 'success'})`, async t => {
+    const raw = expected === '00AB' ? expected : '101'
+    const original = { ...server, serial: raw, serial_format: format, key_delivery: recovery ? 'failed' : undefined }
+    const twin = { ...server, id: 'twin', serial: '101', serial_format: format === 'hex' ? 'decimal' : 'hex' }
+    const ui = setup(t, [twin, original])
+    await ui.render('/inventory')
+    const row = find('#inventory-details-source').closest('tr')
+    assert.equal(row.querySelector('code').textContent, expected)
+    await ui.render(row.querySelector('a').getAttribute('href'))
+    if (recovery) {
+      assert.equal(find('section code').textContent, expected)
+      await continueToReissue()
+    }
+    assert.equal(find('.panel code').textContent, expected)
+    ui.problem = problem
+    ui.result = { certificate: failed, download: { filename: 'example.zip' } }
+    await click('button[type=submit]')
+    assert.equal(find('.panel code').textContent, expected)
+    if (problem) {
+      const codes = [...find('[role=alert]').querySelectorAll('code')]
+      assert.deepEqual(codes.map(code => code.textContent), [failed.serial, expected])
+    } else assert.ok(find('#issued-certificate-title'))
+    assert.equal(original.serial, raw)
+    assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/source/renew'])
+    assert.ok(!('serial' in ui.posts[0].body))
+  })
+}
+
+for (const outcome of ['save', 'conflict']) {
+  for (const [scenario, before, after] of [
+    ['opener', details, '#inventory-details-source'],
+    ['another row', '#inventory-details-device', '#inventory-details-device'],
+    ['another action', '#inventory-revoke-device', '#inventory-revoke-device'],
+    ['removed action', '#inventory-revoke-device', '#inventory-details-device'],
+    ['removed row', details, 'thead button'],
+    ['failed read', details, '.error-panel button'],
+    ['search during PUT', '#search', '#search'],
+    ['search during GET', details, '#search'],
+    ['changed filter', details, '#search'],
+    ['pagination', '#inventory-next', '#inventory-next'],
+  ]) {
+    test(`Escape before ${outcome} preserves focus for ${scenario}`, async t => {
+      const ui = setup(t, [record, csr])
+      const put = Promise.withResolvers()
+      const get = Promise.withResolvers()
+      const writes = []
+      ui.put = path => { writes.push(path); return put.promise }
+      ui.get = () => pageOf([record, csr], 51, true)
+      await ui.render('/inventory')
+      find(details).focus()
+      await click(details)
+      await click(submitDetails)
+      await escapeDetails()
+      assert.equal(document.activeElement, find(details))
+      find(before).focus()
+      ui.get = () => get.promise
+      const current = { ...record, version: 2 }
+      const data = { certificate: current }
+      ui.detail = () => ({ data })
+      await act(async () => {
+        if (outcome === 'conflict') put.reject({ response: { status: 409, data } })
+        else put.resolve({ data })
+      })
+      if (scenario === 'search during GET') find('#search').focus()
+      if (scenario === 'changed filter') {
+        ui.get = () => pageOf([csr])
+        find('#search').focus()
+        await enterText('#search', 'device')
+      }
+      const other = scenario === 'removed action' ? { ...csr, status: 'revoked' } : csr
+      await act(async () => {
+        if (scenario === 'failed read') get.reject(new Error('Offline'))
+        else get.resolve(scenario === 'removed row' ? pageOf([other]) : pageOf([other, current], 51, true))
+      })
+      assert.ok(find(after))
+      assert.equal(document.activeElement, find(after))
+      if (scenario === 'removed row') assert.match(document.body.textContent, /Record ID source\. This record/)
+      if (scenario === 'changed filter') assert.equal(find('#inventory-details-source'), null)
+      if (scenario === 'failed read') {
+        ui.get = () => pageOf([current])
+        await click(after)
+        assert.equal(document.activeElement, find('#search'))
+      }
+      assert.deepEqual(writes, ['/api/certs/source/metadata'])
+    })
+  }
+}
+
+for (const outcome of ['save', 'conflict', 'denied']) {
+  for (const [label, selector] of [
+    ['Close', 'dialog button[aria-label="Close dialog"]'],
+    ['Copy', 'dialog code + button'],
+    ['Download', 'dialog button.px-3'],
+  ]) {
+    test(`late ${outcome} leaves focus on ${label} through a failed refresh`, async t => {
+      const original = { ...record, has_retained_certificate: true }
+      const ui = setup(t, [original])
+      const put = Promise.withResolvers()
+      const read = Promise.withResolvers()
+      ui.put = () => put.promise
+      await ui.render('/inventory')
+      await click(details)
+      find(submitDetails).focus()
+      await click(submitDetails)
+      const target = find(selector)
+      target.focus()
+      ui.get = () => read.promise
+      await act(async () => {
+        const data = { certificate: { ...original, version: 2 } }
+        if (outcome === 'save') put.resolve({ data })
+        else put.reject({ response: { status: outcome === 'denied' ? 403 : 409, data } })
+      })
+      assert.equal(document.activeElement, target)
+      if (outcome !== 'denied') {
+        await act(async () => read.reject(new Error('Offline')))
+        assert.ok(find('dialog [role=alert] button'))
+        assert.equal(document.activeElement, target)
+      } else assert.equal(ui.inventoryReads, 1)
+    })
+  }
+}
+
+for (const conflict of [false, true]) {
+  for (const filtered of [false, true]) {
+    test(`live status after ${conflict ? 'conflict' : 'save'} via ${filtered ? 'record' : 'page'} keeps the draft version`, async t => {
+      const ui = setup(t, [record])
+      const read = Promise.withResolvers()
+      const versions = []
+      const committed = { ...record, version: 2 }
+      const latest = { ...record, status: conflict ? 'revoked' : 'expired', version: 3, service: 'New service', inventory_owner: 'New team' }
+      const paths = []
+      ui.detail = path => { paths.push(path); return { data: { certificate: latest } } }
+      ui.put = (_, body) => {
+        versions.push(body.version)
+        ui.get = () => read.promise
+        const data = { certificate: committed }
+        if (conflict) throw { response: { status: 409, data } }
+        return { data }
+      }
+      await ui.render('/inventory')
+      if (filtered) await filterBy('#status', 'active')
+      await click(details)
+      await click(submitDetails)
+      const field = find('[name=service]')
+      field.focus()
+      await enterText('[name=service]', 'Local draft')
+      await act(async () => read.resolve(pageOf(filtered ? [] : [latest])))
+      assert.deepEqual(paths, filtered ? ['/api/certs/source'] : [])
+      assert.equal(document.activeElement, field)
+      assert.equal(field.value, 'Local draft')
+      assert.match(find('dialog').textContent, new RegExp('Status' + latest.status, 'i'))
+      if (filtered) assert.match(find('dialog').textContent, /no longer matches the active status filter/)
+      assert.match(find('dialog form [role=alert]').textContent, /previous version.*New team.*New service/)
+      await click(submitDetails)
+      assert.deepEqual(versions, [1])
+      await click('dialog form button[type=button]')
+      assert.equal(find('[name=service]').value, 'New service')
+      assert.equal(find('[name=inventory_owner]').value, 'New team')
+      assert.deepEqual(versions, [1])
+    })
+  }
+}
+
+test('a failed detail read retains the page, then retry detects archiving without another PUT', async t => {
+  const ui = setup(t, [record])
+  let writes = 0
+  ui.put = () => {
+    writes++
+    ui.get = () => pageOf([csr])
+    return { data: { certificate: { ...record, version: 2 } } }
+  }
+  ui.detail = async () => { throw new Error('Offline') }
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  assert.ok(find('#inventory-details-device'))
+  assert.match(find('dialog [role=alert]').textContent, /details saved.*status may be out of date/)
+  assert.match(find('#refresh-error').textContent, /Try again won’t repeat the save\./)
+  await enterText('[name=service]', 'Keep this')
+  ui.detail = () => ({ data: { certificate: { ...record, version: 2, archived_at: record.created_at } } })
+  await click('dialog [role=alert] button')
+  assert.match(find('dialog').textContent, /in Archive/)
+  assert.equal(find('[name=service]').value, 'Keep this')
+  assert.ok(find('[name=service]').readOnly)
+  await click(submitDetails)
+  assert.equal(writes, 1)
+})
+
+for (const operation of ['revoke', 'archive']) {
+  for (const scenario of ['next', 'previous', 'disabled', 'offline', 'moved']) {
+    test(`pagination focus during ${operation} POST and GET: ${scenario}`, async t => {
+      const item = operation === 'archive' ? { ...record, status: 'revoked' } : record
+      const ui = setup(t, [item])
+      const post = Promise.withResolvers()
+      const read = Promise.withResolvers()
+      ui.approve = true
+      ui.postDelay = post.promise
+      ui.get = (_, params) => pageOf([item], 51, !params.offset)
+      await ui.render('/inventory')
+      if (scenario === 'previous') await click('#inventory-next')
+      await click(operation === 'archive' ? archive : revoke)
+      const target = find(scenario === 'previous' ? '#inventory-previous' : '#inventory-next')
+      target.focus()
+      ui.get = () => read.promise
+      await act(async () => post.resolve())
+      assert.equal(document.activeElement, target)
+      if (scenario === 'moved') find('#search').focus()
+      await act(async () => {
+        if (scenario === 'offline') read.reject(new Error('Offline'))
+        else read.resolve(scenario === 'disabled' ? pageOf([csr]) : pageOf([csr], 51, scenario !== 'previous'))
+      })
+      const expected = { disabled: 'thead button', offline: '.error-panel button', moved: '#search' }[scenario]
+      assert.equal(document.activeElement, expected ? find(expected) : target)
+      assert.equal(ui.posts.length, 1)
+    })
+  }
+}
+
+test('a late detail response cannot replace a changed filter or interrupt a new draft', async t => {
+  const ui = setup(t, [record])
+  const detail = Promise.withResolvers()
+  const other = { ...record, id: 'other', cn: 'other.example.test' }
+  let writes = 0
+  ui.put = () => {
+    writes++
+    ui.get = () => pageOf([])
+    return { data: { certificate: { ...record, version: 2 } } }
+  }
+  ui.detail = () => detail.promise
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  await escapeDetails()
+  ui.get = () => pageOf([other])
+  await enterText('#search', 'other')
+  await click(details)
+  const field = find('[name=service]')
+  field.focus()
+  await enterText('[name=service]', 'Other draft')
+  await act(async () => detail.resolve({ data: { certificate: { ...record, version: 3, status: 'revoked' } } }))
+  assert.equal(document.activeElement, field)
+  assert.equal(field.value, 'Other draft')
+  assert.match(find('dialog').textContent, /Record ID: other.*StatusActive/)
+  assert.equal(find('#search').value, 'other')
+  assert.equal(writes, 1)
+})
+
+test('when the focused download disappears on refresh, focus returns to the same record’s result', async t => {
+  const original = { ...record, has_retained_certificate: true }
+  const ui = setup(t, [original])
+  const read = Promise.withResolvers()
+  ui.put = () => {
+    ui.get = () => read.promise
+    return { data: { certificate: { ...original, version: 2 } } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  find('dialog button.px-3').focus()
+  await act(async () => read.resolve(pageOf([{ ...record, version: 2, status: 'expired' }])))
+  assert.equal(find('dialog button.px-3'), null)
+  assert.equal(document.activeElement, find('dialog [role=status]'))
+  assert.match(find('dialog').textContent, /Statusexpired/)
+})
+
+for (const outcome of ['save', 'conflict', 'denied']) {
+  for (const name of ['inventory_owner', 'service']) {
+    test(`Shift+Tab to ${name} keeps the input and focus after ${outcome}`, async t => {
+      const ui = setup(t, [record])
+      const put = Promise.withResolvers()
+      ui.put = () => put.promise
+      await ui.render('/inventory')
+      await click(details)
+      const field = find('[name=' + name + ']')
+      field.value = 'Draft'
+      find(submitDetails).focus()
+      await click(submitDetails)
+      field.focus()
+      assert.equal(field.readOnly, true)
+      const certificate = { ...record, version: 2, [name]: 'Confirmed' }
+      ui.certificates = [certificate]
+      await act(async () => {
+        if (outcome === 'save') put.resolve({ data: { certificate } })
+        else put.reject({ response: { status: outcome === 'denied' ? 403 : 409, data: { certificate } } })
+      })
+      assert.ok(document.activeElement === field && field.isConnected)
+      assert.equal(field.readOnly, false)
+      assert.equal(field.value, outcome === 'denied' ? 'Draft' : 'Confirmed')
+    })
+  }
+}
+
+for (const [outcome, bottom] of [['save', 680], ['denied', 660], ['conflict', 720], ['rival', 855]]) {
+  test(`dialog scrolls only far enough to reveal focused Close after ${outcome}`, async t => {
+    const ui = setup(t, [record], 'admin', 320)
+    const put = Promise.withResolvers()
+    ui.put = () => put.promise
+    await ui.render('/inventory')
+    await click(details)
+    find(submitDetails).focus()
+    await click(submitDetails)
+    const dialog = find('dialog')
+    const close = [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Close')
+    close.focus()
+    // Synthetic geometry from the 320 x 640 browser review. Happy DOM has no layout.
+    dialog.scrollTop = 100
+    t.mock.method(dialog, 'getBoundingClientRect', () => ({ top: 16, bottom: 624 }))
+    t.mock.method(close, 'getBoundingClientRect', () => {
+      const edge = (outcome === 'rival' && !find('dialog form [role=alert]') ? 680 : bottom) - (dialog.scrollTop - 100)
+      return { top: edge - 44, bottom: edge }
+    })
+    const certificate = { ...record, version: 2 }
+    ui.certificates = [{ ...certificate, version: outcome === 'rival' ? 3 : 2 }]
+    await act(async () => {
+      if (outcome === 'denied' || outcome === 'conflict') {
+        put.reject({ response: { status: outcome === 'denied' ? 403 : 409, data: { certificate } } })
+      } else put.resolve({ data: { certificate } })
+    })
+    assert.ok(document.activeElement === close)
+    assert.equal(close.getBoundingClientRect().bottom, 616)
+  })
+}
+
+for (const conflict of [false, true]) {
+  test(`a draft stays editable while the read after ${conflict ? 'conflict' : 'save'} gates the next PUT`, async t => {
+    const ui = setup(t, [record])
+    const read = Promise.withResolvers()
+    const writes = []
+    const current = { ...record, version: 2 }
+    ui.put = (_, body) => {
+      writes.push(body)
+      if (writes.length > 1) throw { response: { status: 500, data: { error: 'Save failed.' } } }
+      ui.get = () => read.promise
+      if (conflict) throw { response: { status: 409, data: { certificate: current } } }
+      return { data: { certificate: current } }
+    }
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    const field = find('[name=service]')
+    field.focus()
+    assert.equal(field.readOnly, false)
+    await enterText('[name=service]', 'Later draft')
+    assert.match(find('#save-check').textContent, /keep editing/)
+    assert.match(find('dialog form').textContent, /Later edits are unsaved until you select Save details again\. Close discards edits\./)
+    if (!conflict) assert.match(find('dialog [role=status]').textContent, /Inventory details saved\. Record ID source\./)
+    await click(submitDetails)
+    assert.equal(writes.length, 1)
+    await act(async () => read.resolve(pageOf([{ ...current, status: 'expired' }])))
+    assert.equal(field.value, 'Later draft')
+    assert.match(find('dialog').textContent, /Statusexpired/)
+    assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+
+    const verify = Promise.withResolvers()
+    ui.get = () => verify.promise
+    await click(submitDetails)
+    assert.equal(writes[1].service, 'Later draft')
+    assert.equal(writes[1].version, 2)
+    assert.match(find('dialog').textContent, /Statusexpired.*Save failed/)
+    await click(submitDetails)
+    await act(async () => verify.reject(new Error('Offline')))
+    assert.equal(find('#save-check').textContent, 'Refresh before saving further changes.')
+    assert.match(find('dialog [role=alert]').textContent, /Save failed\. Record ID source\./)
+    assert.doesNotMatch(find('dialog').textContent, /Your draft is still here/i)
+    await click(submitDetails)
+    assert.equal(writes.length, 2)
+    ui.get = () => pageOf([{ ...current, status: 'revoked' }])
+    await click('dialog [role=alert] button')
+    assert.match(find('dialog').textContent, /Statusrevoked/)
+    const alert = find('dialog [role=alert]').textContent
+    assert.match(alert, /Save failed\. Record ID source\.Drafts are kept until you discard them or close this dialog\. Check the server record before retrying\./)
+    assert.doesNotMatch(alert, /were not saved|details saved|Review the current values/)
+    assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+    assert.equal(field.value, 'Later draft')
+    assert.equal(writes.length, 2)
+    assert.ok(document.activeElement === find('dialog [role=alert]'))
+  })
+}
+
+test('ambiguous PUT checks the server without replaying and protects a newer version', async t => {
+  const ui = setup(t, [record])
+  let writes = 0
+  ui.put = () => {
+    writes++
+    ui.certificates = [{ ...record, version: 2, inventory_owner: 'New team', service: 'Server edit' }]
+    throw new Error('Connection lost')
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await enterText('[name=service]', 'Local draft')
+  await click(submitDetails)
+  assert.equal(find('[name=service]').value, 'Local draft')
+  assert.match(find('dialog form [role=alert]').textContent, /Server edit/)
+  const notice = /Could not confirm the save\. Record ID source\.Drafts are kept until you discard them or close this dialog\. Check the server record before retrying\./
+  assert.match(find('dialog').textContent, notice)
+  assert.doesNotMatch(find('dialog').textContent, /were not saved|Inventory details saved/)
+  await click(submitDetails)
+  assert.equal(writes, 1)
+  await click('dialog form button[type=button]')
+  assert.equal(find('[name=service]').value, 'Server edit')
+  assert.equal(find('[name=inventory_owner]').value, 'New team')
+  assert.match(find('dialog [role=alert]').textContent, notice)
+  assert.doesNotMatch(find('dialog').textContent, /Your draft is still|were not saved|Inventory details saved/)
+  assert.equal(writes, 1)
+  assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+  assert.equal(ui.inventoryReads, 2)
+})
+
+test('stale GET keeps saving blocked until retry confirms the version and preserves the focused draft', async t => {
+  const ui = setup(t, [record])
+  const saved = { ...record, inventory_owner: 'Team Saved', service: 'Mail', version: 2 }
+  let writes = 0
+  ui.put = () => {
+    writes++
+    return { data: { certificate: saved } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await click(submitDetails)
+  assert.match(find('dialog [role=alert]').textContent, /out of date/)
+  await escapeDetails()
+  await click(details)
+  assert.match(find('dialog [role=alert]').textContent, /out of date/)
+  assert.equal(find('[name=inventory_owner]').value, 'Team Saved')
+  assert.equal(find('[name=service]').value, 'Mail')
+  assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'true')
+  await enterText('[name=service]', 'Later draft')
+  await click(submitDetails)
+  const read = Promise.withResolvers()
+  ui.get = () => read.promise
+  await click('dialog [role=alert] button')
+  const field = find('[name=service]')
+  field.focus()
+  const dialog = find('dialog')
+  dialog.scrollTop = 100
+  t.mock.method(dialog, 'getBoundingClientRect', () => ({ top: 16, bottom: 624 }))
+  t.mock.method(field, 'getBoundingClientRect', () => ({ top: 110 - dialog.scrollTop, bottom: 154 - dialog.scrollTop }))
+  await act(async () => read.resolve(pageOf([{ ...saved, status: 'expired' }])))
+  assert.ok(document.activeElement === field)
+  assert.equal(field.getBoundingClientRect().top, 24)
+  assert.equal(field.value, 'Later draft')
+  assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+  assert.equal(writes, 1)
+  assert.equal(ui.inventoryReads, 3)
+})
+
+test('opening another record retires only the previous detail error without a request or focus loss', async t => {
+  const ui = setup(t, [record])
+  const other = { ...record, id: 'other', service: 'Batch' }
+  let writes = 0
+  let detailReads = 0
+  ui.put = () => {
+    writes++
+    ui.get = () => pageOf([other])
+    return { data: { certificate: { ...record, version: 2, service: 'Mail', unmatched_filters: ['service'] } } }
+  }
+  ui.detail = async () => { detailReads++; throw { response: { status: 503 } } }
+  await ui.render('/inventory')
+  await filterBy('details input', 'Batch')
+  await click(details)
+  await enterText('[name=service]', 'Mail')
+  await click(submitDetails)
+  await escapeDetails()
+  assert.match(find('.error-panel').textContent, /Inventory loaded, but the record could not be refreshed/)
+  const reads = ui.inventoryReads
+  const opener = find('#inventory-details-other')
+  opener.focus()
+  await click('#inventory-details-other')
+  assert.equal(find('.error-panel'), null)
+  assert.equal(find('dialog [role=alert]'), null)
+  await escapeDetails()
+  assert.ok(document.activeElement === opener)
+  assert.equal(find('.error-panel'), null)
+  assert.equal(find('details input').value, 'Batch')
+  assert.deepEqual([ui.inventoryReads, detailReads, writes], [reads, 1, 1])
+  ui.get = async () => { throw new Error('Offline') }
+  await filterBy('details input', 'New')
+  assert.match(find('.error-panel').textContent, /Could not load the certificate inventory/)
+})
+
+for (const [key, selector, limit] of [
+  ['q', '#search', 1024],
+  ['service', 'details input', 256],
+  ['owner', 'details label:nth-child(2) input', 256],
+]) {
+  test(`${key} keeps full Unicode input and queries only within ${limit} code points`, async t => {
+    const ui = setup(t, [], 'viewer')
+    const requests = []
+    ui.get = (_, params) => { requests.push(params); return pageOf([]) }
+    await ui.render('/inventory')
+    const field = find(selector)
+    assert.equal(field.hasAttribute('maxlength'), false)
+    field.focus()
+    const exact = '😀'.repeat(limit)
+    await enterText(selector, exact)
+    assert.equal(requests.at(-1)[key], exact)
+    const before = requests.length
+    const excess = '😀'.repeat(limit / 2) + '🚀' + '😀'.repeat(limit / 2)
+    await enterText(selector, excess)
+    assert.equal(field.value, excess)
+    assert.ok(document.activeElement === field)
+    assert.equal(field.getAttribute('aria-invalid'), 'true')
+    assert.match(find('#filter-error').textContent, new RegExp(limit + ' Unicode code points'))
+    assert.equal(find('.loading-area, .error-panel, .empty-state'), null)
+    assert.equal(requests.length, before)
+    const corrected = excess.slice(2)
+    await enterText(selector, corrected)
+    assert.equal(requests.length, before + 1)
+    assert.equal(requests.at(-1)[key], corrected)
+    assert.equal(find('#filter-error'), null)
+    await enterText(selector, 'a'.repeat(limit + 1))
+    assert.equal(requests.length, before + 1)
+    await click('.inventory-filters .clear-filters')
+    assert.equal(requests.at(-1)[key], '')
+    assert.equal(find('#filter-error'), null)
+  })
+}
+
+for (const name of ['inventory_owner', 'service']) {
+  test(`${name} preserves stored astral text and validates a middle edit without truncating or writing excess`, async t => {
+    const original = { ...record, inventory_owner: '😀'.repeat(256), service: '🚀'.repeat(256) }
+    const ui = setup(t, [original])
+    const writes = []
+    ui.put = (_, body) => {
+      writes.push(body)
+      const certificate = { ...original, ...body, version: body.version + 1 }
+      ui.certificates = [certificate]
+      return { data: { certificate } }
+    }
+    await ui.render('/inventory')
+    await click(details)
+    const selector = '[name=' + name + ']'
+    const field = find(selector)
+    assert.equal(field.hasAttribute('maxlength'), false)
+    assert.equal(field.value, original[name])
+    await enterText(selector, '😀'.repeat(129))
+    await click(submitDetails)
+    assert.equal(writes[0][name], '😀'.repeat(129))
+    const other = name === 'service' ? 'inventory_owner' : 'service'
+    assert.equal(writes[0][other], original[other])
+    const pasted = '😀'.repeat(64) + '🚀'.repeat(128) + '😀'.repeat(65)
+    await enterText(selector, pasted)
+    assert.equal(field.value, pasted)
+    assert.equal(field.getAttribute('aria-invalid'), 'true')
+    assert.match(find('#metadata-error').textContent, /256 Unicode code points/)
+    await click(submitDetails)
+    assert.ok(document.activeElement === field)
+    assert.equal(writes.length, 1)
+    const corrected = pasted.slice(0, 128) + pasted.slice(130)
+    await enterText(selector, corrected)
+    assert.equal(find('#metadata-error'), null)
+    await click(submitDetails)
+    assert.equal(writes.length, 2)
+    assert.equal(writes[1][name], corrected)
+    assert.equal(writes[1][other], original[other])
+    await escapeDetails()
+    await click(details)
+    assert.equal(find(selector).value, corrected)
+  })
+}
+
+for (const [label, selector] of [
+  ['Search', '#search'],
+  ['Service', 'details input'],
+  ['Owner', 'details label:nth-child(2) input'],
+]) {
+  test(`${label} rejects an invisible BOM without a GET and Clear filters restores Inventory`, async t => {
+    const ui = setup(t, [record], 'viewer')
+    await ui.render('/inventory')
+    find('details').open = true
+    await enterText(selector, '\uFEFF')
+    find('details').open = false
+    const alert = find('#filter-error')
+    assert.equal(alert.closest('details'), null)
+    assert.ok(alert.textContent.includes(label))
+    assert.match(alert.textContent, /invisible character \(U\+FEFF\).*Clear filters/)
+    assert.equal(find(selector).getAttribute('aria-invalid'), 'true')
+    assert.equal(find('.empty-state, .loading-area, .error-panel'), null)
+    assert.equal(ui.inventoryReads, 1)
+    const clear = '.inventory-filters .clear-filters'
+    assert.equal(find(clear).disabled, false)
+    await click(clear)
+    assert.equal(ui.inventoryReads, 2)
+    assert.equal(find(selector).value, '')
+    assert.equal(find('#filter-error'), null)
+    assert.equal(find(clear).disabled, true)
+    assert.ok(find('#inventory-details-source'))
+    assert.ok(document.activeElement === find('#search'))
+  })
+}
+
+test('days left uses elapsed time across midnight with either the local clock or a server interval', t => {
+  const { formatDaysLeft } = load('lib/utils.ts')
+  const expiry = '2026-12-23T23:50:00+01:00'
+  const midnightRead = Date.parse('2026-12-24T00:30:00+01:00')
+  const day = 86_400_000
+  let now
+  t.mock.method(Date, 'now', () => now)
+  for (const [remaining, expected] of [
+    [day, '1 day'],
+    [day - 1, 'Under 1 day'],
+    [1, 'Under 1 day'],
+    [0, 'Expired under 1 day ago'],
+    [Date.parse(expiry) - midnightRead, 'Expired under 1 day ago'],
+    [1 - day, 'Expired under 1 day ago'],
+    [-day, 'Expired 1 day ago'],
+  ]) {
+    now = Date.parse(expiry) - remaining
+    assert.equal(formatDaysLeft(expiry), expected)
+    now += 3 * day
+    assert.equal(formatDaysLeft(expiry, remaining), expected)
+  }
+})
+
+for (const legacy of [false, true]) {
+  test(`expiry stays fixed through Details until reread (${legacy ? 'legacy response' : 'server snapshot'})`, async t => {
+    const expiry = Date.parse(server.not_after)
+    let clock = expiry + (legacy ? -100 : 86_400_000)
+    t.mock.method(Date, 'now', () => clock)
+    const active = legacy ? server : { ...server, expiry_ms: 100 }
+    const ui = setup(t, [active])
+    await ui.render('/inventory')
+    clock = expiry + 2 * 86_400_000
+    find(details).focus()
+    await click(details)
+    assert.match(find('dialog').textContent, /StatusActive/)
+    assert.equal(find('td[data-label="Days left"]').textContent, 'Under 1 day')
+    assert.ok(find(revoke))
+    assert.ok(find('tbody a'))
+    assert.equal(find(archive), null)
+    await escapeDetails()
+    assert.ok(document.activeElement === find(details))
+    assert.equal(ui.inventoryReads, 1)
+    if (!legacy) clock = expiry - 86_400_000
+    ui.certificates = [{ ...server, status: 'expired', expiry_ms: legacy ? undefined : 0 }]
+    await click('thead button')
+    await click(details)
+    assert.match(find('dialog').textContent, /Statusexpired/i)
+    assert.equal(find('td[data-label="Days left"]').textContent, legacy ? 'Expired 2 days ago' : 'Expired under 1 day ago')
+    assert.ok(find(archive))
+    assert.equal(find(revoke), null)
+    assert.equal(find('tbody a'), null)
+    assert.equal(ui.inventoryReads, 2)
+    assert.deepEqual(ui.posts, [])
+  })
+}
+
+for (const role of ['admin', 'viewer']) {
+  test(`${role} archive actions use the server interval for unverified and revoked records`, async t => {
+    const ui = setup(t, [
+      { ...server, id: 'past', status: 'unverified', expiry_ms: -1 },
+      { ...server, id: 'future', status: 'unverified', expiry_ms: 123 },
+      { ...server, id: 'revoked', status: 'revoked', expiry_ms: 123 },
+    ], role)
+    await ui.render('/inventory')
+    assert.equal(!!find('#inventory-archive-past'), role === 'admin')
+    assert.equal(find('#inventory-archive-future'), null)
+    assert.equal(!!find('#inventory-archive-revoked'), role === 'admin')
+    assert.equal(find(revoke), null)
+    assert.equal(find('tbody a'), null)
+    assert.deepEqual(ui.posts, [])
+  })
+}
+
+for (const [name, label] of [['inventory_owner', 'Owner'], ['service', 'Service']]) {
+  test(`${label} rejects U+FEFF without a PUT and keeps both draft fields until corrected`, async t => {
+    const ui = setup(t, [record], 'admin', 320)
+    const writes = []
+    ui.put = (_, body) => {
+      writes.push(body)
+      const certificate = { ...record, ...body, version: 2 }
+      ui.certificates = [certificate]
+      return { data: { certificate } }
+    }
+    await ui.render('/inventory')
+    await click(details)
+    const selector = '[name=' + name + ']'
+    const other = name === 'service' ? 'inventory_owner' : 'service'
+    await enterText('[name=' + other + ']', 'Other draft')
+    for (const value of ['\uFEFF', 'Team\uFEFFAurora']) {
+      await enterText(selector, value)
+      find(submitDetails).focus()
+      await click(submitDetails)
+      const field = find(selector)
+      assert.ok(document.activeElement === field)
+      assert.equal(field.value, value)
+      assert.equal(find('[name=' + other + ']').value, 'Other draft')
+      assert.equal(field.getAttribute('aria-invalid'), 'true')
+      assert.equal(field.getAttribute('aria-describedby'), 'metadata-error')
+      assert.equal(find('#metadata-error').textContent, `${label} contains an invisible character (U+FEFF). Remove it before saving.`)
+      assert.equal(writes.length, 0)
+      assert.equal(ui.inventoryReads, 1)
+    }
+    await enterText(selector, 'Team\u200DAurora😀')
+    assert.equal(find('#metadata-error'), null)
+    await click(submitDetails)
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0][name], 'Team\u200DAurora😀')
+    assert.equal(writes[0][other], 'Other draft')
+  })
+}
+
+test('stale versions stay blocked across other saves, filters and failed reads until a fresh GET', async t => {
+  const other = { ...record, id: 'other' }
+  const ui = setup(t, [record, other])
+  const writes = []
+  const saved = { ...record, version: 2, inventory_owner: 'Saved' }
+  ui.put = (path, body) => {
+    writes.push([path, body.version])
+    const current = path.includes('/other/') ? other : record
+    const certificate = { ...current, ...body, version: body.version + 1 }
+    if (current === other) ui.certificates = [record, certificate]
+    return { data: { certificate } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await enterText('[name=inventory_owner]', 'Saved')
+  await click(submitDetails)
+  await escapeDetails()
+  await click('#inventory-details-other')
+  assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+  await click(submitDetails)
+  assert.match(find('dialog [role=status]').textContent, /saved.*ID other/)
+  await escapeDetails()
+  ui.get = async () => { throw new Error('Offline') }
+  await filterBy('#search', 'service')
+  assert.ok(find('.error-panel'))
+  ui.get = () => pageOf([record])
+  await filterBy('#search', 'example')
+  await click(details)
+  assert.equal(find('[name=inventory_owner]').value, 'Saved')
+  await click(submitDetails)
+  ui.get = async () => { throw new Error('Offline') }
+  await click('dialog [role=alert] button')
+  await click(submitDetails)
+  assert.equal(writes.length, 2)
+  ui.get = () => pageOf([saved])
+  await click('dialog [role=alert] button')
+  assert.equal(writes.length, 2)
+  assert.equal(find(submitDetails).getAttribute('aria-disabled'), 'false')
+  await click(submitDetails)
+  assert.deepEqual(writes, [['/api/certs/source/metadata', 1], ['/api/certs/other/metadata', 1], ['/api/certs/source/metadata', 2]])
+})
+
+for (const version of [1, 3]) {
+  test(`PUT returning version ${version} instead of 2 requires verification and keeps the draft`, async t => {
+    const ui = setup(t, [record])
+    let writes = 0
+    ui.put = () => {
+      writes++
+      return { data: { certificate: { ...record, version, service: 'Untrusted' } } }
+    }
+    await ui.render('/inventory')
+    await click(details)
+    await enterText('[name=service]', 'Draft')
+    await click(submitDetails)
+    assert.match(find('dialog [role=alert]').textContent, /Could not verify the returned record.*ID source/)
+    assert.doesNotMatch(find('dialog').textContent, /Inventory details saved|Untrusted/)
+    assert.equal(find('[name=service]').value, 'Draft')
+    assert.deepEqual([writes, ui.inventoryReads], [1, 2])
+  })
+}
+
+for (const name of ['inventory_owner', 'service']) {
+  test(`Enter from ${name} keeps the invalid field and its error inside the dialog`, async t => {
+    const ui = setup(t, [record])
+    let writes = 0
+    ui.put = () => { writes++ }
+    await ui.render('/inventory')
+    await click(details)
+    const selector = '[name=' + name + ']'
+    const field = find(selector)
+    const dialog = find('dialog')
+    field.focus()
+    await enterText(selector, 'Team\uFEFFAurora')
+    const error = find('#metadata-error')
+    let bottom
+    let start
+    const rect = (top, height) => ({ top: top - dialog.scrollTop, bottom: top + height - dialog.scrollTop })
+    t.mock.method(dialog, 'getBoundingClientRect', () => ({ top: 16, bottom }))
+    t.mock.method(field, 'getBoundingClientRect', () => rect(start - (name === 'service' ? 52 : 136), 44))
+    t.mock.method(error, 'getBoundingClientRect', () => rect(start, 60))
+    for ([bottom, start] of [[624, 643], [828, 872], [752, 764]]) {
+      dialog.scrollTop = 0
+      await act(async () => {
+        field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        // Happy DOM needs an explicit implicit submission for Enter.
+        field.form.requestSubmit()
+      })
+      assert.ok(document.activeElement === field)
+      assert.ok(field.getBoundingClientRect().top >= 24)
+      assert.ok(error.getBoundingClientRect().bottom <= bottom - 8)
+      assert.equal(field.value, 'Team\uFEFFAurora')
+      assert.equal(writes, 0)
+    }
+  })
+}
+
+test('a session switch rejects the original editor on Enter and only a fresh B form saves', async t => {
+  const ui = setup(t, [record, { ...record, id: 'other' }], 'admin', 320)
+  const writes = []
+  ui.put = (_, body) => {
+    writes.push(body)
+    if (body.expected_admin_id !== 22) throw { response: { status: 412 } }
+    const certificate = { ...record, inventory_owner: body.inventory_owner, version: 2 }
+    ui.certificates = [certificate]
+    return { data: { certificate } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  const owner = find('[name=inventory_owner]')
+  owner.focus()
+  await enterText('[name=inventory_owner]', 'Draft A')
+  await act(async () => owner.form.requestSubmit())
+  const alert = find('dialog [role=alert]')
+  assert.match(alert.textContent, /Account changed.*Reload Inventory/)
+  assert.ok(document.activeElement === alert)
+  assert.doesNotMatch(find('dialog').textContent, /details saved|Another administrator|Try again/)
+  assert.equal(find(submitDetails), null)
+  assert.equal(ui.inventoryReads, 1)
+  assert.deepEqual(writes.map(body => body.expected_admin_id), [11])
+  await escapeDetails()
+  for (const selector of [details, '#inventory-details-other']) {
+    assert.match(find('[role=alert]').textContent, /Account changed/)
+    const opener = find(selector)
+    opener.focus()
+    await click(selector)
+    assert.match(find('dialog [role=alert]').textContent, /Account changed.*Reload Inventory/)
+    assert.equal(find('dialog form'), null)
+    await escapeDetails()
+    assert.ok(document.activeElement === opener)
+  }
+  assert.deepEqual([writes.length, ui.inventoryReads], [1, 1])
+  ui.admin = { id: 22, role: 'admin' }
+  await ui.render('/inventory', { reusePage: true })
+  await click(details)
+  assert.equal(find('[name=inventory_owner]').value, record.inventory_owner)
+  await enterText('[name=inventory_owner]', 'Team B')
+  await click(submitDetails)
+  assert.match(find('dialog [role=status]').textContent, /details saved/)
+  assert.deepEqual(writes.map(body => [body.expected_admin_id, body.inventory_owner]), [[11, 'Draft A'], [22, 'Team B']])
+})
+
+for (const role of ['admin', 'viewer']) {
+  test('a change in the open tab to another ' + role + ' retires the original draft without a request', async t => {
+    const ui = setup(t, [record])
+    let writes = 0
+    ui.put = () => { writes++ }
+    await ui.render('/inventory')
+    await click(details)
+    await enterText('[name=service]', 'Draft A')
+    ui.admin = { id: 22, role }
+    await ui.render('/inventory', { reusePage: true })
+    assert.match(find('dialog [role=alert]').textContent, /Account changed.*Reload Inventory/)
+    assert.equal(find('dialog form'), null)
+    assert.deepEqual([writes, ui.inventoryReads], [0, 1])
+  })
+}
+
+for (const moveToClose of [false, true]) {
+  test('412 removes Save and ' + (moveToClose ? 'preserves Close focus' : 'focuses the warning'), async t => {
+    const ui = setup(t, [record])
+    const pending = Promise.withResolvers()
+    ui.put = () => pending.promise
+    await ui.render('/inventory')
+    await click(details)
+    find(submitDetails).focus()
+    await click(submitDetails)
+    const close = find('dialog button[aria-label="Close dialog"]')
+    if (moveToClose) close.focus()
+    await act(async () => pending.reject({ response: { status: 412 } }))
+    assert.equal(find(submitDetails), null)
+    assert.ok(document.activeElement === (moveToClose ? close : find('dialog [role=alert]')))
+    await escapeDetails()
+    assert.ok(document.activeElement === find(details))
+    assert.equal(ui.inventoryReads, 1)
+  })
+}
+
+test('retry after a list failure also reads the missing record without repeating the save', async t => {
+  const ui = setup(t, [record])
+  const saved = { ...record, version: 2, service: 'Mail' }
+  let writes = 0
+  const reads = []
+  ui.put = () => {
+    writes++
+    ui.offline = true
+    return { data: { certificate: saved } }
+  }
+  const detail = Promise.withResolvers()
+  ui.detail = path => { reads.push(path); return detail.promise }
+  await ui.render('/inventory')
+  await filterBy('details input', 'Web')
+  await click(details)
+  await enterText('[name=service]', 'Mail')
+  await click(submitDetails)
+  assert.equal(find('#refresh-error').textContent, 'Could not refresh Inventory. Try again refreshes Inventory without saving again.')
+  const before = ui.inventoryReads
+  ui.offline = false
+  ui.certificates = []
+  await click('dialog [role=alert] button')
+  assert.deepEqual(reads, ['/api/certs/source'])
+  assert.equal(find('#refresh-error').textContent, 'Refreshing Inventory…')
+  await act(async () => detail.resolve({ data: { certificate: saved } }))
+  assert.equal(ui.inventoryReads, before + 1)
+  assert.equal(writes, 1)
+  assert.equal(find('#refresh-error'), null)
+})
+
+for (const late of [false, true]) {
+  test(`Inventory becomes read-only after ${late ? 'a late' : 'an immediate'} 412 until the correct account loads`, async t => {
+    const ui = setup(t, [record, { ...csr, version: 0 },
+      { ...record, id: 'expired', status: 'expired', expiry_ms: -1 },
+      { ...record, id: 'revoked', status: 'revoked' }])
+    const pending = Promise.withResolvers()
+    ui.approve = true
+    ui.put = () => pending.promise
+    const actions = ['#inventory-renew-source', '#inventory-renew-device', '#inventory-revoke-source',
+      '#inventory-revoke-device', '#inventory-archive-expired', '#inventory-archive-revoked']
+    const checkActions = enabled => {
+      for (const selector of actions) assert.equal(!!find(selector), enabled, selector)
+    }
+    await ui.render('/inventory')
+    checkActions(true)
+    await click(details)
+    await click(submitDetails)
+    if (late) {
+      await escapeDetails()
+      await click('#inventory-details-device')
+      find('[name=service]').focus()
+    }
+    await act(async () => pending.reject({ response: { status: 412 } }))
+    checkActions(false)
+    if (late) assert.ok(document.activeElement === find('dialog [role=alert]'))
+    assert.match(find('dialog [role=alert]').textContent, /Account changed.*read-only.*Reload Inventory/)
+    assert.doesNotMatch(find('dialog').textContent, /Only administrators/)
+    assert.equal(find('dialog form'), null)
+    await escapeDetails()
+    for (const id of ['source', 'device', 'expired', 'revoked']) {
+      checkActions(false)
+      assert.match(find('[role=alert]').textContent, /Account changed.*read-only/)
+      await click('#inventory-details-' + id)
+      assert.match(find('dialog [role=alert]').textContent, /Account changed.*read-only/)
+      assert.doesNotMatch(find('dialog').textContent, /Only administrators/)
+      assert.equal(find('dialog form'), null)
+      await escapeDetails()
+    }
+    assert.equal(ui.prompt, undefined)
+    assert.deepEqual(ui.posts, [])
+    assert.equal(ui.inventoryReads, 1)
+    ui.admin = { id: 22, role: 'admin' }
+    await ui.render('/inventory', { reusePage: true })
+    checkActions(true)
+    assert.doesNotMatch(document.body.textContent, /Account changed/)
+    await click(details)
+    assert.ok(find(submitDetails))
+  })
+}
+
+for (const timing of ['before leaving', 'in Archive', 'after returning']) {
+  test(`412 received ${timing} protects the same auth object across Inventory remounts`, async t => {
+    const ui = setup(t, [record, { ...record, id: 'old', status: 'revoked' }])
+    const pending = Promise.withResolvers()
+    ui.put = () => pending.promise
+    const reject = () => act(async () => pending.reject({ response: { status: 412 } }))
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    await escapeDetails()
+    if (timing === 'before leaving') await reject()
+    await ui.render('/archive')
+    if (timing === 'in Archive') {
+      find('tbody button').focus()
+      await reject()
+      assert.ok(document.activeElement === find('[role=alert]'))
+    }
+    if (timing === 'after returning') {
+      assert.doesNotMatch(document.body.textContent, /Account changed/)
+      assert.match(find('tbody button').textContent, /Restore/)
+    } else {
+      assert.match(find('[role=alert]').textContent, /Account changed.*Restore to Inventory.*Reload/)
+      assert.equal(find('tbody button'), null)
+      await enterText('input[type=search]', 'service')
+      assert.ok(find('tbody').textContent.includes(record.cn))
+    }
+    await ui.render('/inventory', { reusePage: true })
+    if (timing === 'after returning') {
+      find(archive).focus()
+      await reject()
+      assert.ok(document.activeElement === find('[role=alert]'))
+    }
+    assert.match(find('[role=alert]').textContent, /Account changed.*read-only/)
+    assert.equal(find('tbody a, ' + revoke + ', ' + archive), null)
+    await click(details)
+    assert.equal(find('dialog form'), null)
+    assert.match(find('dialog [role=alert]').textContent, /Account changed/)
+    await escapeDetails()
+    assert.deepEqual([ui.inventoryReads, ui.archiveReads, ui.posts.length], [2, 1, 0])
+    ui.admin = { ...ui.admin }
+    await ui.render('/inventory', { reusePage: true })
+    assert.doesNotMatch(document.body.textContent, /Account changed/)
+    assert.ok(find(revoke) && find(archive))
+  })
+}
+
+for (const id of [11, 22]) {
+  test(`a late 412 ignores a newly loaded identity with ID ${id}`, async t => {
+    const ui = setup(t, [record])
+    const pending = Promise.withResolvers()
+    ui.put = () => pending.promise
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    await escapeDetails()
+    await ui.render('/archive')
+    ui.admin = { id, role: 'admin' }
+    await ui.render('/inventory', { reusePage: true })
+    await click(details)
+    const field = find('[name=service]')
+    field.focus()
+    await enterText('[name=service]', 'Fresh draft')
+    await act(async () => pending.reject({ response: { status: 412 } }))
+    assert.ok(document.activeElement === field)
+    assert.equal(field.value, 'Fresh draft')
+    assert.ok(find(submitDetails) && find(revoke))
+    assert.doesNotMatch(document.body.textContent, /Account changed/)
+    assert.equal(ui.inventoryReads, 2)
+  })
+}
+
+for (const target of [revoke, '#inventory-renew-source', details, '#search']) {
+  test(`late 412 after Escape handles keyboard focus on ${target}`, async t => {
+    const ui = setup(t, [record])
+    const pending = Promise.withResolvers()
+    ui.put = () => pending.promise
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    await escapeDetails()
+    const control = find(target)
+    control.focus()
+    assert.ok(document.activeElement === control)
+    await act(async () => pending.reject({ response: { status: 412 } }))
+    assert.ok(document.activeElement === (control.isConnected ? control : find('[role=alert]')))
+    assert.equal(ui.inventoryReads, 1)
+    assert.deepEqual(ui.posts, [])
+  })
+}
+
+for (const fresh of [false, true]) {
+  test(`late metadata 412 in Archive preserves search focus with a ${fresh ? 'fresh' : 'stale'} identity`, async t => {
+    const ui = setup(t, [record])
+    const pending = Promise.withResolvers()
+    ui.put = () => pending.promise
+    ui.approve = true
+    await ui.render('/inventory')
+    await click(details)
+    await click(submitDetails)
+    await escapeDetails()
+    if (fresh) ui.admin = { ...ui.admin }
+    ui.certificates = [{ ...record, archived_at: record.created_at, has_retained_certificate: true }]
+    await ui.render('/archive')
+    const search = find('input[type=search]')
+    search.focus()
+    await enterText('input[type=search]', 'service')
+    await act(async () => pending.reject({ response: { status: 412 } }))
+    assert.ok(document.activeElement === search)
+    assert.equal(search.value, 'service')
+    assert.match(find('tbody button').textContent, /Download certificate/)
+    assert.equal(!!find('[role=alert]'), !fresh)
+    assert.equal(!!find('tbody .record-action'), fresh)
+    assert.deepEqual([ui.inventoryReads, ui.archiveReads, ui.posts.length], [1, 1, 0])
+    if (!fresh) {
+      ui.admin = { id: 22, role: 'admin' }
+      await ui.render('/archive', { reusePage: true })
+    }
+    assert.equal(find('[role=alert]'), null)
+    await click('tbody .record-action')
+    assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/source/restore'])
+  })
+}
+
+for (const via of ['list', 'detail']) {
+  for (const newer of [false, true]) {
+    test(`archive conflict then 503 and restore via ${via} with ${newer ? 'newer' : 'same'} version keeps the draft`, async t => {
+      const original = { ...record, status: 'expired', expiry_ms: -1 }
+      const ui = setup(t, [via === 'detail' ? record : original])
+      const archived = { ...original, archived_at: record.created_at }
+      const restored = newer ? { ...original, version: 2, inventory_owner: 'Latest team' } : original
+      const writes = []
+      const reads = []
+      ui.put = (_, body) => {
+        writes.push(body)
+        ui.offline = true
+        throw { response: { status: 409, data: { certificate: archived } } }
+      }
+      await ui.render('/inventory')
+      if (via === 'detail') await filterBy('#status', 'active')
+      await click(details)
+      await enterText('[name=service]', 'Local draft')
+      await click(submitDetails)
+      const feedback = find('dialog [role=alert]')
+      assert.match(feedback.textContent, /not saved because this certificate was archived.*Could not refresh/)
+      assert.doesNotMatch(feedback.textContent, /This record is in Archive/)
+      const field = find('[name=service]')
+      assert.equal(field.value, 'Local draft')
+      assert.equal(field.readOnly, true)
+      assert.equal(find(submitDetails), null)
+      ui.offline = false
+      ui.certificates = via === 'list' ? [restored] : []
+      ui.detail = path => {
+        reads.push(path)
+        if (reads.length === 1) throw new Error('Offline')
+        return { data: { certificate: restored } }
+      }
+      if (via === 'detail') {
+        await click('dialog [role=alert] button')
+        assert.match(feedback.textContent, /record could not be refreshed.*won’t repeat the save/)
+        assert.doesNotMatch(feedback.textContent, /This record is in Archive/)
+        assert.equal(find(submitDetails), null)
+        assert.ok(document.activeElement === feedback.querySelector('button'))
+      }
+      await click('dialog [role=alert] button')
+      assert.deepEqual(reads, via === 'list' ? [] : ['/api/certs/source', '/api/certs/source'])
+      assert.ok(document.activeElement === feedback)
+      assert.match(feedback.textContent, /not saved because this certificate was archived.*back in Inventory/)
+      assert.doesNotMatch(feedback.textContent, /This record is in Archive|details saved/)
+      if (via === 'detail') assert.match(feedback.textContent, /no longer matches the active status filter/)
+      assert.ok(field === find('[name=service]'))
+      assert.equal(field.value, 'Local draft')
+      assert.equal(field.readOnly, false)
+      assert.equal(find(submitDetails).getAttribute('aria-disabled'), String(newer))
+      if (newer) {
+        assert.match(find('dialog form [role=alert]').textContent, /Latest team/)
+        await click(submitDetails)
+        await click('dialog form button[type=button]')
+        assert.equal(find('[name=inventory_owner]').value, 'Latest team')
+        assert.equal(field.value, restored.service)
+      }
+      assert.equal(writes.length, 1)
+      ui.put = (_, body) => {
+        writes.push(body)
+        ui.certificates = [{ ...restored, ...body, version: body.version + 1 }]
+        return { data: { certificate: ui.certificates[0] } }
+      }
+      await click(submitDetails)
+      assert.deepEqual(writes.map(body => body.version), [1, restored.version])
+      assert.equal(writes[1].service, newer ? restored.service : 'Local draft')
+    })
+  }
+}
+
+test('retry confirms a still archived record without losing the draft or moving focus from Close', async t => {
+  const original = { ...record, status: 'expired', expiry_ms: -1 }
+  const archived = { ...original, archived_at: record.created_at }
+  const ui = setup(t, [original])
+  const detail = Promise.withResolvers()
+  let writes = 0
+  ui.put = () => {
+    writes++
+    ui.offline = true
+    throw { response: { status: 409, data: { certificate: archived } } }
+  }
+  await ui.render('/inventory')
+  await click(details)
+  await enterText('[name=inventory_owner]', 'Unsaved team')
+  await click(submitDetails)
+  ui.offline = false
+  ui.certificates = []
+  ui.detail = () => detail.promise
+  await click('dialog [role=alert] button')
+  const close = find('dialog button[aria-label="Close dialog"]')
+  close.focus()
+  await act(async () => detail.resolve({ data: { certificate: archived } }))
+  assert.ok(document.activeElement === close)
+  assert.match(find('dialog [role=status]').textContent, /not saved because this certificate was archived.*This record is in Archive/)
+  const field = find('[name=inventory_owner]')
+  assert.equal(field.value, 'Unsaved team')
+  assert.equal(field.readOnly, true)
+  assert.equal(find(submitDetails), null)
+  await act(async () => field.form.requestSubmit())
+  assert.equal(writes, 1)
+  assert.equal(ui.inventoryReads, 3)
 })
