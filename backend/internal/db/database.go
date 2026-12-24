@@ -31,6 +31,7 @@ func (d *Database) certificateCommitted(cert *Certificate, event *AuditEvent) {
 }
 
 type Database struct {
+	directory string
 	// Optional nonblocking observer, set once before serving requests.
 	OnCertificate     func(CertificateEvent)
 	OnSSOAvailability func(SSOAvailability)
@@ -82,7 +83,7 @@ func openDatabase(dbPath string, bundledFingerprint *string) (*Database, error) 
 		}
 		return nil, fmt.Errorf("migrate Step UI database: %w", err)
 	}
-	return &Database{DB: db, SessionLifetime: time.Duration(policy.Hours) * time.Hour}, nil
+	return &Database{directory: dir, DB: db, SessionLifetime: time.Duration(policy.Hours) * time.Hour}, nil
 }
 
 func (d *Database) GetCASettings() (*CASettings, error) {

@@ -49,6 +49,15 @@ func (d *Database) createCertificateWithArtifact(cert *Certificate, artifact *Ce
 	}
 
 	err := d.DB.Transaction(func(tx *gorm.DB) error {
+		if operationID != "" {
+			// Serialize the collision check with other issuance and repair commits.
+			if err := tx.Exec("UPDATE operations SET id=id WHERE id=?", operationID).Error; err != nil {
+				return err
+			}
+			if err := CheckSerial(tx, cert.Serial, "", operationID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(cert).Error; err != nil {
 			return err
 		}

@@ -100,6 +100,7 @@ var auditActions = map[string]struct{ operation, result string }{
 	"oidc.verification_recovered":   {"session", "success"},
 	"oidc.role_changed":             {"session", "success"},
 	"oidc.session_ended":            {"session", "success"},
+	"reconciled":                    {"reconcile", "success"},
 	"issued":                        {"issue", "success"},
 	"issue_failed":                  {"issue", "failure"},
 	"signed_csr":                    {"sign", "success"},
@@ -180,6 +181,9 @@ func publicAuditEntry(event db.AuditEvent) auditEntry {
 		}
 	}
 	switch event.Action {
+	case "reconciled":
+		reason, _, _ := strings.Cut(event.Details, " ")
+		entry.Reason = map[string]string{"storage_failure": "Administrator reported a storage failure", "audit_failure": "Administrator reported an audit failure", "interrupted_write": "Administrator reported an interrupted write"}[reason]
 	case "admin.logout", "oidc.sessions_revoked", "oidc.access_revoked", "oidc.groups_unconfirmed", "oidc.session_ended", "oidc.role_changed":
 		if event.TargetUserID != 0 {
 			entry.TargetUserID = uint64(event.TargetUserID)

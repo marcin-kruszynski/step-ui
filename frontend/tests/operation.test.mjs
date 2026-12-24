@@ -37,3 +37,12 @@ test('only an explicit refusal unlocks oversized requests and a later read can a
   const delivery = { key: 'A', state: 'delivery_failed', serial: '123' }
   assert.equal(mergeStatus(delivery, { ...delivery, certificate_id: 'record' }).certificate_id, 'record')
 })
+
+test('a known serial conflict survives late results even when the lookup key is an alias', () => {
+  const conflict = mergeStatus({ key: 'alias', state: 'processing' },
+    { key: 'original', serial: '123', state: 'completed', serial_conflict: true })
+  assert.equal(conflict.state, 'unknown')
+  for (const state of ['delivery_failed', 'completed', 'rejected', 'signed', 'inventory_failed']) {
+    assert.equal(mergeStatus(conflict, { key: 'alias', state, serial: '123' }), conflict)
+  }
+})

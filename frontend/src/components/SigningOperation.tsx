@@ -3,14 +3,24 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import axios from 'axios'
+import { toast } from 'react-hot-toast'
 import { useAuth } from '@/contexts/AuthContext'
 import { certificateApi } from '@/lib/api'
 import { type Operation, mergeStatus, operationFailure, operationHeaders, operationSlot, unresolved } from '@/lib/operation'
 
+function recognizedOperation(operation: Operation) {
+  return typeof operation.key === 'string' && operation.key.length > 0 &&
+    ['processing', 'unknown', 'rejected', 'signed', 'inventory_failed', 'delivery_failed', 'completed'].includes(operation.state)
+}
+
 export function useSigningOperation(form: string, discardFiles?: () => void) {
   const discard = useEffectEvent(() => discardFiles?.())
   // The lookup key may be an alias of the operation number returned by the API.
-  const lookup = useRef<{ slot: string, key: string } | null>(null)
+  const lookup = useRef<{
+    slot: string, key: string, conflict?: boolean, successToast?: string
+    original?: string
+    settledRead?: number
+  } | null>(null)
   const { admin, verifySigning, watchSigning } = useAuth()
   useLayoutEffect(watchSigning, [watchSigning])
   const scope = admin?.operation_scope
@@ -37,6 +47,7 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
   const check = useCallback(async (key: string) => {
     if (!session) return
     const version = generation.current
+    const target = lookup.current
     const read = ++reading.current
     const current = () => version === generation.current && read === reading.current
     setChecking(true)
@@ -44,8 +55,23 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
     try {
       if (!await verify() || !current()) return
       const result = await certificateApi.operationStatus(operationHeaders(key, session))
-      if (!result?.state || !result.key) throw new Error('Missing status')
-      if (current()) setOperation(old => old && mergeStatus(old, result))
+      if (!result || !recognizedOperation(result)) throw new Error('Missing status')
+      if (!target || target !== lookup.current || version !== generation.current) return
+      // POST completion invalidates its outstanding read. Only that read's
+      // conflict may cross the boundary, and only until another read starts.
+      if (!current()) {
+        if (!result.serial_conflict || target.settledRead !== read || reading.current !== read + 1) return
+        // Without a confirmed original the local key may be an alias. The GET
+        // sent under that key and session can establish the original.
+        if (target.original ? result.key !== target.original : key !== target.key) return
+      }
+      target.original ??= result.key
+      if (result.serial_conflict) {
+        target.conflict = true
+        if (target.successToast) toast.remove(target.successToast)
+        target.successToast = undefined
+      }
+      setOperation(old => old && mergeStatus(old, result))
     } catch {
       if (current()) {
         setOperation(old => old && mergeStatus(old))
@@ -83,7 +109,7 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       const key = window.sessionStorage.getItem(slot)
       if (!key || previous?.slot !== slot || previous.key !== key) resetResult()
       if (key) {
-        lookup.current = { slot, key }
+        lookup.current ??= { slot, key }
         busy.current = dispatched.current === key
         setOperation(old => old ?? { key, state: 'unknown' })
         void check(key)
@@ -132,8 +158,15 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       lookup.current = { slot, key }
       dispatched.current = key
       setOperation({ key, state: 'processing' })
-      function finish(result: Operation) {
+      function finish(result: Operation, original?: string) {
         if (dispatched.current !== key) return false
+        if (lookup.current) {
+          lookup.current.settledRead = result.state === 'rejected' ? undefined : reading.current
+          // The local fallback in an uncertain result is only a lookup key.
+          lookup.current.original ??= original
+          if (lookup.current.original) result = { ...result, key: lookup.current.original }
+          if (result.serial_conflict) lookup.current.conflict = true
+        }
         dispatched.current = null
         setNewRequest(false)
         busy.current = false
@@ -145,23 +178,31 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       }
       return {
         headers: operationHeaders(key, session),
-        success(response: { operation?: Operation, certificate?: { serial: string, id: string } }) {
-          if (response.operation) {
-            finish(response.operation)
+        success(response: { operation?: Operation, certificate?: { serial: string, id: string } }, message: string) {
+          if (response?.operation && recognizedOperation(response.operation)) {
+            finish(response.operation, response.operation.key)
             return false
           }
-          if (!response.certificate?.id) {
+          if (response?.operation || !response?.certificate?.id) {
             finish({ key, state: 'unknown' })
             return false
           }
-          return finish({ key, state: 'completed', serial: response.certificate.serial, certificate_id: response.certificate.id })
+          if (!finish({ key, state: 'completed', serial: response.certificate.serial, certificate_id: response.certificate.id }, key)) return false
+          if (lookup.current && !lookup.current.conflict) lookup.current.successToast = toast.success(message)
+          return true
         },
         failure(error: unknown) {
-          const result = operationFailure(key, axios.isAxiosError(error) ? error.response : undefined)
-          if (result.state === 'rejected' && dispatched.current === key) {
+          const response = axios.isAxiosError(error) ? error.response : undefined
+          const result = operationFailure(key, response)
+          if (result.state === 'rejected' && dispatched.current === key && !lookup.current?.conflict) {
             try { window.sessionStorage.removeItem(storageKey) } catch { /* Keep the refusal visible here. */ }
           }
-          return finish(result) && result.state
+          // Replays carry operation metadata. Direct signing failures belong
+          // to this submission even when the returned leaf is unverified.
+          const direct = result.state === 'inventory_failed' || result.state === 'delivery_failed' ||
+            (response?.data?.code === 'unknown' && response.headers?.['x-step-operation'] === 'unknown' &&
+              typeof result.serial === 'string' && result.serial.length > 0)
+          return finish(result, direct ? key : undefined) && !lookup.current?.conflict && result.state
         },
       }
     } catch {
@@ -197,21 +238,25 @@ export function SigningStatus({ flow, kind, filesOpen = false, awaitingFiles = f
   return <div ref={region} tabIndex={-1} role="region" aria-live="polite" aria-label="Signing status" className="panel my-3 space-y-2 p-4 text-sm text-body [overflow-wrap:anywhere]">
     {op && <>
       <h2 className="font-semibold text-ink">Operation <code>{op.key}</code></h2>
+      <a className="inline-block text-brand underline" href="/inventory/operations" target="_blank" rel="noopener noreferrer">Check Operations in a new tab</a>
+      {(filesOpen || awaitingFiles) && <p>Keep this tab open until you save your files.</p>}
       {op.state === 'processing' && <p>Processing. Check the status of this operation.</p>}
+      {op.state === 'unknown' && op.serial && <p>Unverified serial <code>{op.serial}</code>. Do not revoke by this number alone.</p>}
+      {op.serial_conflict && <p role="alert" className="font-semibold text-danger">Serial conflict. Do not install, revoke or sign again. Ask the CA administrator to verify the result.</p>}
       {!detailed && op.state === 'unknown' && <div role="alert">
         <strong className="text-danger">Outcome unknown. {kind === 'csr' ? 'Do not sign again' : 'Do not issue again'}.</strong>
         <p>Check <Link className="underline" href="/inventory">Inventory</Link> and ask the CA administrator to verify the result.</p>
-        {kind !== 'csr' && <p>If a certificate was issued and you have no bundle, verify and revoke the new serial.
+        {kind !== 'csr' && <p>Verify the issuer and public key before any action.
           {kind === 'renew' && ' Leave a working original in place.'}</p>}
       </div>}
       {op.state === 'rejected' && <p>Signing did not start. {op.message || 'Check the request and submit again.'}</p>}
-      {!detailed && op.serial && <p>{kind === 'renew' ? 'Replacement serial' : 'Signed certificate serial'} <code>{op.serial}</code></p>}
-      {op.certificate_id && <Link className="inline-block text-brand underline" href={'/inventory?record=' + encodeURIComponent(op.certificate_id)}>View Inventory record</Link>}
+      {!detailed && op.serial && ['signed', 'inventory_failed', 'delivery_failed', 'completed'].includes(op.state) && <p>{kind === 'renew' ? 'Replacement serial' : 'Signed certificate serial'} <code>{op.serial}</code></p>}
+      {op.certificate_id && <Link target="_blank" rel="noopener noreferrer" className="inline-block text-brand underline" href={'/inventory?record=' + encodeURIComponent(op.certificate_id)}>View Inventory record</Link>}
       {kind === 'renew' && !detailed && op.state !== 'unknown' && op.state !== 'rejected' &&
         <p>Reissue leaves the original unchanged. Keep a working original in place.</p>}
       {op.state === 'signed' && <p>Signature confirmed. Check status for the Inventory result before taking further action.</p>}
-      {!detailed && op.state === 'inventory_failed' && <p role="alert">Inventory save failed. Verify and revoke the new serial directly at the CA.</p>}
-      {!detailed && op.state === 'delivery_failed' && <p role="alert">Key bundle unavailable. Revoke the new serial in Inventory before retrying.</p>}
+      {!detailed && op.state === 'inventory_failed' && <p role="alert">Inventory save failed. Check Operations and verify the result with the CA. Do not retry. {kind === 'csr' ? 'The key stays with the CSR creator. Review missing metadata in Operations.' : 'Only if the key is lost, revoke the verified new serial.'}</p>}
+      {!detailed && op.state === 'delivery_failed' && <p role="alert">{op.reconciled ? 'Metadata restored in Inventory. The bundle is unavailable here. Only if the key is lost, revoke the verified new serial.' : 'Key bundle unavailable. Revoke the new serial in Inventory before retrying.'}</p>}
       {op.state === 'completed' && awaitingFiles && <p>Signing confirmed. Keep this page open while the original response is arriving.</p>}
       {op.state === 'completed' && !awaitingFiles && !filesOpen && <p>Issuance confirmed. {kind === 'csr' ? 'Check Inventory for retained public files.' : 'The bundle cannot be retrieved from this status. If the private key is lost, revoke the new serial in Inventory.'}</p>}
       {op.state !== 'rejected' && <button type="button" className="record-action block border border-control" disabled={checking}

@@ -1,6 +1,6 @@
 import type { Role } from './api'
 
-const adminPages = ['/issue', '/sign-csr', '/audit']
+const adminPages = ['/issue', '/sign-csr', '/audit', '/inventory/operations']
 
 // Keep direct navigation and both menus in sync. The API enforces the role.
 export function canAccessPage(path: string, role?: Role) {

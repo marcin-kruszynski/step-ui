@@ -7,9 +7,11 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 - **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Choose this if you’re starting from scratch.
 - **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
 
+**Step UI 3.3.0** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
+
 **Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
 
-**Upgrading with SSO?** [Enable refresh tokens and current group claims](docs/administration.md#sso-sessions-and-group-changes) before upgrading to 3.2.0. Existing SSO users must sign in once after the update.
+**Upgrading with SSO?** [Enable refresh tokens and current group claims](docs/administration.md#sso-sessions-and-group-changes) when coming from a version before 3.2.0. Those SSO users must sign in once after migration.
 
 ## Quick start
 

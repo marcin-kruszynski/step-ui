@@ -190,14 +190,18 @@ func (h *Handlers) IssueCertificate(c *gin.Context) {
 	if req.KeyType == "" {
 		req.KeyType = step.DefaultKeyType
 	}
-	k.Request = digest(issueIntent(req, ""), req.Format, req.RetainCertificate, req.TerminalDownload)
+	k.Request = digest(rawIssueIntent(req, ""), req.Format, req.RetainCertificate, req.TerminalDownload)
 	if h.replay(c, k, false) {
 		return
 	}
-	h.issueCertificate(c, req, "", k)
+	h.issueCertificate(c, req, nil, k)
 }
 
-func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFrom string, k db.OperationKey) {
+func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, source *db.Certificate, k db.OperationKey) {
+	renewedFrom := ""
+	if source != nil {
+		renewedFrom = source.ID
+	}
 
 	if req.Format != "" && req.Format != "pem" && req.Format != "pfx" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Choose PEM or PFX"})
@@ -231,7 +235,15 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	if renewedFrom != "" {
 		kind = "renew"
 	}
-	id, signCtx, release := h.reserve(c, k, kind, issueIntent(req, renewedFrom))
+	for _, name := range req.SANs {
+		if net.ParseIP(name) != nil {
+			if k.Key != "" {
+				k.LegacyIPIntent = rawIssueIntent(req, renewedFrom)
+			}
+			break
+		}
+	}
+	id, signCtx, release := h.reserve(c, k, kind, issueIntent(req, renewedFrom), source)
 	if id == "" {
 		return
 	}
@@ -239,7 +251,8 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 	// A parsed leaf means issuance succeeded, even if step could not provide the key.
 	ctx := c.Request.Context()
 	bundle, deliveryErr := h.stepClient.IssueCertificate(signCtx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
-	if !h.signed(c, id, bundle, deliveryErr, "ca_issue") {
+	names, _ := json.Marshal(req.SANs)
+	if !h.signed(c, id, bundle, deliveryErr, "ca_issue", db.Certificate{CN: req.CN, SANs: string(names), RequestedValidityDays: req.NotAfterDays, KeyType: req.KeyType, KeyStrategy: "server"}) {
 		return
 	}
 
@@ -308,7 +321,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 		Timestamp: time.Now(),
 	}
 	if err := h.db.CommitOperation(id, cert, artifact, auditEvent); err != nil {
-		inventoryFailure(c, cert.Serial)
+		inventoryFailure(c, cert.Serial, err)
 		return
 	}
 
@@ -346,6 +359,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, renewedFro
 			download["terminal"] = ticket
 		}
 	}
+	h.db.DB.Model(&db.Operation{}).Where("id=? AND state='completed'", id).Update("response_attempted", true)
 	c.JSON(http.StatusOK, gin.H{"certificate": response, "download": download})
 }
 
@@ -376,14 +390,20 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	if !h.validDuration(c, req.NotAfterDays) {
 		return
 	}
-	id, signCtx, release := h.reserve(c, k, "csr", intent)
+	id, signCtx, release := h.reserve(c, k, "csr", intent, nil)
 	if id == "" {
 		return
 	}
 	defer release()
 	// Sign CSR using step CLI
 	bundle, err := h.stepClient.SignCSR(signCtx, req.CSRPEM, req.NotAfterDays)
-	if !h.signed(c, id, bundle, err, "ca_sign") {
+	meta := db.Certificate{KeyStrategy: "csr", RequestedValidityDays: req.NotAfterDays}
+	if bundle != nil {
+		names, _ := json.Marshal(bundle.SANs)
+		meta.CN = bundle.CN
+		meta.SANs = string(names)
+	}
+	if !h.signed(c, id, bundle, err, "ca_sign", meta) {
 		return
 	}
 
@@ -429,7 +449,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 		Timestamp: time.Now(),
 	}
 	if err := h.db.CommitOperation(id, cert, artifact, auditEvent); err != nil {
-		inventoryFailure(c, cert.Serial)
+		inventoryFailure(c, cert.Serial, err)
 		return
 	}
 
@@ -557,12 +577,17 @@ func (h *Handlers) RenewCertificate(c *gin.Context) {
 		}
 		req.CN = cn
 	}
-	h.issueCertificate(c, *req, cert.ID, k)
+	h.issueCertificate(c, *req, cert, k)
 }
 
 // RevokeCertificate revokes a certificate
 func (h *Handlers) RevokeCertificate(c *gin.Context) {
 	defer h.auditCertificateFailure(c, "revoke_failed")
+	k, ok := h.operationKey(c)
+	if !ok {
+		c.Set("skipOperationAudit", true)
+		return
+	}
 	cert := h.certificateForOperation(c)
 	if cert == nil {
 		return
@@ -586,19 +611,46 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
-	if err := h.stepClient.RevokeCertificate(c.Request.Context(), serial); err != nil {
-		if stepInterrupted(c, err) {
+	k.Request = digest("revoke", cert.ID, serial)
+	if h.replay(c, k, false) {
+		return
+	}
+	if cert.Status == "revoked" {
+		c.Set("skipOperationAudit", true)
+		c.JSON(200, gin.H{"message": "Certificate already revoked"})
+		return
+	}
+	id, ctx, release := h.reserve(c, k, "revoke", digest("revoke", serial), cert)
+	if id == "" {
+		return
+	}
+	defer release()
+	op := c.MustGet("reserved").(db.Operation)
+	if op.Serial != serial {
+		operationUnavailable(c)
+		return
+	}
+	evidence := targetEvidence(h.db.DB, cert, serial, db.RootID(h.stepClient.CARootFingerprint))
+	if err := h.stepClient.RevokeCertificate(ctx, serial); err != nil {
+		var uncertain *step.UnconfirmedRevocation
+		c.Set("certificateFailureReason", "ca_revoke")
+		status := stepErrorStatus(err, 502)
+		if !errors.As(err, &uncertain) && h.db.RejectRevocation(id) {
+			c.Header(outcomeHeader, "rejected")
+			c.JSON(status, gin.H{"serial": serial, "error": "Revocation did not start. Resolve the preparation error before a new request."})
 			return
 		}
-		c.Set("certificateFailureReason", "ca_revoke")
-		c.JSON(http.StatusBadGateway, gin.H{"error": failureReasons["ca_revoke"]})
+		_ = h.db.RecordSigning(id, "unknown", serial)
+		c.JSON(status, gin.H{"error": "Revocation outcome unknown. Check Operations and verify with the CA. Do not retry.", "serial": serial})
 		return
 	}
-	if err := h.db.ConfirmRevocation(cert, administratorName(c)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "CA confirmed revocation. Retry to update the inventory."})
+	meta := *cert
+	meta.Serial = serial
+	if h.confirm(c, meta, evidence) != nil || h.db.CommitRevocation(id, cert, administratorName(c)) != nil {
+		c.JSON(500, gin.H{"code": "revocation_inventory_failed", "serial": serial, "error": "CA confirmed revocation for serial " + serial + ". Check Inventory → Operations. Do not retry."})
 		return
 	}
-
+	c.Header(outcomeHeader, "completed")
 	c.Set("certificateAuditRecorded", true)
 	if stepInterrupted(c, c.Request.Context().Err()) {
 		return

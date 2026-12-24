@@ -26,6 +26,12 @@ func (b *stepOutput) Write(p []byte) (int, error) {
 }
 
 func runStep(ctx context.Context, args ...string) ([]byte, error) {
+	return runCommand(ctx, nil, args...)
+}
+
+// A launch failure cannot have reached the authority. Once the process
+// exists, only a definite result can resolve a revocation.
+func runCommand(ctx context.Context, started *bool, args ...string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -36,6 +42,9 @@ func runStep(ctx context.Context, args ...string) ([]byte, error) {
 	var output stepOutput
 	cmd.Stdout, cmd.Stderr = &output, &output
 	err := cmd.Run()
+	if started != nil {
+		*started = cmd.Process != nil
+	}
 	if err == nil {
 		if args[1] == "token" && output.truncated {
 			return nil, fmt.Errorf("step token output exceeded the size limit")
@@ -50,6 +59,9 @@ func runStep(ctx context.Context, args ...string) ([]byte, error) {
 		case "certificate", "sign", "revoke":
 			return nil, nil
 		}
+	}
+	if output.truncated {
+		return nil, fmt.Errorf("step %s command failed", args[1])
 	}
 	if ctx.Err() != nil {
 		// Partial output from a killed command is never confirmation.

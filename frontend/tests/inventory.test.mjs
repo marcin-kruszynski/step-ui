@@ -72,8 +72,10 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   })
   const http = {
     interceptors: { request: { use() {} } },
-    async get(path, { params = {} } = {}) {
+    async get(path, { params = {}, headers } = {}) {
+      if (path === '/api/operations') return { data: ui.journal }
       if (path === '/api/operations/status') {
+        ui.statusHeaders = headers
         ui.statusReads = (ui.statusReads ?? 0) + 1
         if (ui.statusError) throw ui.statusError
         return { data: { operation: await ui.operation } }
@@ -140,7 +142,7 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
       if (ui.searchDelay) throw ui.searchDelay
       return new URLSearchParams(ui.search)
     } },
-    'react-hot-toast': { toast: { success: text => ui.successes.push(text), error: text => ui.errors.push(text) } },
+    'react-hot-toast': { toast: { success: text => ui.successes.push(text), remove: id => ui.successes.splice(id - 1, 1), error: text => ui.errors.push(text) } },
   }
   mocks['@/lib/auth'] = { authApi: { me: async () => ({ ...ui.admin, admin: ui.admin, ...ui.session }) } }
   let wrap = child => child
@@ -907,9 +909,11 @@ for (const response of problems) {
       assert.equal(originalResult.parentElement.querySelector('code').textContent, source.serial || 'Unavailable')
       const explanation = problem.error.split(' Revoke this serial')[0]
       assert.ok(replacement.parentElement.textContent.includes(explanation))
-      const location = recorded ? 'in Inventory' : 'directly at the CA'
-      assert.deepEqual(replacement.parentElement.textContent.match(/Revoke this serial/g), ['Revoke this serial'])
-      assert.ok(replacement.parentElement.textContent.includes(`Revoke this serial ${location} before retrying.`))
+      if (recorded) assert.match(replacement.parentElement.textContent, /Revoke this serial in Inventory before retrying/)
+      else {
+        assert.match(replacement.parentElement.textContent, /Check Operations.*Do not retry.*Only if the key is lost/)
+        assert.doesNotMatch(replacement.parentElement.textContent, /before retrying/)
+      }
       assert.equal(replacement.parentElement.querySelector('a')?.getAttribute('href'), recorded ? '/inventory' : undefined)
       assert.doesNotMatch(document.body.textContent, /Install and test/)
       if (source.key_delivery === 'failed') {
@@ -991,14 +995,14 @@ for (const [code, cause, instruction] of [
         assert.ok([...result.querySelectorAll('p')].some(paragraph => paragraph.textContent === expectedCause))
         const recorded = code === 'delivery_failed'
         const expected = serial
-          ? recorded ? 'Revoke this serial in Inventory before retrying.' : 'Revoke this serial directly at the CA before retrying.'
+          ? recorded ? 'Revoke this serial in Inventory before retrying.' : 'Check Operations and verify the result with the CA. Do not retry. Only if the key is lost, revoke the verified new serial.'
           : recorded
             ? 'Confirm the new serial in Inventory before revoking it there. If you cannot confirm it there, ask a CA administrator'
             : 'Ask a CA administrator to identify the replacement'
         assert.ok(result.lastElementChild.textContent.startsWith(expected))
         assert.equal(result.textContent.split(expected).length, 2)
         assert.equal(result.textContent.includes(instruction), false)
-        assert.equal(result.textContent.match(/Revoke this serial/g)?.length ?? 0, serial ? 1 : 0)
+        assert.equal(result.textContent.match(/Revoke this serial/g)?.length ?? 0, serial && recorded ? 1 : 0)
         assert.equal(result.querySelector('a')?.getAttribute('href'), recorded ? '/inventory' : undefined)
         assert.deepEqual(ui.posts.map(post => post.path), ['/api/certs/source/renew'])
       })
@@ -1026,7 +1030,7 @@ function assertUnconfirmedGuidance(alert, renewal) {
   assert.deepEqual(text.match(/Check Inventory before trying again/g), ['Check Inventory before trying again'])
   assert.deepEqual(text.match(/ask a CA administrator/g), ['ask a CA administrator'])
   assert.match(text, /Check Inventory before trying again.*If the Inventory result is missing or unclear, ask a CA administrator to check whether the CA issued a certificate for this request before retrying/s)
-  assert.match(text, /If it did and you have no bundle, verify and revoke the new serial/)
+  assert.match(text, /Verify the issuer and public key before taking action/)
   assert.equal(text.includes('Leave a working original in place.'), renewal)
 }
 
@@ -1049,9 +1053,8 @@ for (const renew of [false, true]) {
       assert.equal(alert.querySelector('h2').textContent, heading)
       if (data.code) {
         assert.equal(alert.querySelector('code').textContent, failed.serial)
-        const recovery = data.code === 'delivery_failed' ? 'in Inventory' : 'directly at the CA'
-        assert.ok(alert.textContent.includes(`Revoke this serial ${recovery} before retrying.`))
-        assert.deepEqual(alert.textContent.match(/Revoke this serial/g), ['Revoke this serial'])
+        if (data.code === 'delivery_failed') assert.match(alert.textContent, /Revoke this serial in Inventory before retrying/)
+        else assert.match(alert.textContent, /Check Operations.*Do not retry.*Only if the key is lost/)
         assert.doesNotMatch(alert.textContent, /Check Inventory before trying again/)
       } else {
         assert.match(alert.textContent, /Operation canceled/)
@@ -3588,7 +3591,10 @@ for (const state of ['inventory_failed', 'completed']) {
     const region = () => find('[aria-label="Signing status"]')
     function assertResult() {
       assert.ok(region().textContent.includes(server.serial), 'lost confirmed serial')
-      if (state === 'inventory_failed') assert.match(region().textContent, /revoke the new serial directly at the CA/)
+      if (state === 'inventory_failed') {
+        assert.match(region().textContent, /Check Operations.*CSR creator/)
+        assert.doesNotMatch(region().textContent, /revoke/i)
+      }
       else assert.ok(region().querySelector('a[href="/inventory?record=source"]'))
     }
     assertResult()
@@ -3696,5 +3702,283 @@ for (const boundary of ['role', 'owner', 'CA', 'form', 'different key', 'missing
       assert.ok(!document.body.textContent.includes(server.serial))
     }
     assert.equal(ui.posts.length, 1)
+  })
+}
+
+test('Operations keeps previous and new serials distinct and submits one versioned local decision', async t => {
+  const ui = setup(t, [], 'admin', 390)
+  const entry = { id: 'case', key: 'example', kind: 'renew', version: 'v1', state: 'inventory_failed',
+    serial: server.serial, previous_serial: failed.serial, evidence: 'verified_leaf', repairable: true }
+  ui.journal = { operations: [entry], repairs_enabled: true }
+  await ui.render('/inventory/operations')
+  assert.match(find('summary').textContent, new RegExp('New serial ' + server.serial + 'Original serial ' + failed.serial))
+  assert.equal(find('fieldset button').disabled, true)
+  await act(async () => {
+    find('select').value = 'audit_failure'
+    find('select').dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await click('input[type=checkbox]')
+  ui.journal.operations = [{ ...entry, reconciled: true, repairable: false, state: 'delivery_failed' }]
+  await act(async () => { find('fieldset button').click(); find('fieldset button').click() })
+  assert.deepEqual(ui.posts, [{ path: '/api/operations/case/reconcile', body: {
+    version: 'v1', evidence: 'verified_leaf', confirm: true, reason: 'audit_failure',
+  } }])
+  assert.equal(ui.lastHeaders['X-Step-Session'], 'session')
+  assert.match(find('summary').textContent, /Reconciled/)
+  assert.equal(find('fieldset'), null)
+})
+
+test('Operations cannot carry a decision across a session or offer repair without proof', async t => {
+  const ui = setup(t, [])
+  ui.journal = { operations: [{ id: 'case', key: 'example', kind: 'issue', state: 'unknown', repairable: false }], repairs_enabled: false }
+  await ui.render('/inventory/operations')
+  assert.match(document.body.textContent, /Check with CA/)
+  assert.equal(find('fieldset'), null)
+  ui.admin.role = 'viewer'
+  await ui.render('/inventory/operations', { reusePage: true })
+  assert.equal(find('summary'), null)
+  assert.equal(ui.posts.length, 0)
+})
+
+test('Check status replaces the stale Inventory failure with the reconciliation result', async t => {
+  const ui = setup(t, [server])
+  ui.problem = { status: 500, data: { code: 'inventory_failed', serial: failed.serial } }
+  await ui.render('/issue?renew=source')
+  await click('button[type=submit]')
+  assert.match(find('[role=alert]').textContent, /Check Operations.*Do not retry/)
+  ui.operation = { key: ui.lastHeaders['Idempotency-Key'], state: 'delivery_failed', reconciled: true,
+    serial: failed.serial, certificate_id: failed.id }
+  await click('[aria-label="Signing status"] button')
+  assert.match(document.body.textContent, /Metadata restored in Inventory.*bundle is unavailable/)
+  assert.doesNotMatch(document.body.textContent, /could not be saved to Inventory|directly at the CA/)
+})
+
+test('revocation sends the UI key with the session that opened the decision', async t => {
+  const ui = setup(t, [server])
+  await ui.render('/inventory')
+  ui.approve = true
+  globalThis.confirm = () => { ui.admin.operation_session = 'other'; return true }
+  await click(revoke)
+  assert.equal(ui.lastHeaders['X-Step-Session'], 'session')
+  assert.match(ui.lastHeaders['Idempotency-Key'], /^ui\.[a-f0-9]{32}$/)
+})
+
+for (const [page, form] of [['/issue', 'issue'], ['/issue?renew=source', 'renew:source'], ['/sign-csr', 'csr']]) {
+  for (const conflict of [false, true]) {
+    test('restored ' + form + (conflict ? ' conflicting' : ' unknown') + ' serial stays unverified', async t => {
+      const ui = setup(t, [server])
+      const key = 'ui.unverified'
+      window.sessionStorage.setItem(JSON.stringify(['step-ui-operation', 'scope', form]), key)
+      ui.operation = { key, state: conflict ? 'inventory_failed' : 'unknown', serial: failed.serial, serial_conflict: conflict }
+      await ui.render(page)
+      const region = find('[aria-label="Signing status"]')
+      assert.match(region.textContent, /Unverified serial 9876543210/)
+      assert.doesNotMatch(region.textContent, /Signed certificate serial|Replacement serial|revoke the new serial|Signature confirmed|Issuance confirmed/i)
+      if (conflict) assert.match(region.textContent, /Serial conflict/)
+      assert.equal(ui.posts.length, 0)
+    })
+  }
+}
+
+test('disputed inventory serial has no reissue or revoke decision', async t => {
+  const ui = setup(t, [{ ...failed, serial_conflict: true }])
+  await ui.render('/inventory')
+  assert.match(document.body.textContent, /Serial conflict/)
+  assert.equal(find(revoke), null)
+  assert.equal(find('#inventory-renew-replacement'), null)
+  assert.doesNotMatch(document.body.textContent, /Revoke this serial promptly/)
+})
+
+for (const page of ['/issue', '/issue?renew=source', '/sign-csr']) {
+  const csr = page === '/sign-csr'
+  for (const state of csr ? ['completed'] : ['completed', 'delivery_failed']) {
+    test('serial conflict survives delayed ' + state + ' on ' + page, async t => {
+      const broadcast = sessionChannel(t)
+      const ui = setup(t, [server], 'admin', 320, true)
+      let release
+      ui.postDelay = new Promise(resolve => { release = resolve })
+      if (state === 'delivery_failed') ui.problem = { status: 500, data: {
+        code: state, certificate: failed, error: 'Revoke this serial in Inventory before trying again.',
+      } }
+      else ui.result = csr
+        ? { certificate: failed, cert_pem: 'synthetic public result', chain_pem: '' }
+        : { certificate: failed, download: { filename: 'example.zip', data: 'YWJj', mime_type: 'application/zip' } }
+      await ui.render(page)
+      await enterText(csr ? '#csr_pem' : '#cn', csr ? 'synthetic request' : server.cn)
+      await click('button[type=submit]')
+      const key = ui.lastHeaders['Idempotency-Key']
+      ui.operation = { key, state, serial: failed.serial, serial_conflict: true }
+      await click('[aria-label="Signing status"] button')
+      const warned = () => {
+        assert.match(find('[aria-label="Signing status"] [role=alert]').textContent, /Serial conflict/)
+        assert.match(document.body.textContent, /Unverified serial 9876543210/)
+        assert.doesNotMatch(document.body.textContent, /revoke (the|this|your)|before revoking|Installation Instructions|Install and test|successfully|Replacement certificate issued|Start a new request|Key bundle unavailable|Issuance confirmed/i)
+        assert.deepEqual(ui.successes, [])
+        assert.deepEqual(ui.errors, [])
+      }
+      warned()
+      ui.operation = { key, state, serial: failed.serial }
+      ui.admin = { ...ui.admin, operation_session: 'renewed' }
+      await act(async () => broadcast())
+      await act(async () => release())
+      warned()
+      await click('[aria-label="Signing status"] button')
+      warned()
+      await act(async () => find('form').requestSubmit())
+      assert.equal(ui.posts.length, 1)
+      assert.equal(window.sessionStorage.length, 1)
+      assert.equal(window.sessionStorage.getItem(window.sessionStorage.key(0)), key)
+      if (state === 'completed') {
+        assert.match(document.body.textContent, /Serial conflict. Save the (bundle|files) securely/)
+        assert.match(document.body.textContent, /Save the bundle before leaving|Download the signed files before leaving/)
+        const download = t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+        t.mock.method(window.URL, 'createObjectURL', () => 'blob:synthetic')
+        await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Download Certificate')).click())
+        assert.equal(download.mock.callCount(), 1)
+        warned()
+      } else assert.equal(find('#issued-certificate-title'), null)
+      ui.admin = { ...ui.admin, id: 33, operation_scope: 'next', operation_session: 'next' }
+      await act(async () => broadcast())
+      assert.doesNotMatch(document.body.textContent, /Serial conflict|Download Certificate|synthetic public result/)
+    })
+  }
+}
+
+async function pendingSigningRead(t, page, result, known = false) {
+  const broadcast = sessionChannel(t)
+  const ui = setup(t, [server, failed], 'admin', 320, true)
+  const csr = page === '/sign-csr'
+  const post = Promise.withResolvers()
+  const read = Promise.withResolvers()
+  ui.postDelay = post.promise
+  ui.operation = read.promise
+  ui.successes.push('Independent notification')
+  if (result === 'delivery_failed') ui.problem = { status: 500, data: { code: result, certificate: failed } }
+  else if (result === 'lost alias') ui.networkFailure = true
+  else if (result === '502 alias' || result === '504 alias') ui.problem = { status: Number(result.slice(0, 3)), data: 'Gateway response' }
+  else if (result === 'unrecognized alias') ui.result = { message: 'Gateway response' }
+  else if (result === 'invalid operation alias') ui.result = { operation: { key: 'untrusted', state: 'unexpected' } }
+  else if (result === 'Step UI 502') ui.problem = {
+    status: 502, headers: { 'x-step-operation': 'unknown' },
+    data: { code: 'unknown', serial: failed.serial, error: 'Unverified certificate. Check Operations and verify with the CA. Do not retry or revoke by this number.' },
+  }
+  else if (result === 'alias') ui.result = { operation: { key: 'original', state: 'completed', serial: failed.serial } }
+  else ui.result = csr
+    ? { certificate: failed, cert_pem: 'synthetic public result', chain_pem: '' }
+    : { certificate: failed, download: { filename: 'example.zip', data: 'YWJj', mime_type: 'application/zip' } }
+  await ui.render(page)
+  await enterText(csr ? '#csr_pem' : '#cn', csr ? 'synthetic request' : server.cn)
+  await click('button[type=submit]')
+  const local = ui.lastHeaders['Idempotency-Key']
+  const key = result.endsWith('alias') ? 'original' : local
+  if (known) {
+    ui.operation = { key, state: 'processing' }
+    await click('[aria-label="Signing status"] button')
+    assert.ok(ui.statusHeaders['Idempotency-Key'] === local)
+    ui.operation = read.promise
+  }
+  await click('[aria-label="Signing status"] button')
+  assert.equal(ui.statusReads, known ? 2 : 1)
+  assert.ok(local && ui.statusHeaders['Idempotency-Key'] === (known ? key : local))
+  assert.ok(ui.admin.operation_session && ui.statusHeaders['X-Step-Session'] === ui.admin.operation_session &&
+    ui.statusHeaders['X-Step-Session'] === ui.lastHeaders['X-Step-Session'])
+  if (result.endsWith('alias')) assert.ok(local !== key)
+  await act(async () => post.resolve())
+  return { ui, broadcast, key, resolve: changes => act(async () => read.resolve({
+    key, state: 'completed', serial: failed.serial, serial_conflict: true, ...changes,
+  })) }
+}
+
+for (const page of ['/issue', '/issue?renew=source', '/sign-csr']) {
+  const uncertain = ['lost alias', '502 alias', '504 alias', 'unrecognized alias', 'invalid operation alias']
+  for (const result of ['completed', 'alias', ...uncertain, ...(page === '/sign-csr' ? [] : ['delivery_failed'])]) {
+    test('late conflict GET after ' + result + ' POST on ' + page, async t => {
+      const { ui, resolve, key } = await pendingSigningRead(t, page, result)
+      if (result === 'completed') assert.equal(ui.successes.length, 2)
+      await resolve(uncertain.includes(result) ? { state: 'inventory_failed' } : {})
+      assert.equal(ui.posts.length, 1)
+      assert.equal(ui.statusReads, 1)
+      const check = () => {
+        assert.ok(find('[aria-label="Signing status"]').textContent.includes('Serial conflict'))
+        assert.deepEqual(ui.successes, ['Independent notification'])
+        if (uncertain.includes(result)) {
+          assert.equal(find('[aria-label="Signing status"] code').textContent, key)
+          assert.doesNotMatch(document.body.textContent, /Download Certificate|Download Chain|Save the bundle|Signature confirmed|try again/i)
+          assert.equal(ui.downloadReads, 0)
+          assert.deepEqual(ui.errors, [])
+        }
+        assert.doesNotMatch(document.body.textContent, /revoke (the|this|your)|before revoking|Installation Instructions|Install and test|successfully|Replacement certificate issued|Start a new request|Key bundle unavailable|Issuance confirmed/i)
+      }
+      check()
+      ui.operation = { key, state: 'completed', serial: failed.serial }
+      await click('[aria-label="Signing status"] button')
+      check()
+      assert.equal(ui.statusReads, 2)
+      if (result === 'completed') {
+        const download = t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+        t.mock.method(window.URL, 'createObjectURL', () => 'blob:synthetic')
+        await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Download Certificate')).click())
+        assert.equal(download.mock.callCount(), 1)
+      }
+      assert.equal(ui.posts.length, 1)
+    })
+  }
+}
+
+for (const result of ['completed', 'lost alias', '502 alias', 'alias']) {
+  const boundaries = result === 'alias' ? ['wrong key'] : ['ordinary', 'operation', 'owner', 'role', 'session', 'CA', 'form',
+    ...(result === 'completed' ? ['wrong key'] : ['new read', 'renewal target'])]
+  for (const boundary of boundaries) {
+    test('late signing GET after ' + result + ' remains isolated across ' + boundary, async t => {
+      const page = boundary === 'renewal target' ? '/issue?renew=source' : '/issue'
+      const { ui, broadcast, resolve, key } = await pendingSigningRead(t, page, result)
+      ui.operation = { key, state: 'completed', serial: failed.serial }
+      if (boundary === 'new read') await click('[aria-label="Signing status"] button')
+      else if (boundary === 'renewal target') await ui.render('/issue?renew=replacement', { reusePage: true })
+      else if (boundary === 'form') await ui.render('/sign-csr')
+      else if (boundary === 'operation') {
+        window.sessionStorage.setItem(window.sessionStorage.key(0), 'different')
+        ui.operation = { key: 'different', state: 'unknown' }
+      }
+      if (!['ordinary', 'wrong key', 'form', 'new read', 'renewal target'].includes(boundary)) {
+        ui.admin = { ...ui.admin, operation_session: 'renewed' }
+        if (boundary === 'owner') Object.assign(ui.admin, { id: 21, operation_scope: 'other' })
+        if (boundary === 'role') Object.assign(ui.admin, { role: 'viewer', operation_scope: '' })
+        if (boundary === 'CA') ui.admin.operation_scope = 'other-root'
+        await act(async () => broadcast())
+      }
+      await resolve(boundary === 'ordinary' ? { serial_conflict: false, certificate_id: 'stale' } :
+        boundary === 'wrong key' ? { key: 'other' } : {})
+      assert.doesNotMatch(document.body.textContent, /Serial conflict/)
+      assert.equal(find('a[href="/inventory?record=stale"]'), null)
+      assert.equal(!!find('#issued-certificate-title'), result === 'completed' && ['ordinary', 'wrong key', 'session'].includes(boundary))
+      assert.equal(ui.posts.length, 1)
+    })
+  }
+}
+
+for (const result of ['504 alias', 'unrecognized alias']) {
+  for (const matches of [true, false]) {
+    test('late signing GET preserves earlier original after ' + result + ', match=' + matches, async t => {
+      const { ui, resolve, key } = await pendingSigningRead(t, '/issue', result, true)
+      assert.ok(find('[aria-label="Signing status"] code').textContent === key)
+      await resolve({ key: matches ? key : ui.lastHeaders['Idempotency-Key'] })
+      assert.equal(document.body.textContent.includes('Serial conflict'), matches)
+      assert.equal(ui.posts.length, 1)
+      assert.equal(ui.statusReads, 2)
+    })
+  }
+}
+
+for (const matches of [true, false]) {
+  test('late signing GET after Step UI 502 keeps serial unverified, match=' + matches, async t => {
+    const { ui, resolve, key } = await pendingSigningRead(t, '/issue', 'Step UI 502')
+    assert.match(document.body.textContent, /Unverified serial 9876543210/)
+    await resolve({ key: matches ? key : 'different' })
+    assert.equal(document.body.textContent.includes('Serial conflict'), matches)
+    assert.doesNotMatch(document.body.textContent, /Signed certificate serial|Download Certificate|Installation Instructions|Start a new request/)
+    assert.deepEqual(ui.successes, ['Independent notification'])
+    assert.equal(ui.posts.length, 1)
+    assert.equal(ui.statusReads, 1)
   })
 }

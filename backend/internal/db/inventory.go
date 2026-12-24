@@ -42,7 +42,7 @@ const effectiveStatus = "CASE WHEN c.status='active' AND julianday(c.not_after)<
 // explicitly filtered. Never infer origin from a serial, CN or key strategy.
 const observedEvents = ` FROM audit_events a
  WHERE a.cert_id=c.id AND a.cert_id<>''
- AND a.action IN ('issued','renewed','delivery_failed','signed_csr')
+ AND (a.action IN ('issued','renewed','delivery_failed','signed_csr') OR (a.action='reconciled' AND a.details GLOB '* verified_leaf *'))
  AND julianday(a.timestamp)>julianday('0001-01-01')`
 
 const inventoryColumns = `c.*, m.inventory_owner, m.service, m.version,

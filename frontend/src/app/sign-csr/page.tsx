@@ -40,6 +40,7 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
     setCertData(null)
     setPending([])
   })
+  const conflict = flow.operation?.serial_conflict
   const statusOnly = flow.needsDecision
   const resultHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -63,6 +64,7 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
   })
 
   const onSubmit = async (data: FormData) => {
+    if (flow.blocked) return
     if (warning && !window.confirm(warning + ". Replace these files?")) return
     const attempt = await flow.begin()
     if (!attempt) return
@@ -77,13 +79,12 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
       }
 
       const response = await certificateApi.signCSR(request, attempt.headers)
-      if (!attempt.success(response)) return
+      if (!attempt.success(response, 'CSR signed successfully!')) return
       setPending(data.retain_certificate ? [] : ['certificate.pem', ...(response.chain_pem ? ['chain.pem'] : [])])
       setCertData({
         cert_pem: response.cert_pem,
         chain_pem: response.chain_pem,
       })
-      toast.success('CSR signed successfully!')
     } catch (error) {
       attempt.failure(error)
     } finally {
@@ -210,16 +211,21 @@ MIIB...
         <SigningStatus flow={flow} kind="csr" awaitingFiles={loading} filesOpen={!!certData} />
         {/* Certificate Output */}
         {certData && (
-          <div className="mt-3 bg-success-soft border border-success-line rounded-lg p-4">
-            <div className="flex items-center">
-              <FileText className="h-8 w-8 text-success" />
-              <div className="ml-4">
-                <h2 ref={resultHeading} tabIndex={-1} className="text-lg font-medium text-success">CSR Signed Successfully!</h2>
-                <p className="text-sm text-success">
-                  {warning || 'Your signed certificate is ready.'}
-                </p>
+          <div className={conflict ? 'panel mt-3 p-4' : 'mt-3 bg-success-soft border border-success-line rounded-lg p-4'}>
+            {conflict ? <>
+              <h2 ref={resultHeading} tabIndex={-1} className="font-semibold text-danger">Serial conflict. Save the files securely. Do not install them.</h2>
+              {warning && <p>{warning}</p>}
+            </> : (
+              <div className="flex items-center">
+                <FileText className="h-8 w-8 text-success" />
+                <div className="ml-4">
+                  <h2 ref={resultHeading} tabIndex={-1} className="text-lg font-medium text-success">CSR Signed Successfully!</h2>
+                  <p className="text-sm text-success">
+                    {warning || 'Your signed certificate is ready.'}
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
             <div className="mt-4 space-y-4">
               <div>
                 <h4 className="text-sm font-medium text-success mb-2">Certificate:</h4>
@@ -250,7 +256,7 @@ MIIB...
                 </button>
               </div>
             </div>
-            <div className="mt-4 p-4 bg-success-soft rounded-md">
+            {!conflict && <div className="mt-4 p-4 bg-success-soft rounded-md">
               <h4 className="text-sm font-medium text-success mb-2">Installation Instructions:</h4>
               <ul className="text-sm text-success space-y-1">
                 <li>• Save the certificate and chain to your server</li>
@@ -258,7 +264,7 @@ MIIB...
                 <li>• The private key should remain on the system that generated the CSR</li>
                 <li>• Test the certificate with: <code className="bg-success-soft px-1 rounded">openssl x509 -in certificate.pem -text -noout</code></li>
               </ul>
-            </div>
+            </div>}
           </div>
         )}
       </div>

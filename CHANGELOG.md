@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.3.0 — 2026-12-24
+
+### Certificate inventory and recovery
+
+- **S01** · Compare full serial numbers before reissuing or revoking. If delivery fails, identify the new certificate and keep a working original in place. [#43](https://github.com/marcin-kruszynski/step-ui/pull/43)
+- **S02** · Search the full inventory, filter records and maintain owner and service descriptions with conflict detection. [#44](https://github.com/marcin-kruszynski/step-ui/pull/44)
+- **S03** · Check signing status after a lost response. Replaying a reserved operation returns its status without signing again. This includes reissue and CSR signing. [#45](https://github.com/marcin-kruszynski/step-ui/pull/45)
+- **S04** · Administrators can find their own cases in **Inventory → Operations** after losing the operation number. Review the CA, key and certificate fingerprints and full serials. With sufficient evidence, confirm a reason to add missing metadata or record confirmed revocation locally. One audit event commits with the repair. No CA call, second delivery or repeated notification. [#46](https://github.com/marcin-kruszynski/step-ui/pull/46)
+
+Save open files before leaving. A prepared bundle cannot prove receipt or installation. Recovery cannot recreate keys, public files or terminal downloads. If a key is lost, verify and revoke the **new** serial. Uncertain outcomes, active work and older entries without proof stay blocked. Check with the issuing CA if storage failed. Never resubmit to discover the outcome.
+
+### New installation
+
+Build from the v3.3.0 source using the [setup wizard](https://github.com/marcin-kruszynski/step-ui/blob/v3.3.0/README.md#quick-start). Choose a new bundled CA or supply the trusted root fingerprint and provisioner for an existing CA. No registry images are required.
+
+### Upgrade from 3.2.0
+
+Verify local administrator access, SSO roles and the CA fingerprint. Stop writers and test restoration of the closed database, settings key, configuration, secrets and matching volumes in empty isolation. Keep the same Compose project, CA mode and overrides. Rebuild both services from matching sources. Verify accounts, sessions, Inventory, Archive, history, retained files, settings and Operations after restart. Remove automatic signing and revocation retries from scripts and proxies. Legacy signing without a stable idempotency key cannot deduplicate separate requests.
+
+**Existing external CA.** Compare the stored root fingerprint with an independent trusted copy before upgrading. An older record without a matching stored CA binding or verified issuance remains readable, but reissue and revocation from that record are blocked. Restore a correctly bound backup or have the original CA administrator verify and manage the certificate independently. Never assign old records by changing the configured fingerprint. A conflicting key, issuer or request leaves the result unconfirmed and prevents delivery. A CSR Inventory failure alone does not call for revocation.
+
+From 3.0.0, 3.1.0 or 3.1.1, first restrict backend access, retire the shared API token and browser ticket configuration and enable SSO refresh tokens and current group claims. Existing SSO sessions end once on migration. [Upgrade checklist and API limits](https://github.com/marcin-kruszynski/step-ui/blob/v3.3.0/docs/signing-operations.md)
+
+### Rollback
+
+To suspend repairs alone, set `STEP_UI_DISABLE_REPAIR=1` and recreate the backend. For a full rollback, stop writes and preserve the latest journal and data. Account for all later CA and local changes, including outstanding requests and revocations. Stop if anything is unresolved. Restore the matching prior software, configuration, keys and data together. Verify the CA binding and access before resuming writes. Database rollback cannot undo CA actions.
+
+[Compare v3.2.0 to v3.3.0](https://github.com/marcin-kruszynski/step-ui/compare/v3.2.0...v3.3.0)
+
 ## 3.2.0 — 2026-12-22
 
 ### Security update for SSO

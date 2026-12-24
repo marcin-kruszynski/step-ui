@@ -34,13 +34,16 @@ func digest(values ...any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func accountScope(ca string, user *db.AdminUser) string {
+	return digest(ca, user.ID, user.CreatedAt.UTC(), user.AuthSource, user.OIDCIssuer, user.OIDCSubject)
+}
 func (h *Handlers) operationContext(c *gin.Context) (string, string) {
 	user, ok := CurrentAdmin(c)
 	if !ok || user.Role != db.RoleAdmin || h.stepClient == nil {
 		return "", ""
 	}
 	ca := db.RootID(h.stepClient.CARootFingerprint)
-	scope := digest(ca, user.ID, user.CreatedAt.UTC(), user.AuthSource, user.OIDCIssuer, user.OIDCSubject)
+	scope := accountScope(ca, user)
 	// A public session marker, never the session credential or its stored digest.
 	return scope, digest("operation-session", scope, c.GetUint("sessionID"))
 }
@@ -103,12 +106,12 @@ func (h *Handlers) replay(c *gin.Context, k db.OperationKey, required bool) bool
 			}
 		}
 		c.Header(outcomeHeader, op.State)
-		c.JSON(status, gin.H{"operation": gin.H{"key": op.OriginalKey, "kind": op.Kind, "state": op.State, "serial": op.Serial, "certificate_id": op.CertificateID, "updated_at": op.UpdatedAt}})
+		c.JSON(status, gin.H{"operation": gin.H{"key": op.OriginalKey, "kind": op.Kind, "state": op.State, "serial": op.Serial, "certificate_id": op.CertificateID, "serial_conflict": serialConflict(h.db.DB, op), "reconciled": op.Reconciled, "updated_at": op.UpdatedAt}})
 	}
 	return true
 }
 
-func (h *Handlers) reserve(c *gin.Context, k db.OperationKey, kind, intent string) (string, context.Context, func()) {
+func (h *Handlers) reserve(c *gin.Context, k db.OperationKey, kind, intent string, source *db.Certificate) (string, context.Context, func()) {
 	if k.Scope == "" || h.db == nil {
 		reason := "ca_issue"
 		if kind == "csr" {
@@ -117,14 +120,43 @@ func (h *Handlers) reserve(c *gin.Context, k db.OperationKey, kind, intent strin
 		signingFailure(c, errors.New("missing account"), reason)
 		return "", nil, nil
 	}
+	if source != nil && !trustedTarget(h.db.DB, source, db.RootID(h.stepClient.CARootFingerprint)) {
+		c.Header(outcomeHeader, "rejected")
+		c.JSON(409, gin.H{"error": "Cannot verify this record against the configured CA or uniquely identify its serial. Check with the original CA administrator."})
+		return "", nil, nil
+	}
+	effectiveIntent := intent
 	if k.Key == "" {
 		// Legacy clients cannot correlate separate submissions.
+		if k.Request == "" {
+			k.Request = intent
+		}
 		k.Key = uuid.NewString()
-		intent = digest("legacy", k.Key)
+		if kind != "revoke" {
+			intent = digest("legacy", k.Key)
+		}
 	}
 	k.OperationID = uuid.NewString()
-	op := db.Operation{ID: k.OperationID, OriginalKey: k.Key, Scope: k.Scope, Kind: kind, Intent: intent, State: "started"}
+	op := db.Operation{IntentVersion: 1, ID: k.OperationID, OriginalKey: k.Key, Scope: k.Scope, Kind: kind, Intent: intent, State: "started"}
 	c.Header(outcomeHeader, "unknown")
+	if kind == "renew" {
+		op.PreviousID = source.ID
+		op.PreviousSerial, _ = h.db.RevocationSerial(source)
+	} else if kind == "revoke" {
+		op.TargetID = source.ID
+		op.Serial, _ = h.db.RevocationSerial(source)
+		if op.Serial == "" {
+			operationUnavailable(c)
+			return "", nil, nil
+		}
+		guard := digest(db.RootID(h.stepClient.CARootFingerprint), op.Serial)
+		op.RevokeGuard = &guard
+	}
+	unlock, lockErr := h.db.WorkLock(false)
+	if lockErr != nil {
+		operationUnavailable(c)
+		return "", nil, nil
+	}
 	h.running.Store(op.ID, true)
 	ctx := c.Request.Context()
 	var release func()
@@ -135,19 +167,29 @@ func (h *Handlers) reserve(c *gin.Context, k db.OperationKey, kind, intent strin
 	})
 	cleanup := func() {
 		h.running.Delete(op.ID)
+		unlock()
 		if release != nil {
 			release()
 		}
 	}
 	if !won {
 		cleanup()
-		if rootErr != nil {
+		if kind == "revoke" && rootErr != nil {
+			c.Header(outcomeHeader, "rejected")
+			c.Set("certificateFailureReason", "ca_revoke")
+			c.JSON(stepErrorStatus(rootErr, 502), gin.H{"serial": op.Serial, "error": "Revocation did not start. Verify CA configuration before a new request."})
+		} else if kind == "revoke" {
+			c.Set("skipOperationAudit", true)
+			c.JSON(409, gin.H{"error": "Revocation blocked. Check Operations and verify with the CA. Do not retry."})
+		} else if rootErr != nil {
 			c.Header(outcomeHeader, "rejected")
 			reason := "ca_issue"
 			if kind == "csr" {
 				reason = "ca_sign"
 			}
 			signingFailure(c, rootErr, reason)
+		} else if errors.Is(err, db.ErrLegacyIP) {
+			c.JSON(409, gin.H{"code": "unknown", "error": "An older unresolved request may match this IP address. Check Operations and verify with the CA. Do not retry."})
 		} else if errors.Is(err, db.ErrAuthority) {
 			c.Header(outcomeHeader, "rejected")
 			c.JSON(503, gin.H{"error": db.ErrAuthority.Error()})
@@ -158,10 +200,21 @@ func (h *Handlers) reserve(c *gin.Context, k db.OperationKey, kind, intent strin
 		}
 		return "", nil, nil
 	}
+	c.Set("reserved", op)
+	c.Set("effectiveIntent", effectiveIntent)
+	c.Set("requestDigest", k.Request)
 	return op.ID, ctx, cleanup
 }
 
-func (h *Handlers) signed(c *gin.Context, id string, bundle *step.CertBundle, err error, reason string) bool {
+func (h *Handlers) signed(c *gin.Context, id string, bundle *step.CertBundle, err error, reason string, meta db.Certificate) bool {
+	var invalid *step.UnverifiedLeaf
+	if errors.As(err, &invalid) {
+		_ = h.db.RecordSigning(id, "unknown", invalid.Serial)
+		c.Header(outcomeHeader, "unknown")
+		c.Set("certificateFailureReason", reason)
+		c.JSON(502, gin.H{"code": "unknown", "serial": invalid.Serial, "error": "Unverified certificate. Check Operations and verify with the CA. Do not retry or revoke by this number."})
+		return false
+	}
 	if bundle == nil {
 		state := "rejected"
 		var uncertain *step.UnconfirmedSigning
@@ -182,19 +235,36 @@ func (h *Handlers) signed(c *gin.Context, id string, bundle *step.CertBundle, er
 		signingFailure(c, err, reason)
 		return false
 	}
-	if h.db.RecordSigning(id, "signed", bundle.Serial) != nil {
-		inventoryFailure(c, bundle.Serial)
+	c.Set("missingKey", meta.KeyStrategy == "server" && len(bundle.KeyPEM) == 0)
+	meta.Serial = bundle.Serial
+	meta.NotAfter = bundle.NotAfter
+	meta.OwnerUser = administratorName(c)
+	if h.confirm(c, meta, bundle.Evidence) != nil {
+		inventoryFailure(c, bundle.Serial, nil)
 		return false
 	}
 	return true
 }
 
-func inventoryFailure(c *gin.Context, serial string) {
+func inventoryFailure(c *gin.Context, serial string, err error) {
+	if errors.Is(err, db.ErrSerialConflict) {
+		c.JSON(500, gin.H{"code": "inventory_failed", "serial": serial, "serial_conflict": true, "error": "Serial conflict. Do not retry or revoke by serial. Ask the CA administrator to verify the certificates and keys."})
+		return
+	}
 	c.JSON(500, gin.H{"code": "inventory_failed", "serial": serial,
-		"error": "The CA issued the certificate, but Step UI could not save it in Inventory. Revoke this serial at the CA."})
+		"error": "The CA issued the certificate, but Step UI could not save it in Inventory. Check Inventory → Operations and verify this serial with the CA. Do not retry."})
 }
 
 func issueIntent(r IssueRequest, previous string) string {
+	r.SANs = slices.Clone(r.SANs)
+	for i, name := range r.SANs {
+		r.SANs[i] = step.CanonicalSAN(name)
+	}
+	return rawIssueIntent(r, previous)
+}
+
+// Keep S03's exact request comparison for an already allocated key.
+func rawIssueIntent(r IssueRequest, previous string) string {
 	names := slices.Clone(r.SANs)
 	slices.Sort(names)
 	return digest("issue", previous, r.CN, append([]string{}, slices.Compact(names)...), r.NotAfterDays, r.KeyType)

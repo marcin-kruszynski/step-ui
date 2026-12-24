@@ -77,6 +77,9 @@ func SetupRoutes(r *gin.Engine, handlers *Handlers, trustedOrigin string, extens
 
 	admin := signed.Group("")
 	admin.Use(adminOnly)
+	admin.GET("/operations", handlers.Operations)
+	admin.GET("/operations/:id", handlers.Operations)
+	admin.POST("/operations/:id/reconcile", handlers.Reconcile)
 	admin.GET("/operations/status", func(c *gin.Context) {
 		if origin := c.GetHeader("Origin"); origin != "" && origin != trustedOrigin {
 			c.AbortWithStatus(403)
