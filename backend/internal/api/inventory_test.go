@@ -45,6 +45,32 @@ func inventoryTest(t *testing.T, path string) (*db.Database, func(db.Role, strin
 	}
 }
 
+func TestS02CreatedAtNanosecondPagination(t *testing.T) {
+	d, call := inventoryTest(t, filepath.Join(t.TempDir(), "inventory.db"))
+	first := time.Date(2026, 3, 5, 10, 0, 0, 123000001, time.UTC)
+	rows := []db.Certificate{
+		{ID: "a", CreatedAt: first, Status: "active", NotAfter: first.Add(time.Hour)},
+		{ID: "b", CreatedAt: first.Add(time.Nanosecond), Status: "active", NotAfter: first.Add(time.Hour)},
+	}
+	if err := d.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	for sort, want := range map[string][]string{
+		"":                            {"b", "a"},
+		"&sort=created_at&order=desc": {"b", "a"},
+		"&sort=created_at&order=asc":  {"a", "b"},
+	} {
+		for offset, id := range want {
+			path := fmt.Sprintf("?limit=1&offset=%d%s", offset, sort)
+			w := call(db.RoleViewer, path, "")
+			var result struct{ Certificates []inventoryResponse }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Certificates) != 1 || result.Certificates[0].ID != id {
+				t.Fatalf("%s: expected %s, got %d %s", path, id, w.Code, w.Body)
+			}
+		}
+	}
+}
+
 func TestS02Pages(t *testing.T) {
 	d, call := inventoryTest(t, filepath.Join(t.TempDir(), "inventory.db"))
 	now := time.Now().UTC()

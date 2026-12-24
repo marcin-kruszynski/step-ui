@@ -137,7 +137,7 @@ var inventorySort = map[string]string{
 	"status":     "effective",
 	"not_after":  "julianday(c.not_after)",
 	"days_left":  "julianday(c.not_after)",
-	"created_at": "julianday(c.created_at)",
+	"created_at": "inventory_instant(c.created_at)",
 }
 
 func (f InventoryFilter) Valid() bool {
