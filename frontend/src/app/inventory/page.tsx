@@ -162,6 +162,7 @@ function sourceLabel(cert: Certificate) {
 }
 
 function revocationAdvice(cert: Certificate, canEdit: boolean) {
+  if (cert.serial_conflict) return 'Serial conflict. Check with the CA administrator before any action.'
   if (cert.status !== 'active') return null
   if (canEdit && !cert.serial) {
     return cert.key_delivery === 'failed'
@@ -180,6 +181,7 @@ function revocationAdvice(cert: Certificate, canEdit: boolean) {
 export default function Inventory() {
   const { admin } = useAuth()
   const isAdmin = admin?.role === 'admin'
+  const [revocationNotice, setRevocationNotice] = useState('')
   const [query, setQuery] = useState(initialQuery)
   const [result, setResult] = useState<{ query: Query, page?: Page, failedIds?: Set<string> }>()
   // A dialog or filter change can retire the notice, but cannot undo a confirmed version.
@@ -572,7 +574,7 @@ export default function Inventory() {
       setRefreshing(currentQuery.current === query)
       loadCertificates()
     } catch (error: any) {
-      console.error(fallbackError, error)
+      if (action.revokedId) setRevocationNotice(error.response?.data?.error || fallbackError)
       toast.error(error.response?.data?.error || fallbackError)
       writePending.current = false
       setWriting(false)
@@ -581,15 +583,20 @@ export default function Inventory() {
 
   const handleRevoke = (cert: Certificate) => {
     if (!cert.serial) return
+    const marker = admin?.operation_session
+    if (!marker) {
+      setRevocationNotice('Cannot verify your session. Reload Inventory before revoking.')
+      return
+    }
     return saveRow({
       action: { revokedId: cert.id, success: 'Certificate revoked.' },
       confirmation: `Revoke ${cert.cn} in Step CA?\nSerial number\n${formatCertificateSerial(cert)}\nRecord ID: ${cert.id}\n\n` +
         'If Step CA accepts the request, it marks this serial as revoked and blocks renewal. Clients may still accept the certificate depending on whether and when they check for revocation.',
-      request: () => certificateApi.revokeCertificate(cert.id),
+      request: () => certificateApi.revokeCertificate(cert.id, marker),
       successMessage: (cert.key_delivery === 'failed'
         ? 'Certificate revoked. Open Issue Certificate if you still need a certificate.'
         : 'Certificate revoked successfully!') + ' Record ID: ' + cert.id,
-      fallbackError: 'Failed to revoke certificate',
+      fallbackError: 'Revocation uncertain. Check Inventory → Operations. Do not retry.',
     })
   }
 
@@ -637,6 +644,7 @@ export default function Inventory() {
       <div className="page-shell max-w-7xl">
         <header className="page-heading">
           <PageTitle>Certificate inventory</PageTitle>
+          {canEdit && <Link className="record-action border border-control text-brand" href="/inventory/operations">Operations</Link>}
           <span className="record-count min-h-5 min-w-48 sm:text-right" role="status">
             {page && <>{page.total > 0 && `${query.offset + 1}–${query.offset + page.certificates.length} of `}{page.total} {page.total === 1 ? 'certificate' : 'certificates'}</>}
           </span>
@@ -644,6 +652,7 @@ export default function Inventory() {
         <p className="mb-3 text-sm text-subtle">
           Certificates recorded by this Step UI instance. Certificates issued elsewhere, including via ACME, may be missing.
         </p>
+        {canEdit && revocationNotice && <p role="alert" className="mb-3 text-danger [overflow-wrap:anywhere]">{revocationNotice} <Link href="/inventory/operations" className="underline">Check Operations</Link></p>}
         <p role="status" className="sr-only">{writing ? 'Updating the certificate inventory…' : ''}</p>
         <div className="panel">
           <div className="list-toolbar inventory-filters" role="search" aria-label="Filter inventory">
@@ -740,7 +749,7 @@ export default function Inventory() {
                       </td>
                       <td data-label="Actions" className="px-4 py-2.5 text-sm font-medium">
                         <div className="inventory-actions">
-                          {canEdit && cert.status === 'active' && (
+                          {canEdit && !cert.serial_conflict && cert.status === 'active' && (
                             <Link id={`inventory-renew-${cert.id}`} href={cert.key_strategy === 'server' ? `/issue?renew=${encodeURIComponent(cert.id)}` : '/sign-csr'}
                               className="record-action text-brand">
                               {cert.key_strategy === 'server'
@@ -769,7 +778,7 @@ export default function Inventory() {
                             >
                               Details
                             </button>
-                            {canEdit && cert.status === 'active' && cert.serial && (
+                            {canEdit && !cert.serial_conflict && cert.status === 'active' && cert.serial && (
                               <button
                                 type="button"
                                 aria-disabled={writing || !!savingId}

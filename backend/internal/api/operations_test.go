@@ -3,12 +3,8 @@
 package api
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,23 +47,19 @@ func opRequest(r http.Handler, cookie *http.Cookie, path, key, body, marker stri
 }
 
 func TestOperationConcurrentReplay(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "example.test"}}, priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	csr, _ := json.Marshal(SignCSRRequest{CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))})
 	for _, tc := range []struct{ path, body, command string }{
 		{"/issue", `{"cn":"example.test","retain_certificate":true}`, "ca certificate"},
 		{"/source/renew", "", "ca certificate"},
-		{"/csr", string(csr), "ca sign"},
+		{"/csr", "", "ca sign"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			f := setupDelivery(t)
 			dir := filepath.Dir(f.calls)
+			f.bindFixture(t)
+			csr := f.ca.pair(t, 123456, "example.test")
+			if tc.path == "/csr" {
+				tc.body = csr
+			}
 			// Add a CSR branch to the isolated executor.
 			path := filepath.Join(dir, "step")
 			script, err := os.ReadFile(path)
@@ -78,7 +70,7 @@ func TestOperationConcurrentReplay(t *testing.T) {
  "ca certificate")`, 1)), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err = f.db.CreateCertificate(&db.Certificate{ID: "source", CN: "example.test", SANs: "[]", Status: "active", KeyStrategy: "server", NotAfter: time.Now().Add(time.Hour)}); err != nil {
+			if err = f.db.CreateCertificate(&db.Certificate{ID: "source", CN: "example.test", SANs: "[]", Status: "active", KeyStrategy: "server", KeyType: "ec-p384", NotAfter: time.Now().Add(time.Hour)}); err != nil {
 				t.Fatal(err)
 			}
 			r := opRouter(f.Handlers)
@@ -175,6 +167,7 @@ func TestOperationUnknownAndAccess(t *testing.T) {
 	if strings.Count(string(calls), "ca certificate") != 1 {
 		t.Fatal("signed twice")
 	}
+	f.ca.pair(t, 123456, "host.test", "other.test")
 	if post("C", `{"cn":"host.test","sans":["other.test"]}`).Code != 200 || len(f.notifications) != 1 {
 		t.Fatal("different intent blocked")
 	}
@@ -285,6 +278,7 @@ func TestOperationSessionRenewal(t *testing.T) {
 	if status.Code != 200 || strings.Contains(status.Body.String(), "terminal") || !strings.Contains(status.Body.String(), "123456") {
 		t.Fatal("bad recovery")
 	}
+	f.ca.pair(t, 123457, "leaf.test")
 	if opRequest(r, next, "/issue", "ui.two", body, fresh).Code != 200 || len(f.notifications) != 2 {
 		t.Fatal("deliberate new operation blocked")
 	}
@@ -306,7 +300,7 @@ func TestOperationAuthorityRestart(t *testing.T) {
 	defer pool.Close()
 	client := *f.stepClient
 	client.CAURL = "https://alias.invalid"
-	client.CARootFingerprint = strings.Repeat("AB:", 31) + "AB"
+	client.CARootFingerprint = strings.ToUpper(client.CARootFingerprint[:2] + ":" + client.CARootFingerprint[2:])
 	r := opRouter(NewHandlers(d, &client))
 	for _, key := range []string{"A", "B"} {
 		if !strings.Contains(opRequest(r, f.cookie, "/issue", key, body, "").Body.String(), `"state":"unknown"`) {
@@ -339,7 +333,9 @@ func TestOperationAuthorityRestart(t *testing.T) {
 
 func TestOperationRenewSANAndLimit(t *testing.T) {
 	f := setupDelivery(t)
-	if err := f.db.CreateCertificate(&db.Certificate{ID: "source", CN: "leaf.test", SANs: `["extra.test"]`, Status: "active", KeyStrategy: "server", NotAfter: time.Now().Add(time.Hour)}); err != nil {
+	f.bindFixture(t)
+	f.ca.pair(t, 123456, "leaf.test", "extra.test")
+	if err := f.db.CreateCertificate(&db.Certificate{ID: "source", CN: "leaf.test", SANs: `["extra.test"]`, Status: "active", KeyStrategy: "server", KeyType: "ec-p384", NotAfter: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	r := opRouter(f.Handlers)
@@ -366,7 +362,7 @@ func TestOperationCorrectFirstPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, []byte(strings.Replace(string(script), `"ca root") ;;`, `"ca root") [ "$7" != "$BAD_PIN" ] ;;`, 1)), 0700); err != nil {
+	if err = os.WriteFile(path, []byte(strings.Replace(string(script), `"ca root")`, `"ca root") [ "$7" != "$BAD_PIN" ];`, 1)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	good := f.stepClient.CARootFingerprint

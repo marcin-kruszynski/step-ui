@@ -19,6 +19,7 @@ import (
 )
 
 type inventoryResponse struct {
+	SerialConflict bool `json:"serial_conflict,omitempty"`
 	CertResponse
 	ExpiryMS         *int64     `json:"expiry_ms,omitempty"`
 	UnmatchedFilters []string   `json:"unmatched_filters,omitempty"`
@@ -47,6 +48,16 @@ func inventoryCertificate(row db.InventoryRow) inventoryResponse {
 	return response
 }
 
+func (h *Handlers) inventoryResult(c *gin.Context, row db.InventoryRow) inventoryResponse {
+	result := inventoryCertificate(row)
+	if user, ok := CurrentAdmin(c); ok && user.Role == db.RoleAdmin && row.Serial != "" {
+		if serial, err := row.Certificate.RevocationSerial(); err == nil {
+			result.SerialConflict = db.CheckJournalSerial(h.db.DB, serial, row.ID, "") != nil
+		}
+	}
+	return result
+}
+
 func sendInventoryDetail(c *gin.Context, cert inventoryResponse, conflict bool, err error) {
 	c.Header("Cache-Control", "no-store")
 	switch {
@@ -63,7 +74,7 @@ func sendInventoryDetail(c *gin.Context, cert inventoryResponse, conflict bool, 
 
 func (h *Handlers) GetCertificate(c *gin.Context) {
 	row, err := h.db.InventoryDetail(c.Request.Context(), c.Param("id"))
-	sendInventoryDetail(c, inventoryCertificate(row), false, err)
+	sendInventoryDetail(c, h.inventoryResult(c, row), false, err)
 }
 
 func validInventoryText(s string, max int) bool {
@@ -98,7 +109,7 @@ func (h *Handlers) UpdateMetadata(c *gin.Context) {
 	}
 	m := db.InventoryMetadata{CertificateID: c.Param("id"), InventoryOwner: strings.TrimSpace(*body.Owner), Service: strings.TrimSpace(*body.Service), Version: *body.Version}
 	row, conflict, err := h.db.SaveMetadata(c.Request.Context(), m, administratorName(c))
-	cert := inventoryCertificate(row)
+	cert := h.inventoryResult(c, row)
 	// Use the same folded substring comparison as the list, also on conflict.
 	matches := func(value, filter string) bool {
 		return strings.Contains(db.InventoryFold(value), db.InventoryFold(strings.TrimSpace(filter)))
@@ -145,7 +156,7 @@ func (h *Handlers) ListCertificates(c *gin.Context) {
 	}
 	responses := make([]inventoryResponse, len(rows))
 	for i, row := range rows {
-		responses[i] = inventoryCertificate(row)
+		responses[i] = h.inventoryResult(c, row)
 	}
 	c.JSON(200, gin.H{"certificates": responses, "total": total, "has_more": int64(offset) < total-int64(len(rows))})
 }

@@ -5,6 +5,8 @@ export type Operation = {
   serial?: string
   certificate_id?: string
   message?: string
+  reconciled?: boolean
+  serial_conflict?: boolean
 }
 
 export function operationSlot(scope: string, form: string) {
@@ -24,12 +26,14 @@ export function operationHeaders(key: string, session: string) {
 export function operationFailure(key: string, response?: {
   status: number
   headers: Record<string, unknown>
-  data?: { code?: string, error?: string, serial?: string, certificate?: { id?: string, serial?: string } }
+  data?: { serial_conflict?: boolean, code?: string, error?: string, serial?: string, certificate?: { id?: string, serial?: string } }
 }): Operation {
   const data = response?.data
+  if (data?.serial_conflict) return { key, state: 'unknown', serial: data.serial, serial_conflict: true }
   if (data?.code === 'inventory_failed' || data?.code === 'delivery_failed') {
     return { key, state: data.code, serial: data.certificate?.serial || data.serial, certificate_id: data.certificate?.id }
   }
+  if (data?.code === 'unknown' && data.serial) return { key, state: 'unknown', serial: data.serial }
   if (response?.status !== 408 && response?.headers?.['x-step-operation'] === 'rejected') {
     return { key, state: 'rejected', message: typeof data?.error === 'string' ? data.error : undefined }
   }
@@ -37,6 +41,8 @@ export function operationFailure(key: string, response?: {
 }
 
 export function mergeStatus(previous: Operation, next?: Operation): Operation {
+  if (next?.serial_conflict) return { ...next, state: 'unknown' }
+  if (previous.serial_conflict) return previous
   if (!next) return previous.state === 'processing' ? { ...previous, state: 'unknown' } : previous
   if (previous.key === next.key && previous.state === next.state && !previous.certificate_id &&
       next.certificate_id && (!previous.serial || previous.serial === next.serial)) return next

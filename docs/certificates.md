@@ -56,7 +56,7 @@ If issuance could not be confirmed, check **Inventory**. If the result is missin
 
 ### Certificate could not be saved to Inventory
 
-The issue and renew APIs return `code` set to `inventory_failed`. If the error shows the new serial, revoke it directly at the CA that issued the certificate. If the serial is missing, ask a CA administrator to identify the certificate in the issuing Step CA. Verify the serial before revoking it with the step CLI.
+Issue, renew and CSR signing can return `inventory_failed`. Open [Inventory → Operations](signing-operations.md) in a separate tab. Verify the new serial and reconcile missing metadata if possible. For CSR signing, the key remains with its creator. A failed Inventory write alone is no reason to revoke a CSR certificate. For a lost server key, revoke the verified new serial in Inventory or directly at the issuing CA if the record is missing. If the serial is missing, ask a CA administrator to identify the certificate in the issuing Step CA. Verify the serial before revoking it with the step CLI.
 
 ### Original certificate
 
@@ -85,6 +85,8 @@ The certificate's `key_delivery` field records `failed` or `prepared` independen
 4. The replacement gets a separate Inventory record. For a working original, install and test the replacement before revoking the original serial. If delivery of the replacement key fails, follow [If key delivery fails](#if-key-delivery-fails).
 
 ### Revoke or archive
+
+If the original CA is unverified or a serial is ambiguous, [check the historical binding](signing-operations.md#install-or-upgrade-to-330) before reissue or revocation. After an interrupted revocation, do not repeat it. Review **Inventory → Operations** and verify with the CA. A local repair only records a proven result.
 
 Select **Revoke** and verify the hostname and full serial before confirming. When Step CA accepts the request, it marks that serial as revoked and blocks further renewal of that certificate. Whether and when clients reject it depends on how they check for revocation.
 

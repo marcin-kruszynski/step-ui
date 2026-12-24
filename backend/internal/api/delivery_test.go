@@ -6,7 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -40,6 +43,7 @@ type deliveryResponse struct {
 }
 
 type deliveryTest struct {
+	ca *fixtureCA
 	*Handlers
 	router        *gin.Engine
 	cookie        *http.Cookie
@@ -48,23 +52,55 @@ type deliveryTest struct {
 	calls         string
 }
 
-func setDeliveryPair(t *testing.T, serial int64) {
-	t.Helper()
+type fixtureCA struct {
+	root    *x509.Certificate
+	signing *ecdsa.PrivateKey
+	pin     string
+}
+
+func newFixtureCA(t *testing.T) *fixtureCA {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Fixture CA"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := x509.MarshalECPrivateKey(key)
+	t.Setenv("ROOT", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	pin := sha256.Sum256(der)
+	return &fixtureCA{root, key, hex.EncodeToString(pin[:])}
+}
+
+func (ca *fixtureCA) pair(t *testing.T, serial int64, cn string, sans ...string) string {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn}, DNSNames: sans, NotBefore: ca.root.NotBefore, NotAfter: ca.root.NotAfter}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, ca.root, &key.PublicKey, ca.signing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LEAF", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
-	t.Setenv("KEY", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private})))
+	t.Setenv("KEY", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: priv})))
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: leaf.Subject, DNSNames: sans}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(SignCSRRequest{CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))})
+	return string(body)
+}
+
+func (f *deliveryTest) bindFixture(t *testing.T) {
+	if err := f.db.SaveCASettings(&db.CASettings{RootFingerprint: f.stepClient.CARootFingerprint}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func setupDeliveryHandlers(t *testing.T) *deliveryTest {
@@ -126,12 +162,14 @@ func setupDelivery(t *testing.T) *deliveryTest {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("CALLS", f.calls)
 	t.Setenv("FAIL_AT", "")
-	setDeliveryPair(t, 123456)
+	f.ca = newFixtureCA(t)
+	f.stepClient.CARootFingerprint = f.ca.pin
+	f.ca.pair(t, 123456, "leaf.test")
 	const script = `#!/bin/sh
 set -eu
 echo "$1 $2" >> "$CALLS"
 case "$1 $2" in
-  "ca root") ;;
+  "ca root") printf '%s' "$ROOT" > "$3" ;;
   "ca token") echo eyTest ;;
   "ca certificate")
     if [ "$FAIL_AT" = ca ]; then exit 1; fi
@@ -207,11 +245,13 @@ func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 	} {
 		t.Run(tc.path+"/"+tc.failure, func(t *testing.T) {
 			f := setupDelivery(t)
+			f.ca.pair(t, 123456, "leaf.test", "alt.test")
+			f.bindFixture(t)
 			previousID := ""
 			if tc.path != "/issue" {
 				previousID = "original"
 				original := db.Certificate{
-					ID: previousID, CN: "old.test", SANs: "[]", KeyStrategy: "server",
+					ID: previousID, KeyType: "ec-p384", CN: "old.test", SANs: "[]", KeyStrategy: "server",
 					Serial: "11", Status: "active", NotAfter: time.Now().Add(time.Hour),
 				}
 				if err := f.db.CreateCertificate(&original); err != nil {
@@ -245,10 +285,15 @@ func TestDeliveryFailureKeepsRevocableCertificate(t *testing.T) {
 				t.Fatal("failed revocation changed the record")
 			}
 			t.Setenv("FAIL_AT", "")
-			f.request(t, "POST", url+"/revoke", "", 200)
+			f.request(t, "POST", url+"/revoke", "", 409)
 			calls, err := os.ReadFile(f.calls)
-			if err != nil || strings.Count(string(calls), "ca revoke\nserial 123456\n") != 2 || strings.Join(f.notifications, ",") != "revoked" {
+			if err != nil || strings.Count(string(calls), "ca revoke\nserial 123456\n") != 1 || len(f.notifications) != 0 {
 				t.Fatal("wrong revocation serial or notification")
+			}
+			// Independently supply a confirmed result to exercise the legacy database helper.
+			row, err := f.db.GetCertificate(cert.ID)
+			if err != nil || f.db.ConfirmRevocation(row, "tester") != nil {
+				t.Fatal("fixture revocation")
 			}
 			if err := f.db.ArchiveCertificate(cert.ID, "tester"); err != nil {
 				t.Fatal(err)
@@ -291,14 +336,22 @@ func TestDeliveryMissingOutput(t *testing.T) {
 			t.Setenv("FAIL_AT", failure)
 			if failure == "mismatched" {
 				leaf := os.Getenv("LEAF")
-				setDeliveryPair(t, 654321)
+				f.ca.pair(t, 654321, "leaf.test", "alt.test")
 				t.Setenv("LEAF", leaf)
 			}
 			body := `{"cn":"leaf.test"}`
 			stage := "key_read"
 			if failure == "empty-pfx" {
+				f.ca.pair(t, 123456, "leaf.test", "alt.test")
 				body = deliveryRequest
 				stage = "pfx_create"
+			}
+			if failure == "mismatched" {
+				result := f.request(t, "POST", "/issue", body, 502)
+				if result.Code != "unknown" || result.Serial != "123456" || result.Download != nil || result.Certificate.ID != "" {
+					t.Fatal("mismatch confirmed")
+				}
+				return
 			}
 			result := f.request(t, "POST", "/issue", body, 500)
 			if result.Code != "delivery_failed" || result.Certificate.Serial != "123456" || result.Download != nil || result.Certificate.HasRetainedCertificate != (failure == "empty-pfx") {
@@ -311,6 +364,7 @@ func TestDeliveryMissingOutput(t *testing.T) {
 
 func TestDeliveryAuditRollback(t *testing.T) {
 	f := setupDelivery(t)
+	f.ca.pair(t, 123456, "leaf.test", "alt.test")
 	if err := f.db.DB.Exec("CREATE TRIGGER reject_failure BEFORE INSERT ON audit_events WHEN NEW.action = 'delivery_failed' BEGIN SELECT RAISE(ABORT, 'test'); END").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -332,13 +386,14 @@ func TestDeliveryAuditRollback(t *testing.T) {
 
 func TestDeliveryPreparedWithTerminalFallback(t *testing.T) {
 	f := setupDelivery(t)
+	f.ca.pair(t, 123456, "leaf.test", "alt.test")
 	for i := 0; i < maxPendingBundles; i++ {
 		f.terminal.pending[[32]byte{byte(i)}] = pendingBundle{}
 	}
 	result := f.request(t, "POST", "/issue", deliveryRequest, 200)
 	for _, format := range []string{"pfx", "pem"} {
 		if format == "pem" {
-			setDeliveryPair(t, 654321)
+			f.ca.pair(t, 654321, "leaf.test", "alt.test")
 			result = f.request(t, "POST", "/"+result.Certificate.ID+"/renew", "", 200)
 		}
 		if result.Certificate.KeyDelivery != "prepared" || result.Download == nil || result.Download.Terminal != nil {

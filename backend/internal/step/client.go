@@ -17,6 +17,7 @@ import (
 )
 
 type CertBundle struct {
+	Evidence     Evidence
 	CertPEM      []byte
 	KeyPEM       []byte
 	ChainPEM     []byte
@@ -109,7 +110,7 @@ func (s *StepClient) PrepareRoot(parent context.Context) (context.Context, func(
 // authorization returns the common flags for the final CA command.
 func (s *StepClient) authorization(ctx context.Context, dir, subject string, sans []string, revoke bool) ([]string, error) {
 	rootPath := filepath.Join(dir, "root.crt")
-	if root, ok := ctx.Value(preparedRootKey{}).(preparedRoot); ok && root.client == s && !revoke {
+	if root, ok := ctx.Value(preparedRootKey{}).(preparedRoot); ok && root.client == s {
 		rootPath = root.path
 	} else if err := s.fetchRoot(ctx, rootPath); err != nil {
 		return nil, err
@@ -174,7 +175,11 @@ func (s *StepClient) IssueCertificate(ctx context.Context, cn string, sans []str
 	}
 	// Preserve the confirmed serial even when the private key is unavailable.
 	bundle.KeyPEM, err = os.ReadFile(keyPath)
-	if err != nil {
+	bundle.Evidence = s.verifyLeaf(bundle, auth[len(auth)-1], cn, keyType, sans, nil)
+	if bundle.Evidence.Leaf == "" {
+		return nil, &UnverifiedLeaf{bundle.Serial}
+	}
+	if err != nil || len(bundle.KeyPEM) == 0 {
 		return bundle, errKeyRead
 	}
 	return bundle, nil
@@ -248,8 +253,20 @@ func (s *StepClient) SignCSR(ctx context.Context, csrPEM string, notAfterDays in
 		return nil, err
 	}
 	bundle.CN, bundle.SANs = cn, sans
+	bundle.Evidence = s.verifyLeaf(bundle, auth[len(auth)-1], cn, "", sans, csr)
+	if bundle.Evidence.Leaf == "" {
+		return nil, &UnverifiedLeaf{bundle.Serial}
+	}
 	return bundle, nil
 }
+
+type UnverifiedLeaf struct{ Serial string }
+
+func (*UnverifiedLeaf) Error() string { return "certificate verification failed" }
+
+type UnconfirmedRevocation struct{ error }
+
+func (e *UnconfirmedRevocation) Unwrap() error { return e.error }
 
 // UnconfirmedSigning distinguishes failures after the signing boundary
 // from preparation failures (validation, temporary files, root or token).
@@ -324,13 +341,20 @@ func (s *StepClient) RevokeCertificate(ctx context.Context, serial string) error
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	args := []string{"ca", "revoke", serial}
-	output, err := runStep(ctx, append(args, auth...)...)
+	var started bool
+	output, err := runCommand(ctx, &started, append(args, auth...)...)
+	if !started {
+		return err
+	}
 	if err != nil {
 		// A retry after a successful CA call may find the local write unfinished.
 		confirmed := fmt.Sprintf("certificate with serial number '%s' is already revoked", serial)
-		if !strings.Contains(string(output), confirmed) {
-			return err
+		if strings.TrimSpace(string(output)) != confirmed {
+			return &UnconfirmedRevocation{err}
 		}
 	}
 	return nil

@@ -151,7 +151,9 @@ function Renewal({ id }: { id: string }) {
     }
     certificateApi.getCertificate(id).then(({ certificate }) => {
       if (!current) return
-      if (certificate.status !== 'active' || certificate.archived_at) {
+      if (certificate.serial_conflict) {
+        setError('Serial conflict. Ask the CA administrator to verify the certificates and keys.')
+      } else if (certificate.status !== 'active' || certificate.archived_at) {
         setError('Only active, unarchived certificates can be reissued.')
       } else if (certificate.key_strategy !== 'server') {
         setError('Submit a fresh CSR for a client-managed key.')
@@ -228,7 +230,8 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
     setDownloadData(null)
     setFailure(null)
   })
-  const failure = lastFailure?.kind === 'unconfirmed' && flow.operation?.state !== 'unknown' ? null : lastFailure
+  const conflict = flow.operation?.serial_conflict
+  const failure = !conflict && flow.operation?.state === (lastFailure?.kind === 'unconfirmed' ? 'unknown' : lastFailure?.kind) ? lastFailure : null
   const statusOnly = flow.blocked || flow.needsDecision
   const [downloadStarted, setDownloadStarted] = useState(false)
   const resultSection = useRef<HTMLElement>(null)
@@ -308,10 +311,11 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       const response = source
         ? await certificateApi.renewCertificate(source.id, request, attempt.headers)
         : await certificateApi.issueCertificate(request, attempt.headers)
-      if (!attempt.success(response)) return
+      const outcome = attempt.success(response)
+      if (!outcome) return
       setDownloadStarted(false)
       setDownloadData({ ...response.download, requestedTerminal: Boolean(request.terminal_download), format: request.format })
-      toast.success(source ? 'Replacement certificate issued' : 'Certificate issued successfully!')
+      if (outcome === 'confirmed') toast.success(source ? 'Replacement certificate issued' : 'Certificate issued successfully!')
     } catch (error: any) {
       const state = attempt.failure(error)
       if (!state) return
@@ -322,7 +326,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       } else if (code === 'delivery_failed' || code === 'inventory_failed') {
         // Keep the cause. The UI supplies the revocation advice for the available serial.
         const message = typeof problem.error === 'string' ? problem.error.trim() : ''
-        const cause = message.replace(serverRevocationAdvice, ' ').trim()
+        const cause = message.replace(serverRevocationAdvice, ' ').split(' Check Inventory → Operations')[0].trim()
         setFailure({
           kind: code,
           message: cause === issuanceFailureDescription[code] ? '' : cause,
@@ -367,7 +371,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             <p className="text-xs text-subtle">Expires {formatDate(source.not_after)}</p>
           </div>
           <p>Step UI generates a new private key and saves a separate record. The original is not automatically revoked.</p>
-          {!failure && !downloadData && (originalKeyFailed
+          {!conflict && !failure && !downloadData && (originalKeyFailed
             ? <p><strong className="text-danger">Original key delivery failed.</strong> <OriginalRevocation serial={source.serial} /></p>
             : <p>Install and test the replacement before revoking the original.</p>)}
         </div>}
@@ -530,10 +534,11 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             <>
               <h2 className="font-semibold">Unable to confirm issuance</h2>
               <strong>Outcome unknown. Do not issue again.</strong>
-              <UnconfirmedIssuanceAdvice message={failure.message} />
+              {flow.operation?.serial ? <p>Check Operations. Do not retry or act on the unverified number.</p>
+                : <UnconfirmedIssuanceAdvice message={failure.message} />}
               <p className="mt-1">
                 If the Inventory result is missing or unclear, ask a CA administrator to check whether the CA issued
-                a certificate for this request before retrying. If it did and you have no bundle, verify and revoke the new serial.
+                a certificate for this request before retrying. Verify the issuer and public key before taking action.
                 {source && ' Leave a working original in place.'}
               </p>
               {originalKeyFailed && <div className="mt-3 space-y-1 border-t border-danger-line pt-3 text-body">{originalResult}</div>}
@@ -551,10 +556,10 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
                   <p>{failure.serial
                     ? failure.kind === 'delivery_failed'
                       ? <>Revoke this serial in <Link href="/inventory" className="font-medium text-brand underline">Inventory</Link> before retrying.</>
-                      : 'Revoke this serial directly at the CA before retrying.'
+                      : 'Check Operations and verify the result with the CA. Do not retry. Only if the key is lost, revoke the verified new serial.'
                     : failure.kind === 'delivery_failed'
                       ? <>Confirm the new serial in <Link href="/inventory" className="font-medium text-brand underline">Inventory</Link> before revoking it there. If you cannot confirm it there, ask a CA administrator to {identifyAtCA}</>
-                      : <>Ask a CA administrator to {identifyAtCA}</>}</p>
+                      : <>Ask a CA administrator to {identifyAtCA} Check Operations. Do not retry. Only revoke if the key is lost.</>}</p>
                 </div>
                 {originalResult && <div className="space-y-1 border-t border-danger-line pt-3 sm:border-l sm:border-t-0 sm:pl-3 sm:pt-0">{originalResult}</div>}
               </div>
@@ -566,16 +571,21 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       {/* Download Section */}
       {downloadData && (
         <section ref={resultSection} tabIndex={-1} aria-labelledby="issued-certificate-title"
-          className="mt-3 scroll-mt-3 bg-success-soft border border-success-line rounded-lg p-4">
-          <div className="flex items-center">
-            <Shield className="h-8 w-8 text-success" />
-            <div className="ml-4">
-              <h2 id="issued-certificate-title" className="text-lg font-medium text-success">{source ? 'Replacement certificate issued' : 'Certificate Issued Successfully!'}</h2>
-              <p className="text-sm text-success">
-                {warning || 'Bundle download started. Keep your private key in a safe place.'}
-              </p>
+          className={conflict ? 'panel mt-3 scroll-mt-3 p-4' : 'mt-3 scroll-mt-3 bg-success-soft border border-success-line rounded-lg p-4'}>
+          {conflict ? <>
+            <h2 id="issued-certificate-title" className="font-semibold text-danger">Serial conflict. Save the bundle securely. Do not install it.</h2>
+            <p>{warning || 'Bundle download started.'}</p>
+          </> : (
+            <div className="flex items-center">
+              <Shield className="h-8 w-8 text-success" />
+              <div className="ml-4">
+                <h2 id="issued-certificate-title" className="text-lg font-medium text-success">{source ? 'Replacement certificate issued' : 'Certificate Issued Successfully!'}</h2>
+                <p className="text-sm text-success">
+                  {warning || 'Bundle download started. Keep your private key in a safe place.'}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
           <div className="mt-4">
             <button
               onClick={handleDownload}
@@ -586,7 +596,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             </button>
           </div>
           <p className="mt-2 text-sm text-body">You can download the browser copy again until you leave or refresh this result.</p>
-          {source && (originalKeyFailed
+          {!conflict && source && (originalKeyFailed
             ? <p className="mt-2 text-sm text-body"><strong className="text-danger">Original key delivery failed.</strong> <OriginalRevocation serial={source.serial} /></p>
             : <p className="mt-2 text-sm text-body">Install and test the replacement before revoking the original.</p>)}
           {downloadData.terminal && <TerminalDownload key={downloadData.terminal.expires_at}
@@ -594,7 +604,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
           {downloadData.requestedTerminal && !downloadData.terminal && <p role="status" className="mt-2 text-sm text-body">
             A terminal command is unavailable for this bundle. Save the ZIP using the browser download.
           </p>}
-          <div className="mt-4 p-4 bg-success-soft rounded-md">
+          {!conflict && <div className="mt-4 p-4 bg-success-soft rounded-md">
             <h4 className="text-sm font-medium text-success mb-2">Installation Instructions:</h4>
             <ul className="text-sm text-success space-y-1">
               <li>• Extract the downloaded ZIP file</li>
@@ -604,7 +614,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
                 : 'Store privkey.pem securely. This is your copy of the private key.'}</li>
               <li>• See README.txt for detailed installation instructions</li>
             </ul>
-          </div>
+          </div>}
         </section>
       )}
     </>

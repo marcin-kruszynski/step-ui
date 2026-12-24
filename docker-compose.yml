@@ -40,6 +40,7 @@ services:
     ports:
       - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_API_PORT:-8080}:8080"
     environment:
+      - STEP_UI_DISABLE_REPAIR=${STEP_UI_DISABLE_REPAIR:-}
       - CA_URL=${CA_URL:-}
       - CA_ROOT_FINGERPRINT=${CA_ROOT_FINGERPRINT:-}
       - PROVISIONER_NAME=${PROVISIONER_NAME:-}

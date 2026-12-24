@@ -32,6 +32,7 @@ api.interceptors.request.use(async config => {
 })
 
 export interface Certificate {
+  serial_conflict?: boolean
   id: string
   cn: string
   sans: string[]
@@ -272,8 +273,13 @@ export const certificateApi = {
   },
 
   // Revoke a certificate
-  revokeCertificate: async (id: string) => {
-    const response = await api.post(`/api/certs/${id}/revoke`)
+  revokeCertificate: async (id: string, marker: string) => {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const key = 'ui.' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+    const response = await api.post(`/api/certs/${id}/revoke`, undefined, {
+      headers: { 'Idempotency-Key': key, 'X-Step-Session': marker },
+    })
+    if (response.data?.operation && response.data.operation.state !== 'completed') throw new Error('Unconfirmed revocation')
     return response.data
   },
 

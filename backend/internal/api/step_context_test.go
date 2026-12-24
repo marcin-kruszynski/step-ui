@@ -5,13 +5,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
+
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,36 +76,8 @@ func stepRequestContext(t *testing.T, calls, hang string, status int) (context.C
 
 func TestStepRequestCancellation(t *testing.T) {
 	dir := t.TempDir()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := pkix.Name{CommonName: "host.test"}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(42), Subject: subject, NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	if err := os.WriteFile(filepath.Join(dir, "leaf"), leaf, 0600); err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(filepath.Join(dir, "key"), keyPEM, 0600); err != nil {
-		t.Fatal(err)
-	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: subject}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sign, err := json.Marshal(SignCSRRequest{CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := newFixtureCA(t)
+	sign := ca.pair(t, 42, "host.test")
 	const script = `#!/bin/sh
 set -eu
 if [ "$2" = "$HANG" ]; then
@@ -120,11 +88,11 @@ fi
 echo "$2" >> "$CALLS"
 if [ "$2" = "$HANG" ]; then exec /bin/sleep 30; fi
 case "$2" in
-  root) ;;
+  root) printf '%s' "$ROOT" > "$3" ;;
   revoke) [ "$3" = "$EXPECTED_SERIAL" ] ;;
   token) echo eyTest ;;
-  certificate) /bin/cat "$PATH/leaf" > "$4"; /bin/cat "$PATH/key" > "$5" ;;
-  sign) /bin/cat "$PATH/leaf" > "$4" ;;
+  certificate) printf '%s' "$LEAF" > "$4"; printf '%s' "$KEY" > "$5" ;;
+  sign) printf '%s' "$LEAF" > "$4" ;;
   p12) echo test-pfx > "$3" ;;
   *) exit 1 ;;
 esac
@@ -156,8 +124,10 @@ esac
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupDeliveryHandlers(t)
+			f.stepClient.CARootFingerprint = ca.pin
+			f.bindFixture(t)
 			f.router.POST("/sign", f.SignCSR)
-			source := db.Certificate{ID: "source", CN: "host.test", SANs: "[]", Status: "active", KeyStrategy: "server",
+			source := db.Certificate{ID: "source", CN: "host.test", SANs: "[]", Status: "active", KeyStrategy: "server", KeyType: "ec-p384",
 				Serial: "17", SerialFormat: "decimal", NotAfter: time.Now().Add(time.Hour)}
 			if err := f.db.CreateCertificate(&source); err != nil {
 				t.Fatal(err)
@@ -191,6 +161,9 @@ esac
 			var result deliveryResponse
 			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || (result.Download != nil) != (tc.status == http.StatusOK) {
 				t.Fatal("invalid response or unexpected download")
+			}
+			if tc.hang == "revoke" && (result.Serial != "17" || !strings.Contains(rec.Body.String(), "Do not retry")) {
+				t.Fatal("revocation timeout lost target or safety guidance")
 			}
 			got, _ := os.ReadFile(f.calls)
 			if strings.Join(strings.Fields(string(got)), " ") != tc.calls {

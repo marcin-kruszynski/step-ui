@@ -37,6 +37,14 @@ func (cert Certificate) RevocationSerial() (string, error) {
 
 // ConfirmRevocation records a confirmed CA result only once, including on retry.
 func (d *Database) ConfirmRevocation(cert *Certificate, who string) error {
+	return d.CommitRevocation("", cert, who)
+}
+
+func (d *Database) CommitRevocation(id string, cert *Certificate, who string) error {
+	opSerial, serialErr := d.RevocationSerial(cert)
+	if id != "" && serialErr != nil {
+		return serialErr
+	}
 	var event *AuditEvent
 	err := d.DB.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&Certificate{}).
@@ -54,8 +62,17 @@ func (d *Database) ConfirmRevocation(cert *Certificate, who string) error {
 			Details:   "CA confirmed revocation for serial " + cert.Serial,
 			Timestamp: time.Now().UTC(),
 		}
-		return tx.Create(event).Error
+		if err := tx.Create(event).Error; err != nil {
+			return err
+		}
+		if id != "" {
+			return transition(tx, id, "signed", "completed", opSerial, cert.ID)
+		}
+		return nil
 	})
+	if err != nil && id != "" {
+		_ = transition(d.DB, id, "signed", "inventory_failed", opSerial, "")
+	}
 	if err == nil && event != nil {
 		d.certificateCommitted(cert, event)
 	}
@@ -91,4 +108,64 @@ func (d *Database) RevocationSerial(cert *Certificate) (string, error) {
 		}
 	}
 	return "", err
+}
+
+// Include archived rows and ambiguous legacy encodings in collision checks.
+func SameSerial(cert Certificate, serial string) bool {
+	for _, base := range []int{10, 16} {
+		if base == 10 && cert.SerialFormat == "hex" || base == 16 && cert.SerialFormat == "decimal" {
+			continue
+		}
+		if n, ok := new(big.Int).SetString(cert.Serial, base); ok && n.String() == serial {
+			return true
+		}
+	}
+	return false
+}
+
+var ErrSerialConflict = errors.New("certificate serial collision")
+
+// The journal is bound to one root. Include every actor, even when the
+// competing result has not reached Inventory. Only the original signing
+// operation or a single completed issuance linked to the target is exempt.
+func CheckJournalSerial(tx *gorm.DB, serial, certID, operationID string) error {
+	var matches []Operation
+	err := tx.Select("id,certificate_id,state").Where("serial=? AND kind IN ('issue','renew','csr') AND state IN ('signed','inventory_failed','completed','delivery_failed')", serial).Limit(2).Find(&matches).Error
+	if err != nil {
+		return err
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	if len(matches) == 1 {
+		m := matches[0]
+		if operationID != "" && operationID == m.ID {
+			return nil
+		}
+		if certID != "" && m.CertificateID == certID && (m.State == "completed" || m.State == "delivery_failed") {
+			return nil
+		}
+	}
+	return ErrSerialConflict
+}
+
+func CheckSerial(tx *gorm.DB, serial, except, operationID string) error {
+	if err := CheckJournalSerial(tx, serial, except, operationID); err != nil {
+		return err
+	}
+	var rows []Certificate
+	if err := tx.Select("id,serial,serial_format").Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if (except == "" || row.ID != except) && SameSerial(row, serial) {
+			return ErrSerialConflict
+		}
+	}
+	return nil
+}
+
+func (d *Database) RejectRevocation(id string) bool {
+	r := d.DB.Model(&Operation{}).Where("id=? AND kind='revoke' AND state='started'", id).Updates(map[string]any{"state": "rejected", "revoke_guard": nil})
+	return r.Error == nil && r.RowsAffected == 1
 }

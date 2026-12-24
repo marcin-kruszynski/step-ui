@@ -24,6 +24,7 @@ interface AuditPage {
 }
 
 const actions = {
+  reconcile: 'Reconcile operation',
   metadata: 'Edit inventory details',
   issue: 'Issue certificate', sign: 'Sign CSR', renew: 'Renew certificate', revoke: 'Revoke certificate',
   delivery: 'Key delivery', archive: 'Archive certificate', restore: 'Restore certificate',
@@ -31,6 +32,7 @@ const actions = {
 }
 
 const labels: Record<string, string> = {
+  reconciled: actions.reconcile,
   metadata_updated: actions.metadata,
   issued: actions.issue, issue_failed: actions.issue, signed_csr: actions.sign, sign_failed: actions.sign,
   renewed: actions.renew, renew_failed: actions.renew, revoked: actions.revoke, revoke_failed: actions.revoke,

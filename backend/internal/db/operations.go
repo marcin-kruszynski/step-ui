@@ -12,26 +12,38 @@ import (
 
 // Only metadata. The request fingerprint deliberately excludes PFX passwords.
 type Operation struct {
-	ID            string `gorm:"primaryKey"`
-	OriginalKey   string
-	Scope         string `gorm:"not null"`
-	Intent        string `gorm:"not null"`
-	Kind          string
-	State         string `gorm:"not null"`
-	Serial        string
-	CertificateID string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	IntentVersion     int
+	ResponseAttempted bool
+	Proof             string
+	Delivery          string
+	PreviousID        string
+	PreviousSerial    string
+	TargetID          string
+	RevokeGuard       *string `gorm:"uniqueIndex"`
+	Reconciled        bool
+	ID                string `gorm:"primaryKey"`
+	OriginalKey       string
+	Scope             string `gorm:"not null"`
+	Intent            string `gorm:"not null"`
+	Kind              string
+	State             string `gorm:"not null"`
+	Serial            string `gorm:"index"`
+	CertificateID     string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // A second key encountering an unresolved operation stays bound to it even
 // after completion. Never promote a replay into a new signing request.
 type OperationKey struct {
-	Scope       string `gorm:"primaryKey"`
-	Key         string `gorm:"primaryKey"`
-	Request     string
-	OperationID string
+	LegacyIPIntent string `gorm:"-"`
+	Scope          string `gorm:"primaryKey"`
+	Key            string `gorm:"primaryKey"`
+	Request        string
+	OperationID    string
 }
+
+var ErrLegacyIP = errors.New("unresolved legacy IP intent")
 
 const pending = "state IN ('started','unknown','signed','inventory_failed')"
 
@@ -126,12 +138,43 @@ func (d *Database) reserveOperation(k OperationKey, op Operation, fp string, ver
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}
+		if op.Kind == "revoke" {
+			if err := CheckSerial(tx, op.Serial, op.TargetID, ""); err != nil {
+				return err
+			}
+			var target Certificate
+			if err := tx.Where("id=? AND status <> 'revoked' AND archived_at IS NULL", op.TargetID).Take(&target).Error; err != nil {
+				return err
+			}
+			if current, err := (&Database{DB: tx}).RevocationSerial(&target); err != nil || current != op.Serial {
+				return errors.New("revocation target changed")
+			}
+		}
 		if err := bindOperations(tx, fp, verified); err != nil {
 			return err
 		}
+		// S03 stored only a digest of the original spelling. Match known
+		// spellings first. An unmatched old digest cannot exclude another
+		// spelling, so do not allocate a new signature or guess a case.
+		if k.LegacyIPIntent != "" {
+			var matches []Operation
+			if err := tx.Where("scope=? AND kind=? AND intent IN ? AND "+pending, op.Scope, op.Kind, []string{op.Intent, k.LegacyIPIntent}).Limit(2).Find(&matches).Error; err != nil {
+				return err
+			}
+			if len(matches) == 1 {
+				return tx.Model(&k).Update("operation_id", matches[0].ID).Error
+			}
+			var old int64
+			if err := tx.Model(&Operation{}).Where("scope=? AND kind=? AND COALESCE(intent_version,0)=0 AND "+pending, op.Scope, op.Kind).Count(&old).Error; err != nil {
+				return err
+			}
+			if old > 0 {
+				return ErrLegacyIP
+			}
+		}
 		// The probe saw an empty journal. A competing first request may
 		// already have completed while this request was verifying the root.
-		if verified {
+		if verified && op.Kind != "revoke" {
 			var concurrent Operation
 			match := tx.Where("scope = ? AND intent = ?", op.Scope, op.Intent).Order("created_at").Limit(1).Find(&concurrent)
 			if match.Error != nil {
@@ -148,6 +191,9 @@ func (d *Database) reserveOperation(k OperationKey, op Operation, fp string, ver
 		if result.RowsAffected == 1 {
 			won = true
 			return nil
+		}
+		if op.Kind == "revoke" {
+			return errors.New("revocation already reserved")
 		}
 		var existing Operation
 		if err := tx.Where("scope = ? AND intent = ? AND "+pending, op.Scope, op.Intent).Take(&existing).Error; err != nil {
@@ -176,6 +222,11 @@ func transition(tx *gorm.DB, id, from, to, serial, certID string) error {
 }
 
 func (d *Database) CommitOperation(id string, cert *Certificate, artifact *CertificateArtifact, event *AuditEvent) error {
+	if cert.KeyDelivery != "" {
+		if err := d.DB.Model(&Operation{}).Where("id=? AND state='signed'", id).Update("delivery", cert.KeyDelivery).Error; err != nil {
+			return err
+		}
+	}
 	err := d.createCertificateWithArtifact(cert, artifact, event, id)
 	if err != nil {
 		// A commit error may be ambiguous. Never overwrite a completed operation.

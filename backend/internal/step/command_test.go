@@ -95,12 +95,13 @@ func TestStepRespectsParentDeadline(t *testing.T) {
 func TestStepErrorsAndConfirmedRevocation(t *testing.T) {
 	fakeStep(t, `
 if [ "$2" = "$STAGE" ]; then
-	echo "test-password eySecretToken" >&2
+	if [ "$3" != 42 ] || [ "$MIXED" = yes ]; then echo "test-password eySecretToken" >&2; fi
 	echo "certificate with serial number '42' is already revoked"
 	exit 1
 fi
 echo eySecretToken
 `)
+	t.Setenv("MIXED", "yes")
 	client := StepClient{ProvisionerPassword: "test-password"}
 	for _, stage := range []string{"root", "token", "certificate", "p12", "revoke"} {
 		t.Setenv("STAGE", stage)
@@ -117,6 +118,10 @@ echo eySecretToken
 			t.Errorf("%s: unexpected error %v", stage, err)
 		}
 	}
+	if err := client.RevokeCertificate(t.Context(), "42"); err == nil {
+		t.Fatal("mixed confirmation accepted")
+	}
+	t.Setenv("MIXED", "no")
 	if err := client.RevokeCertificate(t.Context(), "42"); err != nil {
 		t.Fatalf("known revocation not recognized: %v", err)
 	}
@@ -126,7 +131,7 @@ func TestStepWaitDelay(t *testing.T) {
 	// The CLI exits immediately, but its child keeps stdout open past WaitDelay.
 	dir := fakeStep(t, `
 case "$2" in
-  root) exit 0 ;;
+  root) printf '%s' "$ROOT" > "$3"; exit 0 ;;
   token)
     if [ "$MODE" = partial ]; then
       printf eyPartial
@@ -154,11 +159,11 @@ exit 0
 			t.Fatal(err)
 		}
 	}
-	client := StepClient{}
+	client := StepClient{CARootFingerprint: os.Getenv("PIN")}
 	for _, mode := range []string{"issued", "missing", "corrupt", "failed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MODE", mode)
-			got, err := client.IssueCertificate(t.Context(), "host.test", nil, 0, "")
+			got, err := client.IssueCertificate(t.Context(), "host.test", nil, 0, "ec-p256")
 			if mode == "issued" {
 				if err != nil || got.Serial != "3" {
 					t.Fatal("lost confirmed certificate")

@@ -1,13 +1,8 @@
 package api
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
+
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +20,7 @@ import (
 
 const auditOrigin = "https://ui.example.test"
 
-func auditServer(t *testing.T) (*db.Database, *gin.Engine, string) {
+func auditServer(t *testing.T, pins ...string) (*db.Database, *gin.Engine, string) {
 	t.Helper()
 	_, database := setupAuthHTTPTest(t)
 	token, err := auth.CreateSession(database.DB, 1)
@@ -39,7 +34,11 @@ func auditServer(t *testing.T) (*db.Database, *gin.Engine, string) {
 			t.Error("committed certificate operation was not marked as audited")
 		}
 	})
-	SetupRoutes(router, NewHandlers(database, &step.StepClient{CARootFingerprint: strings.Repeat("ab", 32), MaxDuration: 24 * time.Hour}), auditOrigin)
+	pin := strings.Repeat("ab", 32)
+	if len(pins) > 0 {
+		pin = pins[0]
+	}
+	SetupRoutes(router, NewHandlers(database, &step.StepClient{CARootFingerprint: pin, MaxDuration: 24 * time.Hour}), auditOrigin)
 	return database, router, token
 }
 
@@ -131,57 +130,38 @@ func TestAuditAccessAndHistory(t *testing.T) {
 
 // Supply a disposable CLI and a synthetic certificate. No real CA, config or
 // provisioner is involved, including when a command unexpectedly changes.
-func auditStep(t *testing.T) string {
+func auditStep(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	public, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(42), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TEST_LEAF", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TEST_KEY", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})))
 	script := `#!/bin/sh
 case "$2" in
   certificate|sign|revoke) if [ "$TEST_FAIL" = yes ]; then echo SECRET-CLI >&2; exit 1; fi ;;
 esac
 case "$2" in
-  root|revoke) exit 0 ;;
+  root) printf '%s' "$ROOT" > "$3" ;;
+  revoke) exit 0 ;;
   token) echo eySECRET ;;
-  certificate) echo "$TEST_KEY" > "$5"; echo "$TEST_LEAF" > "$4" ;;
-  sign) echo "$TEST_LEAF" > "$4" ;;
+  certificate) echo "$KEY" > "$5"; echo "$LEAF" > "$4" ;;
+  sign) echo "$LEAF" > "$4" ;;
   *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "step"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "SECRET.test"}}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(SignCSRRequest{CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(body)
 }
-
 func TestCertificateAuditOutcomes(t *testing.T) {
-	database, router, token := auditServer(t)
-	csr := auditStep(t)
+	auditStep(t)
+	ca := newFixtureCA(t)
+	database, router, token := auditServer(t, ca.pin)
+	if err := database.SaveCASettings(&db.CASettings{RootFingerprint: ca.pin}); err != nil {
+		t.Fatal(err)
+	}
+	csr := ca.pair(t, 42, "SECRET.test", "SECRET.test")
 	var alerts []string
 	database.OnCertificate = func(event db.CertificateEvent) { alerts = append(alerts, event.Action) }
-	source := db.Certificate{ID: "source", CN: "SECRET.test", Status: "active", KeyStrategy: "server", SANs: "[]", NotAfter: time.Now().Add(time.Hour), Serial: "123", SerialFormat: "decimal"}
+	source := db.Certificate{ID: "source", CN: "SECRET.test", Status: "active", KeyStrategy: "server", KeyType: "ec-p384", SANs: "[]", NotAfter: time.Now().Add(time.Hour), Serial: "123", SerialFormat: "decimal"}
 	if err := database.CreateCertificate(&source); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +181,7 @@ func TestCertificateAuditOutcomes(t *testing.T) {
 			(status >= 400 && (event.Details != reason || event.CertID != id)) || (status == 200 && event.CertID == "") {
 			t.Fatalf("%s: wrong actor, action, timestamp, target or reason", path)
 		}
-		for _, secret := range []string{"SECRET", "CERTIFICATE REQUEST", "PRIVATE KEY", token, strings.Split(os.Getenv("TEST_KEY"), "\n")[1]} {
+		for _, secret := range []string{"SECRET", "CERTIFICATE REQUEST", "PRIVATE KEY", token, strings.Split(os.Getenv("KEY"), "\n")[1]} {
 			if strings.Contains(event.Details, secret) {
 				t.Fatalf("%s: sensitive audit details", path)
 			}
@@ -220,7 +200,12 @@ func TestCertificateAuditOutcomes(t *testing.T) {
 	check("issue", issue, 500, "issue_failed", "ca_issue", "")
 	check("sign-csr", csr, 500, "sign_failed", "ca_sign", "")
 	check("source/renew", "", 500, "renew_failed", "ca_issue", "source")
-	check("source/revoke", "", 502, "revoke_failed", "ca_revoke", "source")
+	other := source
+	other.ID, other.Serial = "uncertain", "456"
+	if err := database.CreateCertificate(&other); err != nil {
+		t.Fatal(err)
+	}
+	check("uncertain/revoke", "", 502, "revoke_failed", "ca_revoke", "uncertain")
 
 	t.Setenv("TEST_FAIL", "no")
 	// Force only the transactional success audit to fail. The inventory insert
@@ -230,14 +215,17 @@ func TestCertificateAuditOutcomes(t *testing.T) {
 	}
 	check("issue", issue, 500, "issue_failed", "inventory", "")
 	var n int64
-	if err := database.DB.Model(&db.Certificate{}).Where("id NOT IN ?", []string{"source", "legacy"}).Count(&n).Error; err != nil || n != 0 || len(alerts) != 0 {
+	if err := database.DB.Model(&db.Certificate{}).Where("id NOT IN ?", []string{"source", "legacy", "uncertain"}).Count(&n).Error; err != nil || n != 0 || len(alerts) != 0 {
 		t.Fatal("failed attempt changed inventory or notified observers")
 	}
 	if err := database.DB.Exec("DROP TRIGGER reject_issue").Error; err != nil {
 		t.Fatal(err)
 	}
+	ca.pair(t, 45, "SECRET.test", "SECRET.test")
 	check("issue", issue, 200, "issued", "", "")
+	csr = ca.pair(t, 43, "SECRET.test")
 	check("sign-csr", csr, 200, "signed_csr", "", "")
+	ca.pair(t, 44, "SECRET.test")
 	check("source/renew", "", 200, "renewed", "", "")
 	check("source/revoke", "", 200, "revoked", "", "")
 	check("source/renew", "", 409, "renew_failed", "ineligible", "source")
