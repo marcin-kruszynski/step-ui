@@ -29,7 +29,10 @@ func migrate(tx *gorm.DB) error {
 	forkSerials := (forkUsers || os.Getenv("STEP_UI_MIGRATE_FROM") == "kyle") &&
 		m.HasColumn("certificates", "serial") && !m.HasColumn("certificates", "serial_format")
 
-	if err := tx.AutoMigrate(&Certificate{}, &InventoryMetadata{}, &AuditEvent{}, &CASettings{}, &AdminUser{}, &AdminSession{}, &CertificateArtifact{}, &sessionPolicy{}, &SSOHealth{}); err != nil {
+	if err := tx.AutoMigrate(&Certificate{}, &InventoryMetadata{}, &AuditEvent{}, &CASettings{}, &AdminUser{}, &AdminSession{}, &CertificateArtifact{}, &sessionPolicy{}, &SSOHealth{}, &Operation{}, &OperationKey{}, &OperationAuthority{}); err != nil {
+		return err
+	}
+	if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS unique_pending_intent ON operations(scope,intent) WHERE " + pending).Error; err != nil {
 		return err
 	}
 	// Pre-upgrade SSO sessions have no refresh state. Local sessions

@@ -1,5 +1,6 @@
 'use client'
 
+import { SigningStatus, useSigningOperation } from '@/components/SigningOperation'
 import { PageTitle } from '@/app/navigation'
 
 // 2026-11-14: Add optional public PEM retention and authenticated historical downloads.
@@ -132,6 +133,11 @@ function IssueOrRenew() {
   </CertificatePage>
 }
 
+function RecoveryStatus({ id }: { id: string }) {
+  const flow = useSigningOperation('renew:' + id)
+  return <SigningStatus flow={flow} kind="renew" readOnly />
+}
+
 function Renewal({ id }: { id: string }) {
   const [source, setSource] = useState<Certificate | null>(null)
   const [error, setError] = useState('')
@@ -157,6 +163,7 @@ function Renewal({ id }: { id: string }) {
   }, [id])
 
   if (error || !source) return <CertificatePage title="Certificate">
+    {error && <RecoveryStatus id={id} />}
     {error
       ? <div role="alert" className="error-panel">{error} <Link href="/inventory" className="underline">Back to inventory</Link></div>
       : <p role="status" className="p-4">Loading certificate to reissue…</p>}
@@ -164,6 +171,7 @@ function Renewal({ id }: { id: string }) {
   if (source.key_delivery === 'failed' && !continueReissue) {
     return (
       <CertificatePage title="Review recovery options">
+        <RecoveryStatus id={id} />
         <section className="panel space-y-3 p-4 text-sm text-body" aria-labelledby="recovery-certificate">
           <div>
             <h2 id="recovery-certificate" className="font-semibold text-ink">{source.cn}</h2>
@@ -215,7 +223,13 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
     format: 'pem' | 'pfx'
   } | null>(null)
 
-  const [failure, setFailure] = useState<IssuanceFailure | null>(null)
+  const [lastFailure, setFailure] = useState<IssuanceFailure | null>(null)
+  const flow = useSigningOperation(source ? 'renew:' + source.id : 'issue', () => {
+    setDownloadData(null)
+    setFailure(null)
+  })
+  const failure = lastFailure?.kind === 'unconfirmed' && flow.operation?.state !== 'unknown' ? null : lastFailure
+  const statusOnly = flow.blocked || flow.needsDecision
   const [downloadStarted, setDownloadStarted] = useState(false)
   const resultSection = useRef<HTMLElement>(null)
   const sourceHeading = useRef<HTMLHeadingElement>(null)
@@ -268,6 +282,8 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
     const cn = dnsSuffix ? applyDNSSuffix(commonName, dnsSuffix)?.name : commonName
     if (!cn) return
     if (warning && !window.confirm(warning + " Replace this bundle?")) return
+    const attempt = await flow.begin()
+    if (!attempt) return
     setFailure(null)
     setDownloadData(null)
     setLoading(true)
@@ -290,15 +306,20 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       }
 
       const response = source
-        ? await certificateApi.renewCertificate(source.id, request)
-        : await certificateApi.issueCertificate(request)
+        ? await certificateApi.renewCertificate(source.id, request, attempt.headers)
+        : await certificateApi.issueCertificate(request, attempt.headers)
+      if (!attempt.success(response)) return
       setDownloadStarted(false)
       setDownloadData({ ...response.download, requestedTerminal: Boolean(request.terminal_download), format: request.format })
       toast.success(source ? 'Replacement certificate issued' : 'Certificate issued successfully!')
     } catch (error: any) {
+      const state = attempt.failure(error)
+      if (!state) return
       const problem = error.response?.data
       const code: unknown = problem?.code
-      if (code === 'delivery_failed' || code === 'inventory_failed') {
+      if (state === 'rejected') {
+        toast.error(problem?.error || 'Check the request and submit again.')
+      } else if (code === 'delivery_failed' || code === 'inventory_failed') {
         // Keep the cause. The UI supplies the revocation advice for the available serial.
         const message = typeof problem.error === 'string' ? problem.error.trim() : ''
         const cause = message.replace(serverRevocationAdvice, ' ').trim()
@@ -307,11 +328,9 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
           message: cause === issuanceFailureDescription[code] ? '' : cause,
           serial: problem.certificate?.serial || problem.serial || '',
         })
-      } else if (!error.response || error.response.status === 408 || error.response.status >= 500) {
+      } else {
         const message = typeof problem === 'string' ? problem : problem?.error
         setFailure({ kind: 'unconfirmed', message: typeof message === 'string' ? message.trim() : '' })
-      } else {
-        toast.error(problem?.error || 'Unable to confirm issuance. Check Inventory before trying again.')
       }
     } finally {
       setLoading(false)
@@ -352,7 +371,10 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             ? <p><strong className="text-danger">Original key delivery failed.</strong> <OriginalRevocation serial={source.serial} /></p>
             : <p>Install and test the replacement before revoking the original.</p>)}
         </div>}
-        <form onSubmit={handleSubmit(onSubmit)} className="p-4 space-y-3">
+        <form onSubmit={statusOnly ? event => {
+          event.preventDefault()
+          if (flow.operation && !flow.checking) void flow.check(flow.operation.key)
+        } : handleSubmit(onSubmit)} className="p-4 space-y-3">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {/* Common Name */}
             <div>
@@ -492,20 +514,22 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (statusOnly && (!flow.operation || flow.checking))}
               className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {loading ? 'Issuing…' : source ? 'Reissue with a new key' : 'Issue Certificate'}
+              {loading ? 'Issuing…' : statusOnly ? 'Check status' : flow.operation?.state === 'completed' ? (source ? 'Issue another replacement' : 'Issue another certificate') : source ? 'Reissue with a new key' : 'Issue Certificate'}
             </button>
           </div>
         </form>
       </div>
 
+      <SigningStatus flow={flow} kind={source ? 'renew' : 'issue'} awaitingFiles={loading} filesOpen={!!downloadData} detailed={!!failure} />
       {failure && (
         <section ref={resultSection} tabIndex={-1} role="alert" className="error-panel mt-3 scroll-mt-3 text-sm">
           {failure.kind === 'unconfirmed' ? (
             <>
               <h2 className="font-semibold">Unable to confirm issuance</h2>
+              <strong>Outcome unknown. Do not issue again.</strong>
               <UnconfirmedIssuanceAdvice message={failure.message} />
               <p className="mt-1">
                 If the Inventory result is missing or unclear, ask a CA administrator to check whether the CA issued

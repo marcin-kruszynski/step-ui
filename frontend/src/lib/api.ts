@@ -192,7 +192,12 @@ export interface FrontendSystemInfo {
   next_version: string
 }
 
+export type OperationHeaders = { 'Idempotency-Key': string, 'X-Step-Session': string }
+
 export const certificateApi = {
+  operationStatus: async (headers: OperationHeaders) =>
+    (await api.get('/api/operations/status', { headers })).data.operation,
+
   summary: async (): Promise<{ total: number; active: number; expired: number; expiring: number }> =>
     (await api.get('/api/certs/summary')).data,
   getVersion: async (): Promise<VersionInfo> => (await api.get('/api/version')).data,
@@ -200,14 +205,14 @@ export const certificateApi = {
   downloadRetainedChain: (id: string) => downloadRetainedPEM(id, 'chain', 'certificate-chain.pem'),
 
   // Issue a new certificate
-  issueCertificate: async (data: IssueRequest) => {
-    const response = await api.post('/api/certs/issue', data)
+  issueCertificate: async (data: IssueRequest, headers: OperationHeaders) => {
+    const response = await api.post('/api/certs/issue', data, { headers })
     return response.data
   },
 
   // Sign a CSR
-  signCSR: async (data: SignCSRRequest) => {
-    const response = await api.post('/api/certs/sign-csr', data)
+  signCSR: async (data: SignCSRRequest, headers: OperationHeaders) => {
+    const response = await api.post('/api/certs/sign-csr', data, { headers })
     return response.data
   },
 
@@ -261,8 +266,8 @@ export const certificateApi = {
   },
 
   // Renew a certificate
-  renewCertificate: async (id: string, data?: IssueRequest) => {
-    const response = await api.post(`/api/certs/${encodeURIComponent(id)}/renew`, data)
+  renewCertificate: async (id: string, data: IssueRequest, headers: OperationHeaders) => {
+    const response = await api.post(`/api/certs/${encodeURIComponent(id)}/renew`, data, { headers })
     return response.data
   },
 

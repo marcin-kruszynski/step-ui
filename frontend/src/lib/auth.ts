@@ -1,6 +1,9 @@
+import type { AxiosRequestConfig } from 'axios'
 import api, { type AuthSource, type Role } from './api'
 
 export interface AdminUser {
+  operation_scope?: string
+  operation_session?: string
   role: Role
   auth_source: AuthSource
   id: number
@@ -9,6 +12,8 @@ export interface AdminUser {
 
 export interface AuthSession {
   authenticated: boolean
+  operation_scope?: string
+  operation_session?: string
   admin: AdminUser
 }
 
@@ -25,9 +30,11 @@ export const authApi = {
     return response.data
   },
 
-  me: async (): Promise<AuthSession> => {
-    const response = await api.get('/api/auth/me')
-    return response.data
+  me: async (signingRevision?: number): Promise<AuthSession> => {
+    // Axios metadata only. Never send the local revision to the API.
+    const config: AxiosRequestConfig & { signingRevision?: number } = { signingRevision }
+    const { data } = await api.get<AuthSession>('/api/auth/me', config)
+    return { ...data, admin: { ...data.admin, operation_scope: data.operation_scope, operation_session: data.operation_session } }
   },
 
   changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {

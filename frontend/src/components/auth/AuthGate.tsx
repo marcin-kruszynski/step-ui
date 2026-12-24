@@ -9,7 +9,8 @@ import ThemeToggle from '@/components/ThemeToggle'
 import { LoginScreen } from './LoginScreen'
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const { status, refresh, logout } = useAuth()
+  const path = usePathname().replace(/\/+$/, '')
+  const { status, refresh, logout, admin, signingMask, verifySigning } = useAuth()
 
   if (status === 'loading') {
     return (
@@ -67,7 +68,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return null
   }
 
-  return <>{children}</>
+  if ((path !== '/issue' && path !== '/sign-csr') || admin?.role !== 'admin' || !admin.operation_scope) return <>{children}</>
+  return <>
+    <div key={admin.operation_scope} hidden={!!signingMask} inert={!!signingMask}
+      style={{ display: signingMask ? 'none' : 'contents' }}
+      onClickCapture={signingMask ? event => { event.preventDefault(); event.stopPropagation() } : undefined}
+      onSubmitCapture={signingMask ? event => { event.preventDefault(); event.stopPropagation() } : undefined}>
+      {children}
+    </div>
+    {signingMask && <main role="status" className="p-6 text-body">
+      {signingMask === 'checking' ? 'Checking session…' : <>
+        Unable to verify session. Files are locked. Stay on this page to keep them.
+        <button type="button" className="record-action" onClick={() => void verifySigning()}>Retry verification</button>
+      </>}
+    </main>}
+  </>
 }
 
 export function CertificateAccess({ children }: { children: ReactNode }) {

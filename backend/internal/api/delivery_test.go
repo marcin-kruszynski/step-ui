@@ -101,7 +101,7 @@ func setupDeliveryHandlers(t *testing.T) *deliveryTest {
 		}
 	})
 
-	h := NewHandlers(database, &step.StepClient{ProvisionerPassword: "test-provisioner"})
+	h := NewHandlers(database, &step.StepClient{CARootFingerprint: strings.Repeat("ab", 32), ProvisionerPassword: "test-provisioner"})
 	h.terminal = newTerminalDownloads(time.Minute)
 	r := gin.New()
 	f := &deliveryTest{Handlers: h, router: r, calls: filepath.Join(dir, "calls"),

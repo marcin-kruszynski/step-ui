@@ -39,7 +39,7 @@ func auditServer(t *testing.T) (*db.Database, *gin.Engine, string) {
 			t.Error("committed certificate operation was not marked as audited")
 		}
 	})
-	SetupRoutes(router, NewHandlers(database, &step.StepClient{MaxDuration: 24 * time.Hour}), auditOrigin)
+	SetupRoutes(router, NewHandlers(database, &step.StepClient{CARootFingerprint: strings.Repeat("ab", 32), MaxDuration: 24 * time.Hour}), auditOrigin)
 	return database, router, token
 }
 

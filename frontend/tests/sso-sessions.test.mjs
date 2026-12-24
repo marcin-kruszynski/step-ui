@@ -119,7 +119,7 @@ test('active SSO stays mounted, downgrade removes admin controls and a verificat
     '@/components/ThemeToggle': { default: () => null },
     '@/lib/page-access': {},
     './LoginScreen': { LoginScreen: () => 'Sign in' },
-    'next/navigation': {}, 'next/link': {},
+    'next/navigation': { usePathname: () => '/settings' }, 'next/link': {},
   })
   function Panel() {
     const { admin } = context.useAuth()

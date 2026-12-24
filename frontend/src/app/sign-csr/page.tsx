@@ -1,5 +1,6 @@
 'use client'
 
+import { SigningStatus, useSigningOperation } from '@/components/SigningOperation'
 import { PageTitle } from '@/app/navigation'
 
 // 2026-11-14: Add optional public PEM retention and authenticated historical downloads.
@@ -35,6 +36,11 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
   } | null>(null)
 
   const [pending, setPending] = useState<string[]>([])
+  const flow = useSigningOperation('csr', () => {
+    setCertData(null)
+    setPending([])
+  })
+  const statusOnly = flow.needsDecision
   const resultHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (certData) resultHeading.current?.focus()
@@ -58,6 +64,10 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
 
   const onSubmit = async (data: FormData) => {
     if (warning && !window.confirm(warning + ". Replace these files?")) return
+    const attempt = await flow.begin()
+    if (!attempt) return
+    setCertData(null)
+    setPending([])
     setLoading(true)
     try {
       const request: SignCSRRequest = {
@@ -66,16 +76,16 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
         retain_certificate: data.retain_certificate,
       }
 
-      const response = await certificateApi.signCSR(request)
+      const response = await certificateApi.signCSR(request, attempt.headers)
+      if (!attempt.success(response)) return
       setPending(data.retain_certificate ? [] : ['certificate.pem', ...(response.chain_pem ? ['chain.pem'] : [])])
       setCertData({
         cert_pem: response.cert_pem,
         chain_pem: response.chain_pem,
       })
       toast.success('CSR signed successfully!')
-    } catch (error: any) {
-      console.error('Failed to sign CSR:', error)
-      toast.error(error.response?.data?.error || 'Failed to sign CSR')
+    } catch (error) {
+      attempt.failure(error)
     } finally {
       setLoading(false)
     }
@@ -123,7 +133,7 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
         </header>
 
         <div className="panel">
-          <form onSubmit={handleSubmit(onSubmit)} className="p-4 space-y-3">
+          <form onSubmit={statusOnly ? event => { event.preventDefault() } : handleSubmit(onSubmit)} className="p-4 space-y-3">
             {/* CSR Input */}
             <div>
               <label htmlFor="csr_pem" className="block text-sm font-medium text-body">
@@ -188,15 +198,16 @@ MIIB...
 
                 <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || flow.blocked || statusOnly}
                 className="px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {loading ? 'Signing...' : 'Sign CSR'}
+                {statusOnly ? 'Review signing result' : loading ? 'Signing...' : flow.operation?.state === 'completed' ? 'Sign another CSR' : 'Sign CSR'}
               </button>
             </div>
           </form>
         </div>
 
+        <SigningStatus flow={flow} kind="csr" awaitingFiles={loading} filesOpen={!!certData} />
         {/* Certificate Output */}
         {certData && (
           <div className="mt-3 bg-success-soft border border-success-line rounded-lg p-4">

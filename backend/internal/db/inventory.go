@@ -112,6 +112,10 @@ func InventoryFold(value string) string {
 
 func init() {
 	sql.Register("inventory_sqlite", &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+		// A committed signing reservation must survive loss of the writer.
+		if _, err := conn.Exec("PRAGMA synchronous=FULL", nil); err != nil {
+			return err
+		}
 		names := collate.New(language.Und, collate.Loose, collate.Numeric)
 		if err := conn.RegisterCollation("inventory_name", names.CompareString); err != nil {
 			return err
