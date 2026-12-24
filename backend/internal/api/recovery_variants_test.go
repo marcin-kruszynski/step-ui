@@ -431,3 +431,115 @@ func TestRecoveryMappedReservations(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryRecipientRole(t *testing.T) {
+	for _, path := range []string{"/issue", "/source/renew", "/csr"} {
+		for _, isCA := range []bool{true, false} {
+			role := "service"
+			if isCA {
+				role = "CA"
+			}
+			t.Run(path+"/"+role, func(t *testing.T) {
+				f := setupDelivery(t)
+				f.bindFixture(t)
+				if path == "/source/renew" {
+					if err := f.db.CreateCertificate(&db.Certificate{ID: "source", CN: "leaf.test", SANs: "[]", Serial: "17", SerialFormat: "decimal", Status: "active", KeyStrategy: "server", KeyType: "ec-p384", NotAfter: f.ca.root.NotAfter}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				generate := func() *ecdsa.PrivateKey {
+					key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return key
+				}
+				issue := func(n int64, ca bool, parent *x509.Certificate, signer, key *ecdsa.PrivateKey) (*x509.Certificate, string) {
+					template := &x509.Certificate{SerialNumber: big.NewInt(n), Subject: pkix.Name{CommonName: "leaf.test"}, BasicConstraintsValid: true, IsCA: ca, NotBefore: parent.NotBefore, NotAfter: parent.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature}
+					if ca {
+						template.KeyUsage |= x509.KeyUsageCertSign
+					}
+					if n == 71 {
+						template.Subject.CommonName = "Fixture intermediate"
+					}
+					der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cert, err := x509.ParseCertificate(der)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return cert, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+				}
+				issuerKey, key := generate(), generate()
+				issuer, chain := issue(71, true, f.ca.root, f.ca.signing, issuerKey)
+				leaf, recipient := issue(72, isCA, issuer, issuerKey, key)
+				t.Setenv("LEAF", recipient+chain)
+				body := `{"cn":"leaf.test","retain_certificate":true}`
+				if path == "/csr" {
+					file := filepath.Join(filepath.Dir(f.calls), "step")
+					script, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = os.WriteFile(file, []byte(strings.Replace(string(script), `"ca certificate")`, `"ca sign") printf '%s' "$LEAF" > "$4";;
+ "ca certificate")`, 1)), 0700); err != nil {
+						t.Fatal(err)
+					}
+					der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: leaf.Subject}, key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req, _ := json.Marshal(SignCSRRequest{CSRPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})), RetainCertificate: true})
+					body = string(req)
+				} else {
+					fixturePrivate(t, key)
+				}
+				r := opRouter(f.Handlers)
+				w := opRequest(r, f.cookie, path, "attempt", body, "")
+				if !isCA {
+					if w.Code != 200 || len(f.notifications) != 1 || !strings.Contains(w.Body.String(), map[bool]string{true: "cert_pem", false: "download"}[path == "/csr"]) {
+						t.Fatalf("service result HTTP %d", w.Code)
+					}
+					return
+				}
+				if w.Code != 502 || !strings.Contains(w.Body.String(), `"code":"unknown"`) {
+					t.Fatalf("CA recipient HTTP %d, want 502 unknown", w.Code)
+				}
+				for _, field := range []string{"download", "cert_pem", "chain_pem", "certificate", "private_key"} {
+					if strings.Contains(w.Body.String(), `"`+field+`"`) {
+						t.Fatal("unexpected delivery")
+					}
+				}
+				var op db.Operation
+				if f.db.DB.Take(&op).Error != nil || op.State != "unknown" || op.Proof != "" || op.CertificateID != "" || len(f.notifications) != 0 {
+					t.Fatal("unexpected evidence or notification")
+				}
+				marker := markerFor(t, f.Handlers, f.cookie)
+				detail := "operations/" + op.ID
+				if !strings.Contains(exercise(f.Handlers, f.cookie, "GET", detail, "", marker).Body.String(), `"repairable":false`) {
+					t.Fatal("repair offered")
+				}
+				data, _ := json.Marshal(decision{version(op), "verified_leaf", "storage_failure", true})
+				if exercise(f.Handlers, f.cookie, "POST", detail+"/reconcile", string(data), marker).Code != 409 {
+					t.Fatal("repair accepted")
+				}
+				for _, read := range []struct{ path, key, body string }{{"/status", "attempt", ""}, {path, "attempt", body}, {path, "alias", body}} {
+					res := opRequest(r, f.cookie, read.path, read.key, read.body, "")
+					if res.Code != 200 || !strings.Contains(res.Body.String(), `"state":"unknown"`) || !strings.Contains(res.Body.String(), `"key":"attempt"`) {
+						t.Fatal("unsafe replay")
+					}
+				}
+				var count int64
+				if f.db.DB.Model(&db.Certificate{}).Where("id <> ?", "source").Count(&count).Error != nil || count != 0 || len(f.notifications) != 0 {
+					t.Fatal("inventory or notification changed")
+				}
+				calls, _ := os.ReadFile(f.calls)
+				if strings.Count(string(calls), "ca certificate")+strings.Count(string(calls), "ca sign") != 1 || strings.Contains(string(calls), "ca revoke") {
+					t.Fatal("unexpected signer or revocation calls")
+				}
+			})
+		}
+	}
+}

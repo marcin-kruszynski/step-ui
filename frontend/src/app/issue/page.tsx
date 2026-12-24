@@ -311,11 +311,9 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
       const response = source
         ? await certificateApi.renewCertificate(source.id, request, attempt.headers)
         : await certificateApi.issueCertificate(request, attempt.headers)
-      const outcome = attempt.success(response)
-      if (!outcome) return
+      if (!attempt.success(response, source ? 'Replacement certificate issued' : 'Certificate issued successfully!')) return
       setDownloadStarted(false)
       setDownloadData({ ...response.download, requestedTerminal: Boolean(request.terminal_download), format: request.format })
-      if (outcome === 'confirmed') toast.success(source ? 'Replacement certificate issued' : 'Certificate issued successfully!')
     } catch (error: any) {
       const state = attempt.failure(error)
       if (!state) return

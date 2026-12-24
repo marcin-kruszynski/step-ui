@@ -72,9 +72,10 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   })
   const http = {
     interceptors: { request: { use() {} } },
-    async get(path, { params = {} } = {}) {
+    async get(path, { params = {}, headers } = {}) {
       if (path === '/api/operations') return { data: ui.journal }
       if (path === '/api/operations/status') {
+        ui.statusHeaders = headers
         ui.statusReads = (ui.statusReads ?? 0) + 1
         if (ui.statusError) throw ui.statusError
         return { data: { operation: await ui.operation } }
@@ -141,7 +142,7 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
       if (ui.searchDelay) throw ui.searchDelay
       return new URLSearchParams(ui.search)
     } },
-    'react-hot-toast': { toast: { success: text => ui.successes.push(text), error: text => ui.errors.push(text) } },
+    'react-hot-toast': { toast: { success: text => ui.successes.push(text), remove: id => ui.successes.splice(id - 1, 1), error: text => ui.errors.push(text) } },
   }
   mocks['@/lib/auth'] = { authApi: { me: async () => ({ ...ui.admin, admin: ui.admin, ...ui.session }) } }
   let wrap = child => child
@@ -3841,4 +3842,143 @@ for (const page of ['/issue', '/issue?renew=source', '/sign-csr']) {
       assert.doesNotMatch(document.body.textContent, /Serial conflict|Download Certificate|synthetic public result/)
     })
   }
+}
+
+async function pendingSigningRead(t, page, result, known = false) {
+  const broadcast = sessionChannel(t)
+  const ui = setup(t, [server, failed], 'admin', 320, true)
+  const csr = page === '/sign-csr'
+  const post = Promise.withResolvers()
+  const read = Promise.withResolvers()
+  ui.postDelay = post.promise
+  ui.operation = read.promise
+  ui.successes.push('Independent notification')
+  if (result === 'delivery_failed') ui.problem = { status: 500, data: { code: result, certificate: failed } }
+  else if (result === 'lost alias') ui.networkFailure = true
+  else if (result === '502 alias' || result === '504 alias') ui.problem = { status: Number(result.slice(0, 3)), data: 'Gateway response' }
+  else if (result === 'unrecognized alias') ui.result = { message: 'Gateway response' }
+  else if (result === 'invalid operation alias') ui.result = { operation: { key: 'untrusted', state: 'unexpected' } }
+  else if (result === 'Step UI 502') ui.problem = {
+    status: 502, headers: { 'x-step-operation': 'unknown' },
+    data: { code: 'unknown', serial: failed.serial, error: 'Unverified certificate. Check Operations and verify with the CA. Do not retry or revoke by this number.' },
+  }
+  else if (result === 'alias') ui.result = { operation: { key: 'original', state: 'completed', serial: failed.serial } }
+  else ui.result = csr
+    ? { certificate: failed, cert_pem: 'synthetic public result', chain_pem: '' }
+    : { certificate: failed, download: { filename: 'example.zip', data: 'YWJj', mime_type: 'application/zip' } }
+  await ui.render(page)
+  await enterText(csr ? '#csr_pem' : '#cn', csr ? 'synthetic request' : server.cn)
+  await click('button[type=submit]')
+  const local = ui.lastHeaders['Idempotency-Key']
+  const key = result.endsWith('alias') ? 'original' : local
+  if (known) {
+    ui.operation = { key, state: 'processing' }
+    await click('[aria-label="Signing status"] button')
+    assert.ok(ui.statusHeaders['Idempotency-Key'] === local)
+    ui.operation = read.promise
+  }
+  await click('[aria-label="Signing status"] button')
+  assert.equal(ui.statusReads, known ? 2 : 1)
+  assert.ok(local && ui.statusHeaders['Idempotency-Key'] === (known ? key : local))
+  assert.ok(ui.admin.operation_session && ui.statusHeaders['X-Step-Session'] === ui.admin.operation_session &&
+    ui.statusHeaders['X-Step-Session'] === ui.lastHeaders['X-Step-Session'])
+  if (result.endsWith('alias')) assert.ok(local !== key)
+  await act(async () => post.resolve())
+  return { ui, broadcast, key, resolve: changes => act(async () => read.resolve({
+    key, state: 'completed', serial: failed.serial, serial_conflict: true, ...changes,
+  })) }
+}
+
+for (const page of ['/issue', '/issue?renew=source', '/sign-csr']) {
+  const uncertain = ['lost alias', '502 alias', '504 alias', 'unrecognized alias', 'invalid operation alias']
+  for (const result of ['completed', 'alias', ...uncertain, ...(page === '/sign-csr' ? [] : ['delivery_failed'])]) {
+    test('late conflict GET after ' + result + ' POST on ' + page, async t => {
+      const { ui, resolve, key } = await pendingSigningRead(t, page, result)
+      if (result === 'completed') assert.equal(ui.successes.length, 2)
+      await resolve(uncertain.includes(result) ? { state: 'inventory_failed' } : {})
+      assert.equal(ui.posts.length, 1)
+      assert.equal(ui.statusReads, 1)
+      const check = () => {
+        assert.ok(find('[aria-label="Signing status"]').textContent.includes('Serial conflict'))
+        assert.deepEqual(ui.successes, ['Independent notification'])
+        if (uncertain.includes(result)) {
+          assert.equal(find('[aria-label="Signing status"] code').textContent, key)
+          assert.doesNotMatch(document.body.textContent, /Download Certificate|Download Chain|Save the bundle|Signature confirmed|try again/i)
+          assert.equal(ui.downloadReads, 0)
+          assert.deepEqual(ui.errors, [])
+        }
+        assert.doesNotMatch(document.body.textContent, /revoke (the|this|your)|before revoking|Installation Instructions|Install and test|successfully|Replacement certificate issued|Start a new request|Key bundle unavailable|Issuance confirmed/i)
+      }
+      check()
+      ui.operation = { key, state: 'completed', serial: failed.serial }
+      await click('[aria-label="Signing status"] button')
+      check()
+      assert.equal(ui.statusReads, 2)
+      if (result === 'completed') {
+        const download = t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+        t.mock.method(window.URL, 'createObjectURL', () => 'blob:synthetic')
+        await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Download Certificate')).click())
+        assert.equal(download.mock.callCount(), 1)
+      }
+      assert.equal(ui.posts.length, 1)
+    })
+  }
+}
+
+for (const result of ['completed', 'lost alias', '502 alias', 'alias']) {
+  const boundaries = result === 'alias' ? ['wrong key'] : ['ordinary', 'operation', 'owner', 'role', 'session', 'CA', 'form',
+    ...(result === 'completed' ? ['wrong key'] : ['new read', 'renewal target'])]
+  for (const boundary of boundaries) {
+    test('late signing GET after ' + result + ' remains isolated across ' + boundary, async t => {
+      const page = boundary === 'renewal target' ? '/issue?renew=source' : '/issue'
+      const { ui, broadcast, resolve, key } = await pendingSigningRead(t, page, result)
+      ui.operation = { key, state: 'completed', serial: failed.serial }
+      if (boundary === 'new read') await click('[aria-label="Signing status"] button')
+      else if (boundary === 'renewal target') await ui.render('/issue?renew=replacement', { reusePage: true })
+      else if (boundary === 'form') await ui.render('/sign-csr')
+      else if (boundary === 'operation') {
+        window.sessionStorage.setItem(window.sessionStorage.key(0), 'different')
+        ui.operation = { key: 'different', state: 'unknown' }
+      }
+      if (!['ordinary', 'wrong key', 'form', 'new read', 'renewal target'].includes(boundary)) {
+        ui.admin = { ...ui.admin, operation_session: 'renewed' }
+        if (boundary === 'owner') Object.assign(ui.admin, { id: 21, operation_scope: 'other' })
+        if (boundary === 'role') Object.assign(ui.admin, { role: 'viewer', operation_scope: '' })
+        if (boundary === 'CA') ui.admin.operation_scope = 'other-root'
+        await act(async () => broadcast())
+      }
+      await resolve(boundary === 'ordinary' ? { serial_conflict: false, certificate_id: 'stale' } :
+        boundary === 'wrong key' ? { key: 'other' } : {})
+      assert.doesNotMatch(document.body.textContent, /Serial conflict/)
+      assert.equal(find('a[href="/inventory?record=stale"]'), null)
+      assert.equal(!!find('#issued-certificate-title'), result === 'completed' && ['ordinary', 'wrong key', 'session'].includes(boundary))
+      assert.equal(ui.posts.length, 1)
+    })
+  }
+}
+
+for (const result of ['504 alias', 'unrecognized alias']) {
+  for (const matches of [true, false]) {
+    test('late signing GET preserves earlier original after ' + result + ', match=' + matches, async t => {
+      const { ui, resolve, key } = await pendingSigningRead(t, '/issue', result, true)
+      assert.ok(find('[aria-label="Signing status"] code').textContent === key)
+      await resolve({ key: matches ? key : ui.lastHeaders['Idempotency-Key'] })
+      assert.equal(document.body.textContent.includes('Serial conflict'), matches)
+      assert.equal(ui.posts.length, 1)
+      assert.equal(ui.statusReads, 2)
+    })
+  }
+}
+
+for (const matches of [true, false]) {
+  test('late signing GET after Step UI 502 keeps serial unverified, match=' + matches, async t => {
+    const { ui, resolve, key } = await pendingSigningRead(t, '/issue', 'Step UI 502')
+    assert.match(document.body.textContent, /Unverified serial 9876543210/)
+    await resolve({ key: matches ? key : 'different' })
+    assert.equal(document.body.textContent.includes('Serial conflict'), matches)
+    assert.doesNotMatch(document.body.textContent, /Signed certificate serial|Download Certificate|Installation Instructions|Start a new request/)
+    assert.deepEqual(ui.successes, ['Independent notification'])
+    assert.equal(ui.posts.length, 1)
+    assert.equal(ui.statusReads, 1)
+  })
 }

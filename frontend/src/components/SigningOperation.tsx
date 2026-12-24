@@ -3,14 +3,24 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import axios from 'axios'
+import { toast } from 'react-hot-toast'
 import { useAuth } from '@/contexts/AuthContext'
 import { certificateApi } from '@/lib/api'
 import { type Operation, mergeStatus, operationFailure, operationHeaders, operationSlot, unresolved } from '@/lib/operation'
 
+function recognizedOperation(operation: Operation) {
+  return typeof operation.key === 'string' && operation.key.length > 0 &&
+    ['processing', 'unknown', 'rejected', 'signed', 'inventory_failed', 'delivery_failed', 'completed'].includes(operation.state)
+}
+
 export function useSigningOperation(form: string, discardFiles?: () => void) {
   const discard = useEffectEvent(() => discardFiles?.())
   // The lookup key may be an alias of the operation number returned by the API.
-  const lookup = useRef<{ slot: string, key: string, conflict?: boolean } | null>(null)
+  const lookup = useRef<{
+    slot: string, key: string, conflict?: boolean, successToast?: string
+    original?: string
+    settledRead?: number
+  } | null>(null)
   const { admin, verifySigning, watchSigning } = useAuth()
   useLayoutEffect(watchSigning, [watchSigning])
   const scope = admin?.operation_scope
@@ -37,6 +47,7 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
   const check = useCallback(async (key: string) => {
     if (!session) return
     const version = generation.current
+    const target = lookup.current
     const read = ++reading.current
     const current = () => version === generation.current && read === reading.current
     setChecking(true)
@@ -44,11 +55,22 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
     try {
       if (!await verify() || !current()) return
       const result = await certificateApi.operationStatus(operationHeaders(key, session))
-      if (!result?.state || !result.key) throw new Error('Missing status')
-      if (!current()) return
-      // The POST can settle before React renders this status. Keep the
-      // decision on this lookup so its files and its verdict stay separate.
-      if (result.serial_conflict && lookup.current) lookup.current.conflict = true
+      if (!result || !recognizedOperation(result)) throw new Error('Missing status')
+      if (!target || target !== lookup.current || version !== generation.current) return
+      // POST completion invalidates its outstanding read. Only that read's
+      // conflict may cross the boundary, and only until another read starts.
+      if (!current()) {
+        if (!result.serial_conflict || target.settledRead !== read || reading.current !== read + 1) return
+        // Without a confirmed original the local key may be an alias. The GET
+        // sent under that key and session can establish the original.
+        if (target.original ? result.key !== target.original : key !== target.key) return
+      }
+      target.original ??= result.key
+      if (result.serial_conflict) {
+        target.conflict = true
+        if (target.successToast) toast.remove(target.successToast)
+        target.successToast = undefined
+      }
       setOperation(old => old && mergeStatus(old, result))
     } catch {
       if (current()) {
@@ -136,9 +158,15 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       lookup.current = { slot, key }
       dispatched.current = key
       setOperation({ key, state: 'processing' })
-      function finish(result: Operation) {
+      function finish(result: Operation, original?: string) {
         if (dispatched.current !== key) return false
-        if (result.serial_conflict && lookup.current) lookup.current.conflict = true
+        if (lookup.current) {
+          lookup.current.settledRead = result.state === 'rejected' ? undefined : reading.current
+          // The local fallback in an uncertain result is only a lookup key.
+          lookup.current.original ??= original
+          if (lookup.current.original) result = { ...result, key: lookup.current.original }
+          if (result.serial_conflict) lookup.current.conflict = true
+        }
         dispatched.current = null
         setNewRequest(false)
         busy.current = false
@@ -150,24 +178,31 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       }
       return {
         headers: operationHeaders(key, session),
-        success(response: { operation?: Operation, certificate?: { serial: string, id: string } }) {
-          if (response.operation) {
-            finish(response.operation)
+        success(response: { operation?: Operation, certificate?: { serial: string, id: string } }, message: string) {
+          if (response?.operation && recognizedOperation(response.operation)) {
+            finish(response.operation, response.operation.key)
             return false
           }
-          if (!response.certificate?.id) {
+          if (response?.operation || !response?.certificate?.id) {
             finish({ key, state: 'unknown' })
             return false
           }
-          if (!finish({ key, state: 'completed', serial: response.certificate.serial, certificate_id: response.certificate.id })) return false
-          return lookup.current?.conflict ? 'conflict' : 'confirmed'
+          if (!finish({ key, state: 'completed', serial: response.certificate.serial, certificate_id: response.certificate.id }, key)) return false
+          if (lookup.current && !lookup.current.conflict) lookup.current.successToast = toast.success(message)
+          return true
         },
         failure(error: unknown) {
-          const result = operationFailure(key, axios.isAxiosError(error) ? error.response : undefined)
+          const response = axios.isAxiosError(error) ? error.response : undefined
+          const result = operationFailure(key, response)
           if (result.state === 'rejected' && dispatched.current === key && !lookup.current?.conflict) {
             try { window.sessionStorage.removeItem(storageKey) } catch { /* Keep the refusal visible here. */ }
           }
-          return finish(result) && !lookup.current?.conflict && result.state
+          // Replays carry operation metadata. Direct signing failures belong
+          // to this submission even when the returned leaf is unverified.
+          const direct = result.state === 'inventory_failed' || result.state === 'delivery_failed' ||
+            (response?.data?.code === 'unknown' && response.headers?.['x-step-operation'] === 'unknown' &&
+              typeof result.serial === 'string' && result.serial.length > 0)
+          return finish(result, direct ? key : undefined) && !lookup.current?.conflict && result.state
         },
       }
     } catch {

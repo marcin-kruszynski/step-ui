@@ -79,14 +79,12 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
       }
 
       const response = await certificateApi.signCSR(request, attempt.headers)
-      const outcome = attempt.success(response)
-      if (!outcome) return
+      if (!attempt.success(response, 'CSR signed successfully!')) return
       setPending(data.retain_certificate ? [] : ['certificate.pem', ...(response.chain_pem ? ['chain.pem'] : [])])
       setCertData({
         cert_pem: response.cert_pem,
         chain_pem: response.chain_pem,
       })
-      if (outcome === 'confirmed') toast.success('CSR signed successfully!')
     } catch (error) {
       attempt.failure(error)
     } finally {

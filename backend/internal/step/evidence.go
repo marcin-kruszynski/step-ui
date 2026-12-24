@@ -41,7 +41,7 @@ func (s *StepClient) verifyLeaf(b *CertBundle, rootPath string, cn, keyType stri
 		return Evidence{}
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil || leaf.SerialNumber.Sign() <= 0 || leaf.SerialNumber.String() != b.Serial || leaf.Subject.CommonName != cn {
+	if err != nil || leaf.IsCA || leaf.SerialNumber.Sign() <= 0 || leaf.SerialNumber.String() != b.Serial || leaf.Subject.CommonName != cn {
 		return Evidence{}
 	}
 	roots, chain := x509.NewCertPool(), x509.NewCertPool()
