@@ -3608,3 +3608,93 @@ for (const state of ['inventory_failed', 'completed']) {
     assert.equal(ui.posts.length, 1)
   })
 }
+
+async function storageOutage(t, delayed = false) {
+  const broadcast = sessionChannel(t)
+  const ui = setup(t, [server], 'admin', 320, true)
+  let release
+  if (delayed) ui.postDelay = new Promise(resolve => { release = resolve })
+  ui.result = { certificate: server, download: { filename: 'example.zip', data: 'YWJj', mime_type: 'application/zip' } }
+  await ui.render('/issue')
+  await enterText('#cn', server.cn)
+  await click('button[type=submit]')
+  assert.equal(ui.posts[0].body.terminal_download, false)
+  const key = ui.lastHeaders['Idempotency-Key']
+  const slot = window.sessionStorage.key(0)
+  ui.operation = { key, state: 'completed', certificate_id: server.id, serial: server.serial }
+  const storage = window.sessionStorage
+  const read = t.mock.fn(() => {
+    throw new window.DOMException('Storage unavailable', 'SecurityError')
+  })
+  const access = t.mock.getter(window, 'sessionStorage', () => ({
+    getItem: read, setItem: storage.setItem.bind(storage), removeItem: storage.removeItem.bind(storage),
+  }))
+  const renew = async (operation_session, changes = {}) => {
+    ui.admin = { ...ui.admin, operation_session, ...changes }
+    await act(async () => broadcast())
+  }
+  await renew('during-outage')
+  assert.ok(read.mock.callCount() > 0)
+  return { ui, renew, release, key, slot, restore: () => access.mock.restore() }
+}
+
+for (const delayed of [false, true]) {
+  test('storage outage preserves the original ' + (delayed ? 'in-flight' : 'open') + ' bundle until storage recovers', async t => {
+    const { ui, renew, release, key, slot, restore } = await storageOutage(t, delayed)
+    if (delayed) await act(async () => release())
+    const bundle = find('#issued-certificate-title')
+    assert.ok(bundle, 'lost the original bundle after getItem threw')
+    assert.ok(!bundle.closest('[hidden],[inert]'))
+    assert.match(document.body.textContent, /Save the bundle before leaving/)
+    assert.ok(document.body.textContent.includes(key))
+    assert.ok(document.body.textContent.includes(server.serial))
+    assert.ok(find('a[href="/inventory?record=source"]'))
+    let downloaded
+    t.mock.method(window.URL, 'createObjectURL', blob => { downloaded = blob; return 'blob:synthetic' })
+    t.mock.method(window.HTMLAnchorElement.prototype, 'click', () => {})
+    await click('section[aria-labelledby="issued-certificate-title"] button')
+    assert.equal(await downloaded.text(), 'abc')
+    const start = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Start a new request')
+    await act(async () => start()?.click())
+    await act(async () => find('form').requestSubmit())
+    assert.equal(ui.posts.length, 1)
+    assert.equal(find('#issued-certificate-title'), bundle)
+    restore()
+    assert.equal(window.sessionStorage.length, 1)
+    assert.equal(window.sessionStorage.getItem(slot), key)
+    await renew('recovered')
+    assert.equal(find('#issued-certificate-title'), bundle)
+    assert.equal(start().disabled, false)
+    await act(async () => start().click())
+    assert.equal(find('button[type=submit]').disabled, false)
+    assert.notEqual(find('button[type=submit]').textContent, 'Check status')
+    assert.equal(ui.posts.length, 1)
+  })
+}
+
+for (const boundary of ['role', 'owner', 'CA', 'form', 'different key', 'missing key', 'verification']) {
+  test('storage outage protects the prior result across ' + boundary, async t => {
+    const { ui, renew, restore, slot, key } = await storageOutage(t)
+    if (boundary === 'verification') {
+      ui.me = async () => { throw new Error('Verification unavailable') }
+      await renew('uncertain')
+      assert.ok(find('#issued-certificate-title')?.closest('[hidden][inert]'))
+    } else {
+      if (boundary === 'form') await ui.render('/sign-csr')
+      else if (boundary === 'role') await renew('viewer', { role: 'viewer', operation_scope: '' })
+      else if (boundary === 'owner') await renew('other', { id: 12, operation_scope: 'other-owner' })
+      else if (boundary === 'CA') await renew('changed', { operation_scope: 'other-ca' })
+      else {
+        restore()
+        if (boundary === 'different key') window.sessionStorage.setItem(slot, 'ui.different')
+        else window.sessionStorage.removeItem(slot)
+        ui.statusError = new Error('Missing result')
+        await renew('readable')
+      }
+      assert.equal(find('#issued-certificate-title'), null)
+      assert.ok(!document.body.textContent.includes(key))
+      assert.ok(!document.body.textContent.includes(server.serial))
+    }
+    assert.equal(ui.posts.length, 1)
+  })
+}

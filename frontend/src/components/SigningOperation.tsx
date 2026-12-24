@@ -90,8 +90,13 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
       }
       setReady(true)
     } catch {
-      resetResult()
-      setNotice('Enable session storage to keep the operation number before submitting.')
+      // An unreadable slot does not establish a change of operation. Keep
+      // the mounted result and any pending delivery, but leave writes locked.
+      if (previous?.slot !== slot || (dispatched.current && dispatched.current !== previous.key)) {
+        resetResult()
+      } else {
+        busy.current = dispatched.current !== null
+      }
     }
     const onReturn = () => {
       if (!document.hidden) void verify().catch(() => setNotice('Cannot verify your session. Check the connection.'))
@@ -167,8 +172,10 @@ export function useSigningOperation(form: string, discardFiles?: () => void) {
     }
   }
 
-  return { begin, blocked, operation, checking, notice, check, readCount, needsDecision,
-    startNew: () => { if (!busy.current) setNewRequest(true) } }
+  const storageLocked = !!slot && !!session && !ready
+  return { begin, blocked, operation, checking, check, readCount, needsDecision,
+    notice: storageLocked ? 'Session storage is unavailable. New requests are blocked. Save any open files before leaving.' : notice,
+    startNew: () => { if (ready && !busy.current) setNewRequest(true) } }
 }
 
 export function SigningStatus({ flow, kind, filesOpen = false, awaitingFiles = false, detailed = false, readOnly = false }: {
@@ -210,7 +217,7 @@ export function SigningStatus({ flow, kind, filesOpen = false, awaitingFiles = f
       {op.state !== 'rejected' && <button type="button" className="record-action block border border-control" disabled={checking}
         onClick={() => void flow.check(op.key)}>{checking ? 'Checking…' : 'Check status'}</button>}
       {flow.needsDecision && !awaitingFiles && !readOnly && <button type="button" className="record-action block border border-control"
-        disabled={checking} onClick={() => {
+        disabled={checking || flow.blocked} onClick={() => {
           flow.startNew()
           document.getElementById(kind === 'csr' ? 'csr_pem' : 'cn')?.focus()
         }}>Start a new request</button>}
