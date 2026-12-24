@@ -39,6 +39,14 @@ export interface Certificate {
   requested_validity_days?: number
   status: string
   owner: string
+  serial_format?: 'decimal' | 'hex'
+  expiry_ms?: number
+  unmatched_filters?: ('owner' | 'service')[]
+  inventory_owner?: string
+  service?: string
+  version?: number
+  source?: 'step_ui' | 'unknown'
+  last_observed_at?: string | null
   key_strategy: string
   key_delivery?: 'prepared' | 'failed'
   key_type: IssueRequest['key_type'] | ''
@@ -208,8 +216,15 @@ export const certificateApi = {
     limit?: number
     offset?: number
     status?: string
-  }) => {
-    const response = await api.get('/api/certs', { params })
+    q?: string
+    owner?: string
+    service?: string
+    source?: string
+    expires_in?: number
+    sort?: string
+    order?: 'asc' | 'desc'
+  }, signal?: AbortSignal) => {
+    const response = await api.get<{ certificates: Certificate[], total: number, has_more: boolean }>('/api/certs', { params, signal })
     return response.data
   },
 
@@ -234,9 +249,14 @@ export const certificateApi = {
     return response.data
   },
 
+  updateMetadata: async (id: string, data: { expected_admin_id: number, inventory_owner: string, service: string, version: number, filter_owner?: string, filter_service?: string }) => {
+    const response = await api.put<{ certificate: Certificate }>(`/api/certs/${encodeURIComponent(id)}/metadata`, data, { timeout: 15000 })
+    return response.data.certificate
+  },
+
   // Get a specific certificate
-  getCertificate: async (id: string) => {
-    const response = await api.get<{ certificate: Certificate }>(`/api/certs/${encodeURIComponent(id)}`)
+  getCertificate: async (id: string, signal?: AbortSignal) => {
+    const response = await api.get<{ certificate: Certificate }>(`/api/certs/${encodeURIComponent(id)}`, { signal })
     return response.data
   },
 

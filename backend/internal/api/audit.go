@@ -109,6 +109,7 @@ var auditActions = map[string]struct{ operation, result string }{
 	"revoked":                       {"revoke", "success"},
 	"revoke_failed":                 {"revoke", "failure"},
 	"delivery_failed":               {"delivery", "failure"},
+	"metadata_updated":              {"metadata", "success"},
 	"archived":                      {"archive", "success"},
 	"restored":                      {"restore", "success"},
 	"admin.create":                  {"account", "success"},

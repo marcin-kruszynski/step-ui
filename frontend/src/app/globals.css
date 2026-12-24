@@ -255,6 +255,13 @@
     .inventory-actions { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
     .record-table td[colspan] { display: block; }
   }
+  @container records (max-width: 29rem) {
+    .inventory-table thead tr { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .125rem; padding: .25rem; }
+    .inventory-table .inventory-sort { grid-column: span 2; }
+    .inventory-table .inventory-sort:nth-child(n+4) { grid-column: span 3; }
+    .inventory-table .inventory-sort button { justify-content: center; gap: .15rem; min-height: 2.75rem; white-space: normal; }
+    .inventory-table .inventory-sort svg { flex-shrink: 0; }
+  }
   @media (pointer: coarse) {
     :root { --control-height: 2.75rem; }
     .icon-button, .record-action, .record-table td :is(button[title], button[aria-label]):where(:not(.record-action)) { min-width: 2.75rem; min-height: 2.75rem; }

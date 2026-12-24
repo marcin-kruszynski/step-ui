@@ -10,7 +10,7 @@ import { useForm, useWatch, type UseFormRegisterReturn } from 'react-hook-form'
 import { certificateApi, type Certificate, type CASettings, IssueRequest, publicApiEndpoint } from '@/lib/api'
 import { Shield, Download } from 'lucide-react'
 import { toast } from 'react-hot-toast'
-import { downloadBase64File, formatDate } from '@/lib/utils'
+import { downloadBase64File, formatCertificateSerial, formatDate } from '@/lib/utils'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import TerminalDownload, { type TerminalTicket } from '@/components/TerminalDownload'
@@ -168,7 +168,7 @@ function Renewal({ id }: { id: string }) {
           <div>
             <h2 id="recovery-certificate" className="font-semibold text-ink">{source.cn}</h2>
             <p className="text-xs text-subtle">Original serial</p>
-            <code className="block text-ink">{source.serial || 'Unavailable'}</code>
+            <code className="block text-ink">{formatCertificateSerial(source) || 'Unavailable'}</code>
           </div>
           <p><strong className="text-danger">Key delivery failed.</strong> Step UI cannot recover the original private key.</p>
           <div>
@@ -329,7 +329,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
   const originalResult = source && <>
     <h3 className="font-semibold text-ink">Original</h3>
     <p className="text-xs text-subtle">Serial number</p>
-    <code className="block text-ink">{source.serial || 'Unavailable'}</code>
+    <code className="block text-ink">{formatCertificateSerial(source) || 'Unavailable'}</code>
     {originalKeyFailed
       ? <p><strong className="text-danger">Key delivery failed.</strong> <OriginalRevocation serial={source.serial}
           linkToInventory={failure?.kind === 'inventory_failed'} /></p>
@@ -344,7 +344,7 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
             <h2 ref={sourceHeading} tabIndex={originalKeyFailed ? -1 : undefined}
               className="font-semibold text-ink">{source.cn}</h2>
             <p className="text-xs text-subtle">Original serial</p>
-            <code className="block text-ink">{source.serial || 'Unavailable'}</code>
+            <code className="block text-ink">{formatCertificateSerial(source) || 'Unavailable'}</code>
             <p className="text-xs text-subtle">Expires {formatDate(source.not_after)}</p>
           </div>
           <p>Step UI generates a new private key and saves a separate record. The original is not automatically revoked.</p>

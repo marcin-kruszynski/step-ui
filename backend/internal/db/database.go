@@ -55,7 +55,7 @@ func openDatabase(dbPath string, bundledFingerprint *string) (*Database, error) 
 		return nil, err
 	}
 
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{Logger: logger.New(log.New(os.Stderr, "", log.LstdFlags), logger.Config{
+	db, err := gorm.Open(sqlite.New(sqlite.Config{DriverName: "inventory_sqlite", DSN: dbPath}), &gorm.Config{Logger: logger.New(log.New(os.Stderr, "", log.LstdFlags), logger.Config{
 		SlowThreshold: time.Second, LogLevel: logger.Warn, IgnoreRecordNotFoundError: true, ParameterizedQueries: true,
 	})})
 	if err != nil {
@@ -145,6 +145,9 @@ func (d *Database) UpdateCertificate(cert *Certificate) error {
 
 func (d *Database) DeleteCertificate(id string) error {
 	return d.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("certificate_id = ?", id).Delete(&InventoryMetadata{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("certificate_id = ?", id).Delete(&CertificateArtifact{}).Error; err != nil {
 			return err
 		}
