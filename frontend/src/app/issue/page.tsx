@@ -206,7 +206,6 @@ function OriginalRevocation({ serial, linkToInventory = true }: { serial: string
 }
 
 function IssueCertificateForm({ settings, source }: { settings: CASettings | null; source?: Certificate }) {
-  const flow = useSigningOperation(source ? 'renew:' + source.id : 'issue')
   const [terminalEndpoint, setTerminalEndpoint] = useState('')
   const [prepareTerminal, setPrepareTerminal] = useState(true)
   const maxDays = settings?.max_validity_days
@@ -225,6 +224,10 @@ function IssueCertificateForm({ settings, source }: { settings: CASettings | nul
   } | null>(null)
 
   const [lastFailure, setFailure] = useState<IssuanceFailure | null>(null)
+  const flow = useSigningOperation(source ? 'renew:' + source.id : 'issue', () => {
+    setDownloadData(null)
+    setFailure(null)
+  })
   const failure = lastFailure?.kind === 'unconfirmed' && flow.operation?.state !== 'unknown' ? null : lastFailure
   const statusOnly = flow.blocked || flow.needsDecision
   const [downloadStarted, setDownloadStarted] = useState(false)

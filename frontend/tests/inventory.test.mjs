@@ -1,3 +1,4 @@
+import axios from 'axios'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -74,6 +75,7 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
     async get(path, { params = {} } = {}) {
       if (path === '/api/operations/status') {
         ui.statusReads = (ui.statusReads ?? 0) + 1
+        if (ui.statusError) throw ui.statusError
         return { data: { operation: await ui.operation } }
       }
       if (path === '/api/settings/ca') {
@@ -143,12 +145,20 @@ function setup(t, certificates, role = 'admin', width = role === 'viewer' ? 390 
   mocks['@/lib/auth'] = { authApi: { me: async () => ({ ...ui.admin, admin: ui.admin, ...ui.session }) } }
   let wrap = child => child
   if (integrated) {
-    const auth = { me: async () => {
-      if (ui.me) return ui.me()
-      return { authenticated: true, ...ui.admin, admin: ui.admin }
-    } }
-    http.interceptors.response = { use(ok, fail) { ui.fail = fail }, eject() {} }
-    const context = load('contexts/AuthContext.tsx', { ...mocks, '@/lib/auth': { authApi: auth } })
+    // Use the real auth client and Axios response chain, replacing only transport.
+    const client = axios.create({ adapter: async config => {
+      assert.equal(config.url, '/api/auth/me')
+      try {
+        const data = ui.me ? await ui.me() : { authenticated: true, ...ui.admin, admin: ui.admin }
+        return { config, data, status: 200, headers: {} }
+      } catch (error) {
+        throw new axios.AxiosError('synthetic session failure', undefined, config, undefined,
+          { config, headers: {}, ...error.response })
+      }
+    } })
+    const api = { default: client }
+    const context = load('contexts/AuthContext.tsx', { ...mocks, '@/lib/api': api,
+      '@/lib/auth': load('lib/auth.ts', { './api': api }) })
     mocks['@/contexts/AuthContext'] = context
     const { AuthGate, CertificateAccess } = load('components/auth/AuthGate.tsx', {
       ...mocks, '@/components/ThemeToggle': {}, './LoginScreen': { LoginScreen: () => 'Sign in' },
@@ -3398,7 +3408,9 @@ for (const next of ['viewer', 'account', '401']) {
   test('signing gate on return handles SSO uncertainty then ' + next, async t => {
     const ui = await openSigningResult(t)
     const bundle = find('#issued-certificate-title')
-    await act(async () => ui.fail({ isAxiosError: true, response: { status: 503, data: { code: 'sso_unavailable' } } }).catch(() => {}))
+    ui.me = async () => { throw { response: { status: 503, data: { code: 'sso_unavailable' } } } }
+    await click('[aria-label="Signing status"] button')
+    ui.me = undefined
     assert.ok(bundle.closest('[hidden][inert]'))
     await click('main[role=status] button')
     assert.equal(find('#issued-certificate-title'), bundle)
@@ -3542,3 +3554,57 @@ test('signing gate rejects a delayed bundle after loss of the admin role', async
   assert.ok(!document.body.textContent.includes(ui.lastHeaders['Idempotency-Key']))
   assert.equal(ui.posts.length, 1)
 })
+
+for (const status of [401, 503]) {
+  test('PR45 stale /me ' + status + ' after successful renewal leaves the same bundle usable', async t => {
+    const broadcast = sessionChannel(t)
+    const ui = await openSigningResult(t)
+    const bundle = find('#issued-certificate-title')
+    let reject
+    ui.me = () => new Promise((_, fail) => { reject = fail })
+    await act(async () => broadcast())
+    assert.ok(bundle.closest('[hidden][inert]'))
+    ui.admin = { ...ui.admin, operation_session: 'renewed' }
+    ui.me = undefined
+    ui.operation = { key: ui.lastHeaders['Idempotency-Key'], state: 'completed', certificate_id: server.id, serial: server.serial }
+    await act(async () => broadcast())
+    assert.equal(bundle.closest('[hidden]'), null)
+    await act(async () => reject({ response: { status, data: status === 503 ? { code: 'sso_unavailable' } : {} } }))
+    assert.ok(find('#issued-certificate-title') === bundle, 'stale response removed the bundle')
+    assert.ok(!bundle.closest('[hidden],[inert]'), 'stale response locked the bundle')
+    assert.equal(ui.posts.length, 1)
+  })
+}
+
+for (const state of ['inventory_failed', 'completed']) {
+  test('PR45 CSR ' + state + ' survives session renewal and a failed status read only for its own operation', async t => {
+    const broadcast = sessionChannel(t)
+    const ui = setup(t, [], 'admin', 320, true)
+    if (state === 'inventory_failed') ui.problem = { status: 500, data: { code: state, serial: server.serial } }
+    else ui.result = { certificate: server, cert_pem: 'synthetic public result', chain_pem: '' }
+    await ui.render('/sign-csr')
+    await enterText('#csr_pem', 'synthetic request')
+    await click('button[type=submit]')
+    const region = () => find('[aria-label="Signing status"]')
+    function assertResult() {
+      assert.ok(region().textContent.includes(server.serial), 'lost confirmed serial')
+      if (state === 'inventory_failed') assert.match(region().textContent, /revoke the new serial directly at the CA/)
+      else assert.ok(region().querySelector('a[href="/inventory?record=source"]'))
+    }
+    assertResult()
+    ui.statusError = new Error('synthetic outage')
+    ui.admin = { ...ui.admin, operation_session: 'renewed' }
+    await act(async () => broadcast())
+    assert.match(region().textContent, /Could not verify the status/)
+    assertResult()
+    const slot = window.sessionStorage.key(0)
+    assert.equal(window.sessionStorage.getItem(slot), ui.lastHeaders['Idempotency-Key'])
+    window.sessionStorage.setItem(slot, 'ui.another')
+    ui.admin = { ...ui.admin, operation_session: 'next' }
+    await act(async () => broadcast())
+    assert.ok(!region().textContent.includes(server.serial))
+    assert.equal(region().querySelector('a[href="/inventory?record=source"]'), null)
+    assert.ok(!document.body.textContent.includes("synthetic public result"))
+    assert.equal(ui.posts.length, 1)
+  })
+}

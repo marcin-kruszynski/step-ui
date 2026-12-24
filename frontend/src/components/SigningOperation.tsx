@@ -1,13 +1,16 @@
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import axios from 'axios'
 import { useAuth } from '@/contexts/AuthContext'
 import { certificateApi } from '@/lib/api'
 import { type Operation, mergeStatus, operationFailure, operationHeaders, operationSlot, unresolved } from '@/lib/operation'
 
-export function useSigningOperation(form: string) {
+export function useSigningOperation(form: string, discardFiles?: () => void) {
+  const discard = useEffectEvent(() => discardFiles?.())
+  // The lookup key may be an alias of the operation number returned by the API.
+  const lookup = useRef<{ slot: string, key: string } | null>(null)
   const { admin, verifySigning, watchSigning } = useAuth()
   useLayoutEffect(watchSigning, [watchSigning])
   const scope = admin?.operation_scope
@@ -59,24 +62,35 @@ export function useSigningOperation(form: string) {
   const invalidate = useCallback(() => { generation.current++ }, [])
   useLayoutEffect(() => {
     invalidate()
-    busy.current = dispatched.current !== null
-    setOperation(undefined)
+    const previous = lookup.current
+    function resetResult() {
+      if (previous) discard()
+      lookup.current = null
+      dispatched.current = null
+      setOperation(undefined)
+    }
+    busy.current = false
     setNewRequest(false)
     setReady(false)
     setChecking(false)
     setNotice('')
     if (!slot || !session) {
+      resetResult()
       setNotice('Cannot verify your account. Reload before submitting.')
       return
     }
     try {
       const key = window.sessionStorage.getItem(slot)
+      if (!key || previous?.slot !== slot || previous.key !== key) resetResult()
       if (key) {
-        setOperation({ key, state: 'unknown' })
+        lookup.current = { slot, key }
+        busy.current = dispatched.current === key
+        setOperation(old => old ?? { key, state: 'unknown' })
         void check(key)
       }
       setReady(true)
     } catch {
+      resetResult()
       setNotice('Enable session storage to keep the operation number before submitting.')
     }
     const onReturn = () => {
@@ -110,6 +124,7 @@ export function useSigningOperation(form: string) {
       const bytes = crypto.getRandomValues(new Uint8Array(16))
       const key = 'ui.' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
       window.sessionStorage.setItem(slot, key)
+      lookup.current = { slot, key }
       dispatched.current = key
       setOperation({ key, state: 'processing' })
       function finish(result: Operation) {

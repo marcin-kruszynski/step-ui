@@ -27,7 +27,6 @@ export default function SignCSR() {
 }
 
 function SignCSRForm({ settings }: { settings: CASettings | null }) {
-  const flow = useSigningOperation('csr')
   const maxDays = settings?.max_validity_days
   const defaultDays = settings?.default_validity_days ?? 0
   const [loading, setLoading] = useState(false)
@@ -36,8 +35,12 @@ function SignCSRForm({ settings }: { settings: CASettings | null }) {
     chain_pem: string
   } | null>(null)
 
-  const statusOnly = flow.needsDecision
   const [pending, setPending] = useState<string[]>([])
+  const flow = useSigningOperation('csr', () => {
+    setCertData(null)
+    setPending([])
+  })
+  const statusOnly = flow.needsDecision
   const resultHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (certData) resultHeading.current?.focus()

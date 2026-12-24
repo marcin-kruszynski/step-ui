@@ -68,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const version = ++revision.current
     setSigningMask('checking')
     try {
-      const current = await authApi.me()
+      const current = await authApi.me(version)
       if (version !== revision.current) return false
       if (!current.authenticated || !current.admin || (current.admin.role === 'admin' &&
         (!current.operation_scope || !current.operation_session))) throw new Error('Invalid session')
@@ -156,8 +156,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAdmin(user => user?.auth_source === 'oidc' && user.role === 'admin' ? { ...user, role: 'viewer' } : user)
       }
     }
+    // Interceptors run before verifySigning can discard a superseded check.
+    const staleCheck = (config?: { url?: string, signingRevision?: number }) =>
+      config?.url === '/api/auth/me' && config.signingRevision !== undefined &&
+      config.signingRevision !== revision.current
     const interceptor = api.interceptors.response.use(
       response => {
+        if (staleCheck(response.config)) return response
         // A verified /me response already carries the complete viewer identity.
         // Apply it in verifySigning under the same revision check as any account change.
         if (!signing.current || response.config?.url !== '/api/auth/me' || response.data?.admin?.role !== 'viewer') {
@@ -166,6 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return response
       },
       error => {
+        if (staleCheck(error.config)) return Promise.reject(error)
         if (verificationUnavailable(error) && signing.current) {
           revision.current++
           setSigningMask('paused')
