@@ -20,7 +20,7 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
     const dialog = prompt.current
     if (!message || !dialog) return
     const unload = guardUnload()
-    const stopHistory = guardHistory(dialog, href => unload.leave(href, true), traversal)
+    const stopHistory = guardHistory(dialog, traversal)
     const beforeLink = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||

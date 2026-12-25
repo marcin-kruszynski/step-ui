@@ -267,53 +267,83 @@ async function run() {
   assert(!await dialog.isVisible())
   await button.waitFor()
   stage='approved'
+  const historyView=()=>p.evaluate(()=>{
+    const nav=window.historyOracle || window.navigation
+    return {index:nav.currentEntry.index, urls:nav.entries().map(e=>e.url)}
+  })
+  const beforeExit=await historyView()
   const leaving=p.goBack({waitUntil:'commit',timeout:3000}).catch(()=>null)
   await dialog.getByRole('button',{name:'Leave page'}).click()
   await leaving
   await p.waitForURL(origin+'/inventory')
   assert.equal(writes,3)
   assert.deepEqual(prompts,['confirm'])
+  await p.waitForLoadState('domcontentloaded')
+  assert.deepEqual(await historyView(),{...beforeExit,index:beforeExit.index-1})
+  await p.goForward()
+  await p.waitForURL(origin+'/issue')
+  assert.deepEqual(await historyView(),beforeExit)
+  assert.equal(writes,3)
   console.log('PASS confirmed Back without resubmission')
   stage='isolation'
   // Keep the native entry keys only as an independent test oracle.
   await p.addInitScript(()=>{
     if(location.search!=='?source=local')return
     const entries=window.navigation
+    window.historyOracle=entries
     window.historyKeys=()=>entries.entries().map(entry=>entry.key)
     Object.defineProperty(window,'navigation',{value:undefined})
   })
-  await p.goto(origin+'/issue/?source=local')
-  await p.getByRole('button',{name:'Start a new request'}).click()
-  stage='legacy-history'
-  const guarded=p.url()
-  const position=()=>p.evaluate(()=>history.state?.stepUIIndex)
-  const keys=await p.evaluate(async()=>{
-    if(window.navigation)throw Error('Navigation API still enabled')
-    const url=location.href
-    history.replaceState(history.state,'','/inventory')
-    history.pushState(history.state,'',url)
-    history.pushState(history.state,'','/archive')
-    await new Promise(resolve=>{
-      window.addEventListener('popstate',()=>resolve(),{once:true})
-      history.back()
+  const prepareLegacy=async cn=>{
+    await p.goto(origin+'/inventory?source=local')
+    stage='legacy-history'
+    await p.locator('a[href="/issue"]:visible').first().click()
+    await p.waitForURL(origin+'/issue')
+    const guarded=p.url()
+    const position=()=>p.evaluate(()=>history.state?.stepUIIndex)
+    await p.locator('a[href="/archive"]:visible').first().click()
+    await p.getByRole('heading',{name:'Certificate archive',exact:true}).first().waitFor()
+    await p.goBack()
+    await p.waitForURL(guarded)
+    await p.getByRole('button',{name:'Start a new request'}).click()
+    const keys=await p.evaluate(()=>{
+      if(window.navigation)throw Error('Navigation API still enabled')
+      return window.historyKeys()
     })
-    return window.historyKeys()
-  })
-  const entry=await position()
-  assert.ok(Number.isInteger(entry))
-  await submit('account.example.test')
-  await button.waitFor()
-  await p.locator('#leave-title').waitFor({state:'attached'})
+    const entry=await position()
+    assert.ok(Number.isInteger(entry))
+    await submit(cn)
+    await button.waitFor()
+    await p.locator('#leave-title').waitFor({state:'attached'})
+    return {guarded,position,entry,keys}
+  }
+  await prepareLegacy('forward.example.test')
+  const legacyView=await historyView()
+  await p.evaluate(()=>history.forward())
+  await dialog.getByText(/Save the bundle/).waitFor()
+  await dialog.getByRole('button',{name:'Leave page'}).click()
+  await p.waitForURL(origin+'/archive')
+  await p.getByRole('heading',{name:'Certificate archive',exact:true}).first().waitFor()
+  await p.locator('#leave-title').waitFor({state:'detached'})
+  assert.deepEqual(await historyView(),{...legacyView,index:legacyView.index+1})
+  await p.goBack()
+  await p.waitForURL(legacyView.urls[legacyView.index])
+  assert.deepEqual(await historyView(),legacyView)
+  assert.equal(writes,4)
+  assert.deepEqual(prompts,['confirm'])
+  console.log('PASS confirmed Forward without Navigation API, previous entry preserved')
+  const {guarded,position,entry,keys}=await prepareLegacy('account.example.test')
   for(const delta of [-1,1]){
     await p.evaluate(step=>history.go(step),delta)
     await dialog.getByText(/Save the bundle/).waitFor()
     await dialog.getByRole('button',{name:'Stay on page'}).click()
     await dialog.waitFor({state:'hidden'})
+    await p.waitForURL(guarded)
     assert.equal(p.url(),guarded)
     assert.equal(await position(),entry)
     assert.deepEqual(await p.evaluate(()=>window.historyKeys()),keys)
     await button.waitFor()
-    assert.equal(writes,4)
+    assert.equal(writes,5)
   }
   assert.deepEqual(prompts,['confirm'])
   console.log('PASS Stay preserves Back and Forward without Navigation API')
@@ -321,7 +351,7 @@ async function run() {
   await change('reader',state.viewer)
   await p.getByText('Administrator access required').waitFor()
   assert.equal(await button.count(),0)
-  assert.equal(writes,4)
+  assert.equal(writes,5)
   for(const path of ['/issue?renew='+rec.id,'/sign-csr/','/inventory/operations/']){
     await p.goto(origin+path)
     await p.getByText('Administrator access required').waitFor()

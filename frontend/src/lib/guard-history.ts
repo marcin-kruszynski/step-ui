@@ -1,15 +1,23 @@
 type HistorySlot = { current: ((event: PopStateEvent) => void) | null }
-type Entry = { index: number, href: string }
+type Entry = { index: number, href: string, key?: string }
+type HistoryNavigation = EventTarget & {
+  currentEntry?: { index: number, key: string }
+  traverseTo: (key: string, options: { info: object }) => { committed: Promise<unknown>, finished: Promise<unknown> }
+}
 
 function navigationAPI() {
-  const { navigation } = window as Window & { navigation?: EventTarget & { currentEntry?: { index: number } } }
+  const { navigation } = window as Window & { navigation?: HistoryNavigation }
   return navigation?.currentEntry ? navigation : undefined
 }
 
 // Start before the router installs its history hooks, even when no form is dirty.
 // Next replaces its own state, so preserve our position on every replacement.
 export function trackHistory(slot: HistorySlot) {
-  if (navigationAPI()) return
+  if (navigationAPI()) {
+    const capture = (event: PopStateEvent) => slot.current?.(event)
+    window.addEventListener('popstate', capture, { capture: true })
+    return () => window.removeEventListener('popstate', capture, { capture: true })
+  }
   const push = history.pushState
   const replace = history.replaceState
   let index = 0
@@ -42,9 +50,9 @@ export function trackHistory(slot: HistorySlot) {
     // listener installed only after issuance may run after the router.
     slot.current?.(event)
   }
-  window.addEventListener('popstate', update, true)
+  window.addEventListener('popstate', update, { capture: true })
   return () => {
-    window.removeEventListener('popstate', update, true)
+    window.removeEventListener('popstate', update, { capture: true })
     history.pushState = push
     history.replaceState = replace
   }
@@ -75,7 +83,7 @@ export function guardUnload() {
     event.preventDefault()
     event.returnValue = ''
   }
-  navigation?.addEventListener('navigate', onNavigate, true)
+  navigation?.addEventListener('navigate', onNavigate, { capture: true })
   window.addEventListener('beforeunload', beforeUnload)
   return {
     leave(href: string, replace: boolean) {
@@ -89,22 +97,27 @@ export function guardUnload() {
       }
     },
     dispose() {
-      navigation?.removeEventListener('navigate', onNavigate, true)
+      navigation?.removeEventListener('navigate', onNavigate, { capture: true })
       window.removeEventListener('beforeunload', beforeUnload)
     },
   }
 }
 
-export function guardHistory(dialog: HTMLDialogElement, leave: (href: string) => void, slot: HistorySlot) {
+export function guardHistory(dialog: HTMLDialogElement, slot: HistorySlot) {
   const navigation = navigationAPI()
   const current = (): Entry => ({
     href: location.href,
     index: navigation?.currentEntry?.index ?? history.state?.stepUIIndex,
+    key: navigation?.currentEntry?.key,
   })
   let original = current()
   let target: Entry | undefined
+  let atTarget = false
   let restoring = false
-  const matches = (a: Entry | undefined, b: Entry) => a?.index === b.index && a?.href === b.href
+  let request: Entry | undefined
+  let traversal: { entry: Entry, signal: AbortSignal } | undefined
+  let replay: PopStateEvent | undefined
+  const matches = (a: Entry, b: Entry) => a.index === b.index && a.href === b.href && a.key === b.key
   const samePage = (entry: Entry) => {
     const from = new URL(original.href)
     const to = new URL(entry.href)
@@ -126,55 +139,103 @@ export function guardHistory(dialog: HTMLDialogElement, leave: (href: string) =>
   const decide = () => {
     const destination = target
     target = undefined
-    if (dialog.returnValue !== 'leave' || !destination || !matches(original, current())) return
-    // A replayed history.go may never emit navigate or popstate. Consume
-    // consent here, for exactly one replacement of the confirmed URL.
-    leave(destination.href)
+    if (!destination) return
+    if (atTarget) {
+      atTarget = false
+      if (!matches(destination, current())) return
+      if (dialog.returnValue !== 'leave') {
+        restoring = true
+        history.go(original.index - destination.index)
+        return
+      }
+      // The browser has already moved. Deliver only this exact event to
+      // the router, synchronously, without replacing the entry or its state.
+      replay = new PopStateEvent('popstate', { state: history.state })
+      try {
+        window.dispatchEvent(replay)
+      } finally {
+        replay = undefined
+      }
+      return
+    }
+    if (dialog.returnValue !== 'leave' || !navigation || !destination.key || !matches(original, current())) return
+    // A user traversal cannot carry the private info object of this call.
+    request = destination
+    const result = navigation.traverseTo(destination.key, { info: destination })
+    const clear = () => {
+      if (request === destination) request = undefined
+      if (traversal?.entry === destination) traversal = undefined
+    }
+    result.committed.catch(clear)
+    // A successful traversal may settle before popstate. Its one-shot
+    // signal is consumed there, invalidated on abort or superseded by navigate.
+    result.finished.catch(clear)
   }
   const onNavigate = (event: Event) => {
-    const { navigationType, destination } = event as Event & {
+    const { navigationType, destination, info, signal } = event as Event & {
       navigationType: string
-      destination: { sameDocument: boolean, url: string, index: number }
+      info: unknown
+      signal: AbortSignal
+      destination: { sameDocument: boolean, url: string, index: number, key: string }
     }
-    const next = { href: destination.url, index: destination.index }
-    if (restoring || navigationType !== 'traverse' || !destination.sameDocument || destination.index < 0) return
-    // pushState and replaceState can also change the fragment without popstate.
+    const requested = info === request ? request : undefined
+    request = undefined
+    traversal = undefined
+    if (navigationType !== 'traverse' || !destination.sameDocument || destination.index < 0) return
+    const next = { href: destination.url, index: destination.index, key: destination.key }
+    if (requested && matches(requested, next)) {
+      traversal = { entry: requested, signal }
+      return
+    }
+    if (restoring || atTarget) return
     original = current()
-    if (!event.cancelable || samePage(next)) return
+    if (!event.cancelable || !next.key || samePage(next)) return
     event.preventDefault()
     target = next
     ask()
   }
   const onHistory = (event: PopStateEvent) => {
+    if (event === replay) return
     const next = current()
+    const active = traversal
+    traversal = undefined
+    if (active && !active.signal.aborted && matches(active.entry, next)) return
     if (restoring && matches(original, next)) {
       restoring = false
       event.stopImmediatePropagation()
-      ask()
+      if (target) ask()
       return
     }
+    restoring = false
     if (samePage(next)) {
       original = next
-      restoring = false
       target = undefined
+      atTarget = false
+      if (dialog.open) dialog.close('stay')
       return
     }
-    // Restore before prompting so Next cannot unmount the unsaved result.
     event.stopImmediatePropagation()
     target = next
-    restoring = true
-    history.go(original.index - next.index)
+    if (navigation && next.key) {
+      // Browser-initiated Back may not be cancellable. Restore the form's
+      // address before asking, then use the same keyed path on approval.
+      restoring = true
+      history.go(original.index - next.index)
+    } else {
+      // Without a keyed replay, prompt at the destination and restore
+      // the original position only on Stay.
+      atTarget = true
+      ask()
+    }
   }
   if (!navigation) window.addEventListener('step-ui-history-write', onWrite)
-  navigation?.addEventListener('navigate', onNavigate, true)
+  navigation?.addEventListener('navigate', onNavigate, { capture: true })
   dialog.addEventListener('close', decide)
-  if (navigation) window.addEventListener('popstate', onHistory, true)
-  else slot.current = onHistory
+  slot.current = onHistory
   return () => {
     window.removeEventListener('step-ui-history-write', onWrite)
-    navigation?.removeEventListener('navigate', onNavigate, true)
+    navigation?.removeEventListener('navigate', onNavigate, { capture: true })
     dialog.removeEventListener('close', decide)
-    if (navigation) window.removeEventListener('popstate', onHistory, true)
-    else if (slot.current === onHistory) slot.current = null
+    if (slot.current === onHistory) slot.current = null
   }
 }
