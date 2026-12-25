@@ -1,44 +1,10 @@
-x-db-volume: &db-volume
-  - ./data:/app/data:z
-
 services:
-  init-data:
-    image: busybox:1.37
-    network_mode: none
-    read_only: true
-    volumes: *db-volume
-    # Block upgrades even with a prebuilt backend that predates the startup check.
-    environment:
-      - &retired_api_token STEP_UI_RETIRED_API_TOKEN=${API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
-    command:
-      - sh
-      - -ec
-      - |
-        if [ -n "$$STEP_UI_RETIRED_API_TOKEN" ]; then
-          echo "Shared API token removed. Restrict backend access before removing API_AUTH_TOKEN, NEXT_PUBLIC_API_AUTH_TOKEN and their _FILE variants. See docs/migration.md#api-auth-token" >&2
-          exit 1
-        fi
-        if [ -z "$$(ls -A /app/data)" ]; then
-          chown "$$1" /app/data
-          chmod 0700 /app/data
-        fi
-      - init-data
-      - "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
-
-  backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-      args: &build_args
-        APP_VERSION: "${APP_VERSION:-}"
-        GIT_SHA: "${GIT_SHA:-}"
-        BUILD_DATE: "${BUILD_DATE:-}"
+  step-ui:
+    image: "${STEP_UI_IMAGE:-step-ui:local}"
+    stop_grace_period: 85s
     user: "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
-    depends_on:
-      init-data:
-        condition: service_completed_successfully
     ports:
-      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_API_PORT:-8080}:8080"
+      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:8080"
     environment:
       - STEP_UI_DISABLE_REPAIR=${STEP_UI_DISABLE_REPAIR:-}
       - CA_URL=${CA_URL:-}
@@ -46,12 +12,22 @@ services:
       - PROVISIONER_NAME=${PROVISIONER_NAME:-}
       - PROVISIONER_PASSWORD=${PROVISIONER_PASSWORD:-}
       - PROVISIONER_PASSWORD_FILE=${PROVISIONER_PASSWORD_FILE:-}
+      - STEP_UI_PROJECT=${COMPOSE_PROJECT_NAME}
+      - STEP_UI_INSTALL=restart
+      - STEP_UI_EXPECTED_PROJECT=${STEP_UI_EXPECTED_PROJECT:-}
+      - STEP_UI_KNOWN_RECORD=${STEP_UI_KNOWN_RECORD:-}
+      - STEP_UI_SOURCE=${STEP_UI_SOURCE:-}
+      - STEP_UI_SOURCE_ID=${STEP_UI_SOURCE_ID:-}
+      - STEP_UI_TLS_SOURCE_ID=${STEP_UI_TLS_SOURCE_ID:-}
+      - STEP_UI_TRUSTED_ROOT=${STEP_UI_TRUSTED_ROOT:-}
       - DB_PATH=/app/data/certs.db
       - PORT=8080
+      - STEP_UI_TLS_MODE=${STEP_UI_TLS_MODE:-off}
       - STEPPATH=/tmp/step
       - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
       - STEP_UI_LAN_REQUESTED=${STEP_UI_LAN_REQUESTED:-}
-      - *retired_api_token
+      - STEP_UI_RETIRED_API_TOKEN=${API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
+      - STEP_UI_LEGACY=${STEP_UI_API_PORT:+1}${API_URL:+1}${NEXT_PUBLIC_API_URL:+1}${INTERNAL_BACKEND_URL:+1}${STEP_UI_FRONTEND_IMAGE:+1}${STEP_UI_BACKEND_IMAGE:+1}
       - INITIAL_ADMIN_USERNAME=${INITIAL_ADMIN_USERNAME:-}
       - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
       - INITIAL_ADMIN_PASSWORD_FILE=${INITIAL_ADMIN_PASSWORD_FILE:-}
@@ -71,20 +47,6 @@ services:
       - OIDC_CA_FILE=${OIDC_CA_FILE:-}
     networks:
       - default
-    volumes: *db-volume
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      args: *build_args
-    ports:
-      - "${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:3000"
-    environment:
-      - INTERNAL_BACKEND_URL=http://backend:8080
-      - API_URL=${API_URL:-${NEXT_PUBLIC_API_URL:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_API_PORT:-8080}}}
-    depends_on:
-      backend:
-        condition: service_healthy
+    volumes:
+      - ./data:/app/data:z
     restart: unless-stopped

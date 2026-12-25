@@ -1,6 +1,6 @@
 # Existing CA example. Keep the password file outside the checkout.
 services:
-  backend:
+  step-ui:
     environment:
       PROVISIONER_PASSWORD: ""
       PROVISIONER_PASSWORD_FILE: /run/secrets/provisioner_password

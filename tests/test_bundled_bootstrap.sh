@@ -6,7 +6,7 @@ work=$(mktemp -d)
 project="step-ui-bootstrap-test-$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
 compose=(docker compose --env-file /dev/null -p "$project" -f docker-compose.yml -f docker-compose.ca.yml)
 cleanup() {
-    "${compose[@]}" down -v --rmi local --remove-orphans >/dev/null
+    "${compose[@]}" down -v >/dev/null
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -17,8 +17,7 @@ fingerprint() {
     run --entrypoint step step-ca certificate fingerprint /home/step/pki/certs/root_ca.crt
 }
 
-# Compose build progress can otherwise enter the first captured fingerprint.
-"${compose[@]}" build init-ca step-ca
+
 run init-data
 run init-ca
 first=$(fingerprint)
@@ -41,7 +40,7 @@ run --entrypoint /bin/sh init-ca -ec '
     ! cmp -s /state/pki/secrets/ca-password /state/pki/secrets/provisioner-password
 ' sh "$first"
 
-run --entrypoint jq step-ca -e '[.authority.provisioners[] | select(.type == "ACME") | .claims.maxTLSCertDuration] == [null]' /home/step/pki/config/ca.json
+run --entrypoint jq step-ca -e '[.authority.provisioners[] | select(.type == "ACME") | .claims.maxTLSCertDuration] == []' /home/step/pki/config/ca.json
 BUNDLED_CA_HOST=new.example.test run init-ca
 run --entrypoint jq step-ca -e '.dnsNames | (index("new.example.test") != null and index("ca.example.test") != null)' /home/step/pki/config/ca.json
 [[ "$first" == "$(fingerprint)" ]]
@@ -59,7 +58,7 @@ run --entrypoint /bin/sh step-ca -ec '
         if step ca health --ca-url https://localhost:9000 --root "$root" >/dev/null 2>&1; then break; fi
         sleep 1
     done
-    step certificate inspect https://localhost:9000 --roots "$root" | grep -q "Curve: P-384"
+    step certificate inspect https://localhost:9000 --roots "$root" | grep -q "Curve: P-256"
     step ca certificate test.example.test cert.pem key.pem --kty ML-DSA-65 \
         --ca-url https://localhost:9000 --root "$root" --provisioner step-ui \
         --provisioner-password-file "$pki/secrets/provisioner-password"

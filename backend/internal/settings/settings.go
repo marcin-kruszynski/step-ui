@@ -109,6 +109,10 @@ func Open(db *gorm.DB, keyFile, defaultDir string) (*Store, error) {
 		raw, from = b, path
 	}
 
+	return fromKey(db, raw, from)
+}
+
+func fromKey(db *gorm.DB, raw []byte, from string) (*Store, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if len(trimmed) < 16 {
 		return nil, fmt.Errorf("settings key in %q is too short (use at least 32 random characters, e.g. `openssl rand -hex 32`)", from)

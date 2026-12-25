@@ -138,6 +138,14 @@ func (d *Database) reserveOperation(k OperationKey, op Operation, fp string, ver
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}
+		// A lost primary key must never turn a replay into a new signature.
+		var prior int64
+		if err := tx.Model(&Operation{}).Where("scope=? AND original_key=?", k.Scope, k.Key).Count(&prior).Error; err != nil {
+			return err
+		}
+		if prior != 0 {
+			return errors.New("missing original operation key; reconcile the journal")
+		}
 		if op.Kind == "revoke" {
 			if err := CheckSerial(tx, op.Serial, op.TargetID, ""); err != nil {
 				return err

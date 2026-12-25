@@ -19,22 +19,26 @@ type validityPolicy struct {
 }
 
 type Status struct {
-	Host     string    `json:"host"`
-	NotAfter time.Time `json:"not_after"`
-	Days     int       `json:"days"`
-	MaxDays  int       `json:"max_days,omitempty"`
-	CanEdit  bool      `json:"can_edit"`
-	Pending  bool      `json:"pending"`
-	Error    string    `json:"error,omitempty"`
+	UsedDefault bool      `json:"used_default"`
+	Stopped     bool      `json:"stopped"`
+	Files       bool      `json:"files"`
+	Host        string    `json:"host"`
+	NotAfter    time.Time `json:"not_after"`
+	Days        int       `json:"days"`
+	MaxDays     int       `json:"max_days,omitempty"`
+	CanEdit     bool      `json:"can_edit"`
+	Pending     bool      `json:"pending"`
+	Error       string    `json:"error,omitempty"`
 }
 
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return Status{
-		Host: m.host, NotAfter: m.leaf.NotAfter, Days: m.policy.Days,
-		MaxDays: m.maxDays, CanEdit: m.store != nil,
-		Pending: m.needsReplacement(), Error: m.lastError,
+		UsedDefault: m.usedDefault,
+		Stopped:     m.lastError == uncertain, Files: m.files, Host: m.host, NotAfter: m.leaf.NotAfter, Days: m.policy.Days,
+		MaxDays: m.maxDays, CanEdit: m.store != nil && m.lastError != uncertain,
+		Pending: !m.files && m.lastError != uncertain && m.needsReplacement(), Error: m.lastError,
 	}
 }
 
@@ -54,6 +58,9 @@ func (m *Manager) ValidateDays(days int) error {
 func (m *Manager) SetValidity(days int, who string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.files || m.lastError == uncertain || m.store == nil {
+		return fmt.Errorf("HTTPS validity is read-only")
+	}
 	if days == m.policy.Days && m.lastError == "" {
 		return nil
 	}
@@ -63,7 +70,7 @@ func (m *Manager) SetValidity(days int, who string) error {
 	}); err != nil {
 		return err
 	}
-	m.policy, m.lastError = next, ""
+	m.policy, m.lastError, m.usedDefault = next, "", false
 	select {
 	case m.wake <- struct{}{}:
 	default:
@@ -79,4 +86,27 @@ func (m *Manager) effectiveDays(days int) int {
 		return min(days, m.maxDays)
 	}
 	return days
+}
+
+func (m *Manager) Managed() bool { return !m.files }
+
+// Renewal contains only public state. Never return the CA policy, the host,
+// or an upstream response to a client polling without a session.
+type Renewal struct {
+	NotAfter    time.Time `json:"not_after"`
+	Pending     bool      `json:"pending"`
+	Stopped     bool      `json:"stopped"`
+	UsedDefault bool      `json:"used_default"`
+	Error       string    `json:"error"`
+}
+
+func (m *Manager) Renewal() Renewal {
+	state := m.Status()
+	r := Renewal{NotAfter: state.NotAfter, Pending: state.Pending, Stopped: state.Stopped, UsedDefault: state.UsedDefault}
+	if state.Stopped {
+		r.Error = uncertain
+	} else if state.Error != "" {
+		r.Error = "Renewal failed. Check the authenticated CA settings for details."
+	}
+	return r
 }

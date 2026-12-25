@@ -102,3 +102,6 @@ temp/
 
 # Python wizard and test bytecode
 __pycache__/
+/.step-ui-inventory
+/.step-ui-inventory.pending
+/.step-ui-transport

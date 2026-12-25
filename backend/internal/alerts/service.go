@@ -68,6 +68,7 @@ type destState struct {
 }
 
 type Service struct {
+	workers     sync.WaitGroup
 	mqttBusy    sync.Map // mqttIdentity -> channel closed when the connection is released
 	db          *gorm.DB
 	store       *settings.Store
@@ -127,8 +128,8 @@ func (s *Service) loadConfig() (Config, error) {
 
 // Start runs expiry checks and event delivery until ctx is cancelled.
 func (s *Service) Start(ctx context.Context) {
-	go s.runEvents(ctx)
-	go func() {
+	s.workers.Go(func() { s.runEvents(ctx) })
+	s.workers.Go(func() {
 		select {
 		case <-ctx.Done():
 			return
@@ -150,7 +151,7 @@ func (s *Service) Start(ctx context.Context) {
 			case <-ticker.C:
 			}
 		}
-	}()
+	})
 }
 
 // --- TLS trust -------------------------------------------------------------
@@ -634,3 +635,5 @@ func (s *Service) Status(admin bool) (Status, error) {
 	sort.Slice(st.Upcoming, func(i, j int) bool { return st.Upcoming[i].NotAfter.Before(st.Upcoming[j].NotAfter) })
 	return st, nil
 }
+
+func (s *Service) Wait() { s.workers.Wait() }

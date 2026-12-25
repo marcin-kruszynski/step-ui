@@ -1,6 +1,9 @@
 """Interactive Docker Compose configuration. Run via setup's configure action."""
 
 import argparse
+import json
+
+EXTERNAL_ONLY = False
 import getpass
 import ipaddress
 import os
@@ -55,7 +58,21 @@ def encode(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$") + '"'
 
 
-def save(path, original, template, edits):
+def validate_selection(tmp, fresh=False):
+    # Use exactly the environment that the launcher applies after commit.
+    import subprocess
+    env = os.environ.copy()
+    for key in """COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
+        STEP_UI_BIND_ADDRESS STEP_UI_LAN_REQUESTED STEP_UI_LOOPBACK_REQUESTED STEP_UI_HOST STEP_UI_TLS_MODE
+        STEP_UI_PORT STEP_UI_API_PORT STEP_UI_HTTPS_PORT STEP_UI_HTTPS_BIND BUNDLED_CA_BIND
+        BUNDLED_CA_HOST BUNDLED_CA_PORT BUNDLED_CA_MAX_CERT_DAYS CA_URL CA_ROOT_FINGERPRINT PROVISIONER_NAME
+        PROVISIONER_PASSWORD STEP_UI_ORIGIN CORS_ALLOWED_ORIGIN API_URL NEXT_PUBLIC_API_URL""".split():
+        env.pop(key, None)
+    if subprocess.call([sys.executable, "-IB", "scripts/preflight.py", "preview-new" if fresh else "start", "--env-file", str(tmp)], env=env):
+        raise ValueError("Selection refused. The existing configuration was preserved.")
+
+
+def save(path, original, template, edits, validate=False, fresh=False):
     if path.is_symlink():
         raise ValueError("Configure the target of the .env symlink directly.")
     lines = []
@@ -79,6 +96,8 @@ def save(path, original, template, edits):
             out.flush()
             os.fsync(out.fileno())
             out.close()
+            if validate:
+                validate_selection(tmp, fresh)
             if (
                 path.is_symlink()
                 or (path.read_bytes().decode() if path.exists() else None) != original
@@ -175,7 +194,25 @@ def configure(directory, args):
     path = directory / ".env"
     template = (directory / "example.env").read_text()
     original = path.read_bytes().decode() if path.exists() else None
+    fresh = getattr(args, "new", False)
+    print("New creates an empty inventory. Configure restarts a verified 4.x installation.")
+    print("For 3.x, stop here. Preserve .env and run doctor and migrate on separate copies.")
+    if not fresh and getattr(args, "validate", False) and original is None:
+        raise ValueError("Restore the complete 4.x configuration and inventory. Use new only for a first installation.")
+    if fresh:
+        if original is not None or any((directory / f).exists() for f in (".step-ui-inventory", ".step-ui-inventory.pending")):
+            raise ValueError("Existing configuration. Restore the complete set before running doctor.")
+        if input("Type NEW to create a new installation, or press Enter to cancel: ") != "NEW":
+            return False
     existing = {k: v for k, v, _ in records(original or "") if k}
+    obsolete = set(existing) & {
+        "STEP_UI_API_PORT", "API_URL", "NEXT_PUBLIC_API_URL", "INTERNAL_BACKEND_URL",
+        "STEP_UI_FRONTEND_IMAGE", "STEP_UI_BACKEND_IMAGE", "API_AUTH_TOKEN", "API_AUTH_TOKEN_FILE",
+        "NEXT_PUBLIC_API_AUTH_TOKEN", "NEXT_PUBLIC_API_AUTH_TOKEN_FILE",
+    }
+    if obsolete:
+        raise ValueError("Check old API clients and docs/migration.md before removing " +
+                         ", ".join(sorted(obsolete)) + ". No files changed.")
     values = {k: v for k, v, _ in records(template) if k} | existing
     edits = {}
     file_list = values.get("COMPOSE_FILE", "")
@@ -184,7 +221,11 @@ def configure(directory, args):
     )
     files = [f.removeprefix("./") for f in values.get("COMPOSE_FILE", "").split(separator) if f]
     print("Step UI setup. Press Enter to accept a default. Ctrl+C cancels before saving.")
-    bundled = yes("Run a bundled Step CA?", args.with_ca or CA in files)
+    if EXTERNAL_ONLY:
+        print("External CA only. Bundled CA blocked by vulnerability scan.")
+        if args.with_ca or CA in files:
+            raise ValueError("Bundled issuer blocked.")
+    bundled = not EXTERNAL_ONLY and yes("Run a bundled Step CA?", args.with_ca or CA in files)
     common_bind = values.get("STEP_UI_BIND_ADDRESS") or "127.0.0.1"
     bind = common_bind
     previous_https = existing.get("STEP_UI_HTTPS_BIND")
@@ -206,7 +247,12 @@ def configure(directory, args):
     else:
         lan = yes("Allow other devices to connect to this server?", args.lan or (was_remote and not args.loopback))
         bind = "0.0.0.0" if lan else "127.0.0.1"
-    https = yes("Use HTTPS for the UI?", args.https or (not args.lan and not args.loopback and HTTPS in files))
+    transport=directory / ".step-ui-transport"
+    history=json.loads(transport.read_text()) if transport.is_file() else {}
+    prior_tls=history.get("mode") in ("files","step-ca")
+    https = yes("Use HTTPS for the UI?", args.https or HTTPS in files or prior_tls)
+    if prior_tls and not https:
+        raise ValueError("Restore HTTPS. To retire HTTPS, stop writes, preserve the transport record and review docs/migration.md.")
     used_ports = set()
 
     def choose_port(key, label, default):
@@ -229,6 +275,8 @@ def configure(directory, args):
             default = "localhost"
         host = ask("UI hostname or IP", default, remote_host if lan else hostname)
     edits["STEP_UI_HOST"] = host if https or lan else None
+    if not https:
+        edits["STEP_UI_TLS_MODE"] = "off"
     if https:
         choose_port(
             "STEP_UI_HTTPS_PORT",
@@ -242,10 +290,16 @@ def configure(directory, args):
                 return value
             if value not in ("auto", "files"):
                 raise ValueError("Choose auto, step-ca or files.")
-            supplied = [directory / "tls" / name for name in ("cert.pem", "privkey.pem")]
+            supplied = [directory / "tls" / name for name in (values.get("STEP_UI_TLS_CERT_FILE") or "cert.pem", values.get("STEP_UI_TLS_KEY_FILE") or "privkey.pem")]
             have = [p.is_file() and p.stat().st_size > 0 for p in supplied]
+            record = directory / ".step-ui-transport"
+            previous = json.loads(record.read_text()).get("last") if record.is_file() else None
+            if value == "auto" and lan and not all(have):
+                raise ValueError("For LAN explicitly choose step-ca or supply both files.")
             if (
-                value == "files" or any(p.exists() or p.is_symlink() for p in supplied)
+                previous == "files" or existing.get("STEP_UI_TLS_MODE") == "files"
+                or any(values.get("STEP_UI_TLS_" + k + "_FILE") for k in ("CERT", "KEY"))
+                or value == "files" or any(p.exists() or p.is_symlink() for p in supplied)
             ) and not all(have):
                 raise ValueError(
                     "Provide both TLS files, or enter step-ca to use generated certificates."
@@ -254,16 +308,11 @@ def configure(directory, args):
 
         edits["STEP_UI_TLS_MODE"] = ask(
             "TLS source (auto prefers existing PEM files, step-ca issues a certificate, files requires your PEM pair)",
-            values.get("STEP_UI_TLS_MODE") or "auto",
+            (values.get("STEP_UI_TLS_MODE") if values.get("STEP_UI_TLS_MODE") != "off" else None) or "auto",
             tls_mode,
         )
     else:
         choose_port("STEP_UI_PORT", "Published UI port", values.get("STEP_UI_PORT") or "3000")
-        choose_port(
-            "STEP_UI_API_PORT",
-            "Published API port",
-            values.get("STEP_UI_API_PORT") or "8080",
-        )
     if bundled:
         ca_bind = existing.get("BUNDLED_CA_BIND")
         was_shared = not loopback(ca_bind) if ca_bind else CA in files and not loopback(common_bind)
@@ -364,7 +413,6 @@ def configure(directory, args):
         for key in (
             "STEP_UI_HOST",
             "STEP_UI_PORT",
-            "STEP_UI_API_PORT",
             "STEP_UI_HTTPS_PORT",
             "STEP_UI_BIND_ADDRESS",
         )
@@ -372,8 +420,6 @@ def configure(directory, args):
     for key in (
         "STEP_UI_ORIGIN",
         "CORS_ALLOWED_ORIGIN",
-        "API_URL",
-        "NEXT_PUBLIC_API_URL",
     ):
         if existing.get(key) and not yes(f"Keep existing {key} override?", not network_changed):
             edits[key] = None
@@ -390,7 +436,18 @@ def configure(directory, args):
         ),
         target,
     )
-    print(f"UI {target} (Docker interface {bind})")
+    print(f"UI {target} and API {target}/api (Docker interface {bind})")
+    print("Inventory: " + ("ca-ui-data volume. CA keys: ca-state volume." if bundled else "./data on this host."))
+    if extras:
+        print("Check additional Compose files for mount and address overrides before saving.")
+    if https:
+        supplied = (directory / "tls" / (values.get("STEP_UI_TLS_CERT_FILE") or "cert.pem")).is_file()
+        mode = edits["STEP_UI_TLS_MODE"]
+        manual = mode == "files" or (mode == "auto" and supplied)
+        print("Step UI uses your TLS files. Renew them yourself." if manual else
+              "Step UI renews the HTTPS certificate in proxy-certs using Step CA.")
+    elif lan:
+        print("Warning: HTTP sends credentials without encryption. Use HTTPS on shared networks.")
     if bundled:
         print(
             f"Bundled Step CA https://{edits['BUNDLED_CA_HOST']}:{edits['BUNDLED_CA_PORT']} "
@@ -403,7 +460,7 @@ def configure(directory, args):
     )
     if not yes("Save .env and start these services?", True):
         return False
-    save(path, original, template, edits)
+    save(path, original, template, edits, getattr(args, "validate", False), fresh)
     return True
 
 
@@ -416,7 +473,9 @@ def port_default(values, bind, key, fallback):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--with-ca", action="store_true")
+    parser.set_defaults(validate=True)
+    parser.add_argument("--new", action="store_true")
+    parser.add_argument("--with-ca", action="store_true", help=argparse.SUPPRESS if EXTERNAL_ONLY else None)
     parser.add_argument("--https", action="store_true")
     bind = parser.add_mutually_exclusive_group()
     bind.add_argument("--lan", action="store_true")

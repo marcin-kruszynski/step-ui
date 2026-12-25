@@ -147,6 +147,11 @@ func (s *StepClient) authorization(ctx context.Context, dir, subject string, san
 }
 
 func (s *StepClient) IssueCertificate(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string) (*CertBundle, error) {
+	return s.IssueWithReservation(ctx, cn, sans, notAfterDays, keyType, nil)
+}
+
+// IssueWithReservation records intent after authorization, before the signing command.
+func (s *StepClient) IssueWithReservation(ctx context.Context, cn string, sans []string, notAfterDays int, keyType string, reserve func() error) (*CertBundle, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
@@ -169,6 +174,11 @@ func (s *StepClient) IssueCertificate(ctx context.Context, cn string, sans []str
 	args := []string{"ca", "certificate", cn, certPath, keyPath}
 	args = append(args, auth...)
 	args = append(args, keyArgs...)
+	if reserve != nil {
+		if err := reserve(); err != nil {
+			return nil, err
+		}
+	}
 	bundle, err := s.sign(ctx, args, certPath, notAfterDays)
 	if err != nil {
 		return nil, err

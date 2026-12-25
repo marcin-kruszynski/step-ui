@@ -36,7 +36,7 @@ export function LoginScreen() {
   const [loginURL, setLoginURL] = useState('')
   useEffect(() => {
     const code = new URLSearchParams(location.search).get('sso_error')
-    if (code) setError(SSO_ERROR_MESSAGES[code] || SSO_ERROR_MESSAGES.sso_failed)
+    if (code) setError(Object.prototype.hasOwnProperty.call(SSO_ERROR_MESSAGES, code) ? SSO_ERROR_MESSAGES[code] : SSO_ERROR_MESSAGES.sso_failed)
     Promise.all([accountsApi.config(), publicApiEndpoint('/api/auth/oidc/login')])
       .then(([config, url]) => { setSSO(config); setLoginURL(url) }).catch(() => {})
   }, [])

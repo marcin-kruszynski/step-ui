@@ -1,0 +1,155 @@
+name: Step UI checks
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [server, panel, config, installers, lint, bootstrap, controls, installation, browser]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: bash tests/ci/run "${{ matrix.job }}"
+  history:
+    name: Release rehearsal / ${{ matrix.job }}
+    if: >-
+      (github.event_name != 'pull_request') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id &&
+       github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [baseline, transition, migration]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash tests/ci/run "${{ matrix.job }}"
+  images:
+    name: UI archive and isolated issuer trial (${{ matrix.arch }})
+    outputs:
+      amd64: ${{ steps.seal.outputs.amd64 }}
+      arm64: ${{ steps.seal.outputs.arm64 }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: seal
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/lab"
+          bash scripts/distribution/run "${{ matrix.arch }}" "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "${{ matrix.arch }}=$(cat "$RUNNER_TEMP/lab/${{ matrix.arch }}.digest")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: >-
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.id == github.event.repository.id &&
+           github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+        with:
+          name: inputs-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+  stage:
+    outputs:
+      sums: ${{ steps.seal.outputs.sums }}
+      key: ${{ steps.seal.outputs.key }}
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id &&
+       github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+    needs: [checks, history, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: inputs-amd64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab/amd64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: inputs-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab/arm64
+      - id: seal
+        env:
+          AMD: ${{ needs.images.outputs.amd64 }}
+          ARM: ${{ needs.images.outputs.arm64 }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/distribution/run stage "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$AMD" "$ARM"
+          cd "$RUNNER_TEMP/lab"
+          echo "sums=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "key=$(sha256sum trust/cosign.pub | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/lab/candidate
+            ${{ runner.temp }}/lab/trust/cosign.pub
+  native:
+    needs: stage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab
+      - env:
+          SUMS: ${{ needs.stage.outputs.sums }}
+          KEY: ${{ needs.stage.outputs.key }}
+        run: bash scripts/distribution/run native "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${{ matrix.arch }}" "$SUMS" "$KEY"
+  rehearsal:
+    needs: [checks, history, images, stage, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          SUMS: ${{ needs.stage.outputs.sums }}
+        run: |
+          [[ $SUMS =~ ^[0-9a-f]{64}$ ]]
+          echo "Native installation passed on both platforms for $SUMS. No release." >> "$GITHUB_STEP_SUMMARY"

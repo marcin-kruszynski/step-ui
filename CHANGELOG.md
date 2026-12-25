@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- Terminate HTTPS in Go and reload verified certificates. Use the original Step CA 0.31.0 only in isolated tests while its image fails the security gate.
+
+- Rehearse offline installation on Linux amd64 and arm64 with a single UI index, signed checksums and test-only keys.
+- Serve the exported panel and API from one Go image and one address. Compose uses prepared images. Review old API clients, image overrides and file permissions before installing.
+- Drain HTTP requests on termination and update step-ui independently of the bundled CA. See [operations](docs/operations.md).
+
 ## 3.3.0 — 2026-12-24
 
 ### Certificate inventory and recovery

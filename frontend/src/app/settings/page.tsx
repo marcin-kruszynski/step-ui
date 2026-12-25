@@ -39,10 +39,34 @@ export default function Settings() {
   }, [])
 
   useEffect(() => {
+    let polling = false
+    const controller = new AbortController()
+    const timer = window.setInterval(async () => {
+      if (document.hidden || polling) return
+      polling = true
+      try {
+        const response = await fetch('/health', { cache: 'no-store', credentials: 'omit', signal: controller.signal })
+        if (!response.ok) throw new Error('Health unavailable')
+        if (!controller.signal.aborted) {
+          const health = await response.json()
+          setSettings(previous => {
+            if (!previous) return previous
+            const managed = previous.ui_tls && !previous.ui_tls.files && health.renewal
+            const ui_tls = managed ? { ...previous.ui_tls, ...health.renewal } : health.ui_tls ?? previous.ui_tls
+            return { ...previous, ca_available: health.ca_available, ui_tls }
+          })
+        }
+      } catch {
+        if (!controller.signal.aborted) setSettings(previous => previous && ({ ...previous, ca_available: false }))
+      } finally {
+        polling = false
+      }
+    }, 10000)
     certificateApi.getCASettings().then(applySettings).catch(error => {
       console.error('Failed to load CA settings:', error)
       toast.error('Failed to load CA settings')
     }).finally(() => setLoading(false))
+    return () => { controller.abort(); window.clearInterval(timer) }
   }, [applySettings])
 
   const saveIssuanceDefaults = async () => {
@@ -134,27 +158,9 @@ export default function Settings() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-body">ACME Directories</label>
-                <div className="mt-1">
-                  {settings?.acme_directories?.map((dir, index) => (
-                    <div key={index} className="flex items-center mb-2">
-                      <input
-                        type="text"
-                        aria-label="ACME directory" value={dir}
-                        readOnly
-                        className="flex-1 block w-full border-control rounded-md shadow-sm bg-canvas sm:text-sm"
-                      />
-                      <button
-                        aria-label="Copy ACME directory" onClick={() => copyToClipboard(dir)}
-                        className="ml-2 inline-flex items-center px-3 py-2 border border-control shadow-sm text-sm leading-4 font-medium rounded-md text-body bg-surface hover:bg-canvas"
-                      >
-                        <Copy className="h-4 w-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <p role="status" className="text-sm text-body">
+                {settings?.ca_available ? 'Step CA is reachable.' : 'Step CA is unavailable or still being checked. Issuance and managed renewal may be delayed.'}
+              </p>
             </div>
           </div>
 
@@ -267,7 +273,7 @@ export default function Settings() {
             </form>
           </div>
 
-          {settings?.ui_tls && <UITLSSettings initial={settings.ui_tls} canEdit={canEdit} />}
+          {settings?.ui_tls && <UITLSSettings available={settings.ca_available} initial={settings.ui_tls} canEdit={canEdit} />}
           {admin?.auth_source === 'local' && <div id="account"><ChangePassword /></div>}
           {canEdit && <><div id="users"><UserManagement /></div><div id="sso"><SSOSettingsCard /></div></>}
           <section id="appearance" className="panel p-4">

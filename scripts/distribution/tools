@@ -1,0 +1,24 @@
+set -euo pipefail
+umask 077
+mkdir "$1"
+case $(uname -m) in
+ x86_64) filter='amd64|x86_64|64bit';;
+ aarch64) filter='arm64|ARM64';;
+ *) exit 1;;
+esac
+while read -r hash url; do
+  [[ $url =~ $filter ]] || continue
+  file="$1/${url##*/}"
+  cached="$(dirname "$(dirname "$1")")/tools/${url##*/}"
+  if [[ -f $cached ]]; then
+    cp "$cached" "$file"
+  else
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "$url" -o "$file"
+  fi
+  echo "${hash#*:}  $file"|sha256sum -c -
+  case $url in
+    */cosign-*) install "$file" "$1/cosign";;
+    */go-containerregistry_*) tar -C "$1" -xf "$file" crane;;
+    */trivy_*) tar -C "$1" -xf "$file" trivy;;
+  esac
+done < "$(dirname "$0")/tools.lock"

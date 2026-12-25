@@ -1,0 +1,48 @@
+# Entire process, including Cosign, runs in a networkless container.
+set -eu
+exec >/trust/registry.log 2>&1
+export HOME=/tmp PATH=/tools:$PATH COSIGN_PASSWORD=''
+cd /work
+verify(){
+  cosign verify-blob --offline --insecure-ignore-tlog --key "$1" --signature "$2" "$3"
+}
+sign(){
+  cosign sign-blob --key /tmp/cosign.key --tlog-upload=false --output-signature "$1.sig" "$1"
+  verify /trust/cosign.pub "$1.sig" "$1"
+}
+reject(){
+  if verify "$@" >/dev/null 2>&1; then exit 1; fi
+  echo "Rejected $1 $2 $3"
+}
+mkdir /tmp/store
+crane registry serve --address 127.0.0.1:5000 --disk /tmp/store >/tmp/log 2>&1 &
+sleep 1
+(cd /tmp && cosign generate-key-pair)
+cp /tmp/cosign.pub /trust/
+mkdir /tmp/other
+(cd /tmp/other && cosign generate-key-pair)
+for p in ui; do
+  r=127.0.0.1:5000/$p
+  for a in amd64 arm64; do
+    crane push "/inputs/$a/$p.tar" "$r:$a"
+    d=$(crane digest "$r:$a")
+    crane manifest "$r@$d" > "$a/$p.manifest"
+    echo "${d#sha256:}  $a/$p.manifest"|sha256sum -c -
+  done
+  crane index append -m "$r@$(crane digest "$r:amd64")" -m "$r@$(crane digest "$r:arm64")" -t "$r:pair"
+  d=$(crane digest "$r:pair")
+  crane manifest "$r@$d" > "$p.index"
+  echo "${d#sha256:}  $p.index"|sha256sum -c -
+  sign "$p.index"
+  reject /tmp/other/cosign.pub "$p.index.sig" "$p.index"
+  for a in amd64 arm64; do
+    crane pull --platform "linux/$a" "$r@$d" "$a/$p.tar"
+  done
+done
+reject /trust/cosign.pub ui.index.sig amd64/ui.manifest
+touch /trust/ready
+while [ ! -f /trust/finish ]; do sleep 1; done
+sign SHA256SUMS
+cp SHA256SUMS /tmp/changed
+echo x >> /tmp/changed
+reject /trust/cosign.pub SHA256SUMS.sig /tmp/changed

@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestLoginLimiterBehindTrustedCaddy(t *testing.T) {
+func TestLoginLimiterBehindTrustedProxy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	router := gin.New()
@@ -39,40 +39,40 @@ func TestLoginLimiterBehindTrustedCaddy(t *testing.T) {
 		return recorder.Code
 	}
 
-	const caddy = "172.30.50.2:54321"
+	const proxy = "172.30.50.2:54321"
 
 	// Client A exhausts its individual allowance.
 	for i := 0; i < loginPeerLimit; i++ {
-		if status := request("192.0.2.10", caddy); status != http.StatusOK {
+		if status := request("192.0.2.10", proxy); status != http.StatusOK {
 			t.Fatalf("client A attempt %d: got %d", i+1, status)
 		}
 	}
 
-	if status := request("192.0.2.10", caddy); status != http.StatusTooManyRequests {
+	if status := request("192.0.2.10", proxy); status != http.StatusTooManyRequests {
 		t.Fatalf("client A should be throttled; got %d", status)
 	}
 
 	// Client B retains an independent allowance.
 	for i := 0; i < loginPeerLimit; i++ {
-		if status := request("192.0.2.20", caddy); status != http.StatusOK {
+		if status := request("192.0.2.20", proxy); status != http.StatusOK {
 			t.Fatalf("client B attempt %d: got %d", i+1, status)
 		}
 	}
 
-	if status := request("192.0.2.20", caddy); status != http.StatusTooManyRequests {
+	if status := request("192.0.2.20", proxy); status != http.StatusTooManyRequests {
 		t.Fatalf("client B should be throttled; got %d", status)
 	}
 
 	// Fill the remaining global allowance with distinct clients.
 	for i := 0; i < loginGlobalLimit-2*loginPeerLimit; i++ {
 		clientIP := "198.51.100." + strconv.Itoa(i+1)
-		if status := request(clientIP, caddy); status != http.StatusOK {
+		if status := request(clientIP, proxy); status != http.StatusOK {
 			t.Fatalf("global allowance attempt %d: got %d", i+1, status)
 		}
 	}
 
 	// Even a previously unseen client must now be rejected.
-	if status := request("203.0.113.99", caddy); status != http.StatusTooManyRequests {
+	if status := request("203.0.113.99", proxy); status != http.StatusTooManyRequests {
 		t.Fatalf("global limit should throttle new client; got %d", status)
 	}
 

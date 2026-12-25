@@ -52,7 +52,7 @@ if [[ ! -d "$state" ]]; then
         --profile root-ca "${ca_key[@]}" --password-file "$password"
     step ca init --root /tmp/root.crt --key "$root_key" --key-password-file "$password" --deployment-type standalone --name "Step UI CA" \
         "${dns[@]}" \
-        --address :9000 --with-ca-url https://step-ca:9000 --acme \
+        --address :9000 --with-ca-url https://step-ca:9000 \
         --provisioner step-ui --provisioner-password-file "$STEPPATH/secrets/provisioner-password" \
         --password-file "$STEPPATH/secrets/ca-password"
     # ca init creates a P-256 intermediate. Replace it before publishing this new PKI.
@@ -72,6 +72,13 @@ if [[ ! -d "$state" ]]; then
     stage=$(mktemp -d /state/.bootstrap.XXXXXXXX)
     trap 'rm -rf -- "$stage"' EXIT
     cp -a "$STEPPATH/." "$stage/"
+    # A fresh CA and inventory share a non-secret identifier. Never
+    # reconstruct it from a replacement volume on subsequent starts.
+    if [[ -f /inventory/.step-ui-bootstrap && ! -L /inventory/.step-ui-bootstrap ]]; then
+        id=$(cat /inventory/.step-ui-bootstrap)
+        [[ "$id" =~ ^[0-9a-f-]{36}$ ]] || fail "Invalid inventory bootstrap identifier."
+        printf '%s\n' "$id" > "$stage/.step-ui-bootstrap"
+    fi
     chown -R 1000:1000 "$stage"
     mv -T "$stage" "$state"
 fi
@@ -80,6 +87,15 @@ for file in config/ca.json certs/root_ca.crt certs/intermediate_ca.crt \
             secrets/intermediate_ca_key secrets/ca-password secrets/provisioner-password; do
     [[ -s "$state/$file" ]] || fail "Incomplete CA state ($file is missing). Restore the ca-state volume."
 done
+if [[ -d "$state/db" && -n "$(ls -A "$state/db")" && ! -s /inventory/certs.db ]]; then
+    # step-ca creates its own database before step-ui can open SQLite.
+    # Retry only on the matching, never-opened inventory.
+    [[ ! -e /inventory/certs.db && ! -e /inventory/.step-ui-owner/opened &&
+       -s "$state/.step-ui-bootstrap" && -f /inventory/.step-ui-bootstrap &&
+       ! -L /inventory/.step-ui-bootstrap ]] &&
+        cmp -s "$state/.step-ui-bootstrap" /inventory/.step-ui-bootstrap ||
+        fail "UI inventory is missing for this CA. Restore the matching ca-ui-data volume."
+fi
 if [[ -e /inventory/certs.db ]] && jq -e '.db.dataSource == "/home/step/pki/db"' "$state/config/ca.json" >/dev/null; then
     [[ -d "$state/db" && -n "$(ls -A "$state/db")" ]] ||
         fail "The CA issuance database is missing for this installation. Restore the matching ca-state volume."
@@ -106,8 +122,12 @@ jq --arg host "$BUNDLED_CA_HOST" --arg days "$days" '
 if ! cmp -s "$config" "$updated"; then mv -f "$updated" "$config"; fi
 maximum=$(jq -er '(.authority.provisioners[] | select(.name == "step-ui" and .type == "JWK").claims.maxTLSCertDuration)
     // .authority.claims.maxTLSCertDuration // "24h"' "$config")
-jq -n --arg fingerprint "$fingerprint" --arg maximum "$maximum" --rawfile password "$state/secrets/provisioner-password" \
-    '{fingerprint: $fingerprint, max_duration: $maximum, password: ($password | rtrimstr("\n"))}' > "$connection.new"
+bootstrap=""
+if [[ -f "$state/.step-ui-bootstrap" ]]; then
+    bootstrap=$(cat "$state/.step-ui-bootstrap")
+fi
+jq -n --arg bootstrap "$bootstrap" --arg fingerprint "$fingerprint" --arg maximum "$maximum" --rawfile password "$state/secrets/provisioner-password" \
+    '{bootstrap: $bootstrap, fingerprint: $fingerprint, max_duration: $maximum, password: ($password | rtrimstr("\n"))}' > "$connection.new"
 chmod 0400 "$connection.new"
 chown "$STEP_UI_UID:$STEP_UI_GID" "$connection.new"
 mv -f "$connection.new" "$connection"

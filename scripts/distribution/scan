@@ -1,0 +1,21 @@
+set -euo pipefail
+out=$1
+if [[ -n ${work:-} && -d $work/db ]]; then
+  mkdir -p "$CACHE"
+  cp -R "$work/db" "$CACHE/"
+else
+  trivy --cache-dir "$CACHE" image --skip-version-check --download-db-only
+fi
+cp "$CACHE/db/metadata.json" "$out/db.json"
+db=$(sha256sum "$CACHE/db/trivy.db"|cut -d' ' -f1)
+mkdir -p "$HOME/deps"
+cp backend/go.{mod,sum} frontend/package*.json "$HOME/deps"
+flags=(--offline-scan --skip-version-check --skip-db-update --skip-java-db-update --scanners vuln --list-all-pkgs)
+(cd "$HOME" && trivy --cache-dir "$CACHE" fs --include-dev-deps "${flags[@]}" --format json -o "$out/dependencies.json" deps)
+for p in ui previous; do
+  (cd "$out" && trivy --cache-dir "$CACHE" image "${flags[@]}" --input "$p.tar" --format json -o "$p.scan.json")
+  trivy convert --format cyclonedx -o "$out/$p.cdx.json" "$out/$p.scan.json"
+done
+cmp "$CACHE/db/metadata.json" "$out/db.json"
+echo "$db  $CACHE/db/trivy.db"|sha256sum -c -
+python3 -B scripts/distribution/gate.py "$out" "$db" "$(sha256sum "$(command -v trivy)"|cut -d' ' -f1)"

@@ -6,7 +6,13 @@ if (error) throw new Error(error)
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: 'standalone',
+  ...(process.env.NODE_ENV === 'development' ? {
+    async rewrites() {
+      return ['/api/:path*', '/login', '/config', '/health', '/readyz', '/roots.pem', '/root.cer'].map(source => ({
+        source, destination: 'http://127.0.0.1:8080' + source,
+      }))
+    },
+  } : { output: 'export' }),
 }
 
 module.exports = nextConfig

@@ -5,7 +5,7 @@
 **Stopping and switching modes.** After a guided start, `./setup.sh down`
 stops the selected stack and preserves its data. With explicit flags, use the
 same flags to stop it. The bundled CA uses its own UI inventory and administrator
-account. The external-CA mode continues to use `./data`.
+account. A verified, unexpired managed pair and a pinned cached root permit restart during an issuer outage. A changed live identity blocks startup. Check ca_available separately from /readyz. Keep .step-ui-transport with .step-ui-inventory. A site.pem.pending file blocks another signature until the operator reconciles the CA journal. After a stop, use `docker compose start step-ca` with the original files. After down, verify the existing CA volumes and image first, then use `docker compose up -d --no-deps --no-build --pull never step-ca` with those files. Missing storage requires restoration before Compose runs. Stop the panel before doctor, up or configure. The external-CA mode continues to use `./data`.
 
 **Persistence and backup.** Keep the same Compose project name across restarts.
 Back up the matching `ca-state`, `ca-ui-data` and `ca-client` project volumes
@@ -15,98 +15,50 @@ because the CA state includes the passwords required for unattended startup. Res
 the volumes together. For managed HTTPS, also protect the `proxy-certs` volume,
 which holds the UI server's private key. **`down -v` deletes the bundled PKI and inventory.**
 
-In external-CA mode the database stays in `./data/certs.db`. Compose initializes a new data
+In external-CA mode the database stays in `./data/certs.db`. Prepare a new data
 directory for the backend's UID and GID (1000 by default). For an existing
 directory owned by another user, set `STEP_UI_UID` and `STEP_UI_GID` to
 the IDs that have write access. Back up the database before upgrading.
 
-Copy `.env`, supplied TLS files and any separately mounted secrets to protected backup storage. Keep `settings.key` with the database to preserve encrypted alert and SSO credentials.
+Keep `.step-ui-inventory.pending` or `.step-ui-inventory` with the installation.
+The launcher reserves the selected mounts before starting services. An interrupted reservation blocks automatic retries. Preserve the partial installation, verify the cause and restore a complete verified set. Never delete the reservation to initialize again. An unopened bundled inventory carries a matching bootstrap ID.
+Once SQLite has opened, restore missing data from backup. Preserve hidden
+files and directories in the inventory when making a copy.
+The launcher records a digest of the project, storage and CA selection across `down`.
+Use a separate installation directory and project for a different CA.
+Restore the original files and volumes if a check fails. Direct Compose
+and raw Compose commands bypass some launcher protections.
+
+Copy `.step-ui-inventory`, `.env`, supplied TLS files and any separately mounted secrets to protected backup storage. Keep `settings.key` with the database to preserve encrypted alert and SSO credentials.
 
 ## Recover an administrator account
 
-To recover access to an existing account, run
-`docker compose exec backend ./main admin reset-password` with the same
+With step-ui healthy, to recover access to an existing account, run
+`docker compose exec step-ui ./main admin reset-password` with the same
 Compose files used to start the stack. Append the username if there are multiple
 local administrators. Resetting the password invalidates the
 account's existing sessions.
 
-## Prebuilt HTTPS images and rollback
+## Update only the application and roll back
 
-If you used `API_AUTH_TOKEN`, [migrate the shared token configuration](migration.md#api-auth-token) first. Use matching frontend and backend images and Compose files for both upgrades and rollbacks.
+Use this procedure only between compatible single-image builds. Keep the same project, Compose files, CA and origin. Save the original image ID, configuration, CA fingerprint and a known record ID and serial. Save open bundles first. A browser tab can retain its download across a server restart, but closing or reloading it loses that copy. Server-side terminal links expire after five minutes, one use or process exit.
 
-For a registry release, set `STEP_UI_BACKEND_IMAGE`, `STEP_UI_FRONTEND_IMAGE`
-and `STEP_UI_CADDY_IMAGE` in `.env` to the desired image references. Prefer
-immutable digests for releases. The HTTPS defaults are `step-ui-backend:latest`,
-`step-ui-frontend:latest` and `caddy:2-alpine`. Pull the images before starting
-the release.
-
-```bash
-./setup.sh --https pull
-./setup.sh --https up --no-build
+```sh
+docker compose stop step-ui
+docker compose ps -a
 ```
 
-For a new database, use the `admin` action after starting prebuilt images.
-Managed HTTPS requires a backend image built from this version or later.
-For an older backend image, select `files` and supply its TLS pair.
+Wait for the process to exit before copying the whole inventory, including settings.key, journals and any separate settings key. Protect the backup. Check that the selected volume is the original one. Keep the CA running. Set STEP_UI_IMAGE to the prepared local build B and run
 
-The following backup example is for the external-CA deployment. For the
-bundled CA, also keep its built step-ca and init-ca images, select its overlay and back
-up its project volumes as
-described in [Storage and backups](#storage-and-backups).
-
-Before upgrading a local build, save the **running** image IDs under unique
-tags while the old containers are still up. In a maintenance window, stop
-the services and copy the entire SQLite directory, including any journal
-files. Run the backup from the project directory with access to `data`. Store
-the backup alongside a protected copy of the matching configuration and TLS files.
-
-```bash
-snapshot=$(mktemp -d ../step-ui-backup.XXXXXXXX)
-(
-  set -eu
-  tag=$(basename "$snapshot")
-  for service in backend frontend caddy; do
-    container=$(./setup.sh --https -- ps -q "$service")
-    image=$(docker inspect --format '{{.Image}}' "$container")
-    docker image tag "$image" "step-ui-rollback/$service:$tag"
-  done
-  ./setup.sh --https stop
-  cp -a data "$snapshot/data"
-)
+```sh
+docker compose up -d --no-deps --no-build --pull never step-ui
+docker compose ps
+./setup.sh fingerprint
 ```
 
-Keep the tagged images and the `busybox:1.37` init image on the host or save
-them to a registry or image archive.
-To roll back, select the saved tags (or previous digests) using the three
-image variables. For a Compose-only change, keep the live database. If the
-old release requires the matching database snapshot, stop the stack, move
-the current `data` directory aside and restore the saved directory with its
-ownership and permissions. With `snapshot` set to the saved directory, start
-the selected images.
+Check /readyz, sign in through the public address, compare the footer and /api/version and check the original record and CA. Compose allows 85 seconds before forced termination. At 70 seconds the server closes remaining HTTP connections and waits for handlers and workers. A blocked worker may still require forced termination. After interruption check Inventory → Operations and the actual CA before retrying. Never assume a lost reply means no signature.
 
-```bash
-tag=$(basename "$snapshot")
-export STEP_UI_BACKEND_IMAGE="step-ui-rollback/backend:$tag"
-export STEP_UI_FRONTEND_IMAGE="step-ui-rollback/frontend:$tag"
-export STEP_UI_CADDY_IMAGE="step-ui-rollback/caddy:$tag"
-./setup.sh --https up --no-build
-```
-
-Restoring SQLite rewinds the UI inventory and audit history. Reconcile any
-certificates issued or revoked by the external CA after the backup.
-
-**Migrating an existing deployment.** Keep the same Compose project name and
-`./data` directory. The old network and image-tag settings now live in the
-HTTPS file, so remove those extra `-f` arguments or `COMPOSE_FILE` entries.
-Deployments that used only the old HTTPS file now use the reserved proxy
-subnet as well. Replace the old
-`compose.ca-dns.yaml` with the [private CA hostname override](deployment.md#private-ca-hostname) if needed. If you used
-`docker-compose.auth-release.yml` or `docker-compose.rollback.yml`, copy the
-image references for the chosen release from `STEP_UI_RELEASE_*_IMAGE` or
-`STEP_UI_ROLLBACK_*_IMAGE` into the corresponding `STEP_UI_*_IMAGE` variables.
-For an HTTP-only deployment that previously used prebuilt images, set the
-backend and frontend `image` fields in your local `docker-compose.override.yml`
-and use `docker compose pull` followed by `docker compose up -d --no-build --pull never`.
+If verification fails, stop step-ui. Restore the saved inventory into a separate private directory or volume. Use an extra Compose file mapping this copy to /app/data and set STEP_UI_IMAGE back to A. Verify that the copy contains the backed-up database, key and journals and matches the live CA fingerprint. For this isolated recovery only, use direct Compose with the original files and the copy override last, for example `docker compose -f docker-compose.yml -f docker-compose.ca.yml -f restore.yml up -d --no-deps --no-build --pull never --wait step-ui` for bundled HTTP. Do not remove the launcher's binding or use the launcher to switch to an empty volume. Confirm login and the original record. Keep the newer database for reconciliation. Never rewind the CA or run two application writers against one inventory.
 
 ## Troubleshooting
 
@@ -118,7 +70,7 @@ a loopback hostname. For a first Step CA certificate, the backend must reach
 `CA_URL`, verify the configured fingerprint and issue for the requested
 name or IP using the selected provisioner. If the panel opens with a browser
 trust warning, check the address and import the verified public CA root as
-described under [HTTPS with Caddy](deployment.md#https-with-caddy).
+described under [Native HTTPS](deployment.md#native-https).
 
 ### Error: 'step ca token' requires the '--root' flag
 

@@ -1,0 +1,168 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ ${1:-} != --clean ]]; then
+  exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
+    timeout --kill-after=90s 45m bash tests/ci/run --clean "$@"
+fi
+shift
+umask 077
+base=${4:-/var/tmp}
+[[ $base == /* && -d $base && ! -L $base ]]
+work=$(mktemp -d "$base/step-ci.XXXXXXXXXXXX")
+export TMPDIR=$work
+umask 022
+trap 'rm -rf -- "$work"' EXIT
+export HOME=$work DOCKER_HOST=unix:///var/run/docker.sock
+identity() {
+  if [[ $job == fail-id ]]; then return 73; fi
+  local generated
+  generated=$(python3 -c 'import secrets; print(secrets.token_hex(int(__import__("sys").argv[1])))' "$1") || return 1
+  [[ $generated =~ ^[0-9a-f]+$ && ${#generated} == $((2*$1)) ]] || return 1
+  printf '%s' "$generated"
+}
+history=${5:-checkout}
+job=${1:-all}
+project=s37$(identity 12)
+owner=$(identity 16)
+export project owner
+repo=$PWD
+cleanup() {
+  trap '' HUP INT TERM
+  local failed=0
+  python3 -IB "$work/current/tests/ci/resources.py" cleanup || failed=1
+  rm -rf -- "$work" || failed=1
+  if (( failed )); then echo 'Cleanup failed' >&2; exit 1; fi
+}
+trap 'exit 130' HUP INT TERM
+archive() {
+  mkdir "$work/$1"
+  git archive "$2" | tar -xf - -C "$work/$1"
+  if find "$work/$1" \( -type l -o -name .env -o -name '.env.*' \) -print -quit | grep -q .; then
+    echo 'Unsafe archive' >&2
+    exit 1
+  fi
+}
+release() {
+  local resolved
+  if [[ $history == local-sha ]]; then
+    resolved=$(git rev-parse --verify "$2^{commit}")
+  else
+    resolved=$(git rev-parse --verify "refs/tags/v$1^{commit}")
+  fi
+  [[ $resolved == "$2" ]]
+  echo "Verified $history v$1 $resolved"
+  archive "$1" "$2"
+}
+for path in tests tests/ci tests/ci/* .github .github/workflows .github/workflows/ci.yml; do
+  [[ ! -L $path ]] || { echo "Unsafe CI symlink" >&2; exit 1; }
+done
+source tests/ci/tree
+snapshot "$work" > "$work/tree"
+read -r tree < "$work/tree"
+expected=${2:-$(git rev-parse HEAD^{tree})}
+[[ $tree == "$expected" ]] || { echo "Tree mismatch $tree" >&2; exit 1; }
+echo "Source tree $tree"
+export tree screenshots=${3:-}
+archive current "$tree"
+python3 -IB "$work/current/tests/ci/inputs.py" "$work/current"
+trap cleanup EXIT
+cd "$work/current"
+job=${1:-all}
+case "$job" in
+  all) jobs='config installers lint bootstrap controls server panel installation browser migration transition baseline' ;;
+  controls|interrupt-copy|interrupt-bootstrap|server|panel|config|installers|lint|bootstrap|installation|browser|dev|compare|migration|transition|baseline|guard|negative) jobs=$job ;;
+  *) exit 2 ;;
+esac
+if [[ $job == interrupt-* ]]; then
+  export interrupt_phase=${job#interrupt-}
+  echo "CONTROL $owner"
+else
+  python3 -B tests/ci/guard.py
+fi
+build() {
+  echo "Preparing $1 $2"
+  (cd "$work"; bash current/tests/ci/build "$1" "$2")
+}
+for task in $jobs; do
+  echo "Running $task"
+  case $task in
+    guard) ;;
+    negative) python3 -B tests/ci/guard.py negative ;;
+    server|panel|config|installers|lint)
+      bash tests/ci/check "$task" ;;
+    controls)
+      bash tests/ci/check config
+      bash tests/ci/offline
+      python3 -B tests/ci/controls.py controls "$repo" ;;
+    interrupt-copy)
+      for v in src dst; do
+        existing=$(docker volume ls -q --filter "name=^$project-$v$")
+        test -z "$existing"
+        docker volume create --label "s37.owner=$owner" "$project-$v" >/dev/null
+        python3 -B tests/ci/controls.py verify "$project-$v"
+      done
+      docker run -d --label "s37.owner=$owner" --label s37.phase=copy --network none --log-driver none \
+        -v "$project-src:/src" -v "$project-dst:/dst" node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f sh -ec \
+        'mkfifo /src/input; cat /src/input > /dst/output' >/dev/null
+      sleep 50
+      exit 1 ;;
+    bootstrap|interrupt-bootstrap)
+      build current ca
+      bash tests/ci/check config >/dev/null 2>&1
+      bash tests/ci/bootstrap ;;
+    installation)
+      build current ca
+      build current backend
+      python3 -B tests/ci/install.py ;;
+    migration)
+      bash tests/ci/check browser
+      build current ca
+      build current backend
+      (cd "$repo"; release 3.0.0 c8f1c782bb1b286e213371c0fd9711a147b09147)
+      build 3.0.0 backend
+      python3 -B tests/ci/lab.py "$project" 3.0.0
+      (cd "$repo"; release 3.1.0 be0bea1c906d07518ec7b8cab5a9c8a4baa50073)
+      build 3.1.0 backend
+      python3 -B tests/ci/lab.py "$project" 3.1.0
+      (cd "$repo"; release 3.1.1 c83ee9e50af8cadcc6b5e62833c532f564ad6316)
+      build 3.1.1 backend
+      python3 -B tests/ci/lab.py "$project" 3.1.1
+      [[ -d $work/3.2.0 ]] || (cd "$repo"; release 3.2.0 c7c56659c58496aef20f8ca9222526b35bba8c9d)
+      build 3.2.0 backend
+      build 3.2.0 frontend
+      python3 -B tests/ci/lab.py "$project" 3.2.0
+      (cd "$repo"; release 3.3.0 cde7536392ee6d52b308910b38300bffa7d751df)
+      build 3.3.0 ca
+      build 3.3.0 backend
+      build 3.3.0 frontend
+      python3 -B tests/ci/lab.py "$project" 3.3.0
+      ;;
+    browser|dev|compare|transition|baseline)
+      bash tests/ci/check browser >/dev/null 2>&1
+      version=current
+      if [[ $task != browser && $task != dev ]]; then
+        version=3.3.0
+        if [[ ! -d $work/3.3.0 ]]; then
+          (cd "$repo"; release 3.3.0 cde7536392ee6d52b308910b38300bffa7d751df)
+        fi
+      fi
+      if [[ $task == transition ]]; then
+        [[ -d $work/3.2.0 ]] || (cd "$repo"; release 3.2.0 c7c56659c58496aef20f8ca9222526b35bba8c9d)
+        build 3.2.0 backend
+        build 3.2.0 frontend
+      fi
+      services="ca backend frontend"
+      if [[ $task == browser ]]; then services="ca backend previous"; fi
+      if [[ $task == dev ]]; then services="ca backend"; python3 -IB tests/ci/resources.py "$project-dev" -f tests/ci/check.Dockerfile --target panel .; fi
+      for service in $services; do build "$version" "$service"; done
+      if [[ $task == baseline ]]; then
+        echo 'FROM caddy:2-alpine' | python3 -IB tests/ci/resources.py "$project-caddy" -
+        build current backend
+        python3 -IB tests/ci/layers.py "$project"
+      fi
+      python3 -B tests/ci/lab.py "$project" "$task"
+      if [[ $task == baseline ]]; then python3 -B tests/ci/lab.py "$project" "$task"; fi ;;
+  esac
+  echo "PASS $task"
+done

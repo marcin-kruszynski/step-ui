@@ -1,0 +1,21 @@
+set -eu
+cd /tmp
+umask 077
+cp /proof/password export.pw
+for key in P-256 P-384 RSA2048 RSA3072 ML-DSA-44 ML-DSA-65 ML-DSA-87; do
+  file=/proof/$key
+  if openssl pkcs12 -in "$file.p12" -passin pass:wrong -noout >refusal 2>&1; then exit 1; fi
+  grep -i 'mac verify error' refusal
+  openssl pkcs12 -in "$file.p12" -passin file:/proof/password -clcerts -nokeys -out cert
+  openssl pkcs12 -in "$file.p12" -passin file:/proof/password -nocerts -passout file:export.pw -out private
+  openssl x509 -in "$file.pem" -outform DER -out expected
+  openssl x509 -in cert -outform DER -out actual
+  cmp expected actual
+  openssl x509 -in cert -pubkey -noout -out public
+  openssl pkey -in private -passin file:/proof/password -pubout -out derived
+  cmp public derived
+  if openssl pkcs12 -export -in /proof/other.pem -inkey private -passin file:/proof/password -passout file:export.pw -out bad.p12 >refusal 2>&1; then exit 1; fi
+  grep -Ei 'no cert.*match|key values mismatch' refusal
+  rm private
+  echo "PASS-PFX $key"
+done

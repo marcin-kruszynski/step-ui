@@ -117,7 +117,7 @@ test('active SSO stays mounted, downgrade removes admin controls and a verificat
   const { AuthGate } = load('components/auth/AuthGate.tsx', {
     '@/contexts/AuthContext': context,
     '@/components/ThemeToggle': { default: () => null },
-    '@/lib/page-access': {},
+    '@/lib/page-access': load('lib/page-access.ts', {}),
     './LoginScreen': { LoginScreen: () => 'Sign in' },
     'next/navigation': { usePathname: () => '/settings' }, 'next/link': {},
   })
@@ -254,4 +254,46 @@ test('administrators see SSO transitions, targets, reasons and zero or multiple 
     assert.ok(text.includes(label), label)
   }
   assert.doesNotMatch(text, /private IdP error/)
+})
+
+test('open OIDC settings show a lost automatic signature even when CA is back', async t => {
+  const root = renderDOM(t)
+  const timer = t.mock.method(window, 'setInterval', () => 1)
+  let calls = 0
+  const { default: Status } = load('app/settings/ui-tls.tsx', {
+    '@/contexts/AuthContext': { useAuth: () => ({ admin: { auth_source: 'oidc' } }) },
+    '@/lib/api': { certificateApi: { getCASettings: async () => { calls++; return {} } } },
+  })
+  const render = (available, update) => act(async () => root.render(createElement(Status, {
+    initial: { days: 0, pending: false, host: 'local.test', not_after: '2030-01-01', can_edit: true, ...update },
+    canEdit: true, available,
+  })))
+  await render(true, {})
+  assert.match(document.body.textContent, /Automatic renewal is enabled/)
+  await render(false, {})
+  await render(true, { stopped: true, error: 'Automatic issuance is stopped.' })
+  assert.match(document.body.textContent, /Automatic issuance is stopped/)
+  assert.doesNotMatch(document.body.textContent, /Automatic renewal is enabled|Save HTTPS validity/)
+  assert.equal(timer.mock.callCount(), 0)
+  assert.equal(calls, 0)
+})
+
+test('open TLS settings distinguish a successful default renewal from a later failure', async t => {
+  const root = renderDOM(t)
+  const { default: Status } = load('app/settings/ui-tls.tsx', {
+    '@/contexts/AuthContext': { useAuth: () => ({ admin: { auth_source: 'oidc' } }) },
+    '@/lib/api': { certificateApi: { getCASettings: () => assert.fail('idle session refresh') } },
+  })
+  const render = update => act(async () => root.render(createElement(Status, {
+    initial: { days: 12, host: 'local.test', not_after: '2030-01-01', can_edit: true, ...update },
+    canEdit: true, available: true,
+  })))
+  await render({ pending: true })
+  await render({ pending: false, used_default: true, error: '', not_after: '2030-01-02' })
+  assert.match(document.body.textContent, /renewed with the CA default validity/)
+  assert.doesNotMatch(document.body.textContent, /Renewal failed/)
+  assert.equal(document.querySelector('#ui-tls time').getAttribute('datetime'), '2030-01-02')
+  await render({ pending: false, used_default: false, error: 'Renewal failed.' })
+  assert.match(document.body.textContent, /Renewal failed/)
+  assert.doesNotMatch(document.body.textContent, /renewed with the CA default validity/)
 })

@@ -1,0 +1,266 @@
+set -euo pipefail
+umask 077
+python3 -IB - <<'PYENV'
+import os
+allowed={'PATH','HOME','GIT_CONFIG_NOSYSTEM','GITHUB_SHA','PWD','SHLVL','_','LC_CTYPE'}
+if set(os.environ)-allowed or os.environ['HOME']!='/nonexistent':
+    raise SystemExit('Rejected inherited environment')
+print('PASS clean outer environment, no extra variables')
+PYENV
+repo=$PWD
+export work
+work=$(realpath "$2")
+[[ -d $work && $work != "$repo"* && ! -L $2 && -O $work ]]
+HOME=$(mktemp -d "$work/home.XXXXXXXX")
+export HOME DOCKER_CONFIG=$HOME/.docker TMPDIR=$HOME
+export RUN_ID=${3:?run identifier}
+[[ $RUN_ID =~ ^[a-z0-9-]{8,50}$ ]]
+source tests/ci/tree
+snapshot "$HOME" >"$HOME/tree"
+read -r TREE <"$HOME/tree"
+REV=uncommitted
+if [[ $TREE == "$(git rev-parse HEAD^{tree})" ]]; then REV=$(git rev-parse HEAD); fi
+if [[ -n ${GITHUB_SHA:-} ]]; then [[ $REV == "$GITHUB_SHA" ]]; fi
+export REV TREE
+echo "Run $RUN_ID tree $TREE revision $REV"
+mkdir "$HOME/src"
+git archive "$TREE" | tar -xf - -C "$HOME/src"
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_DIRECTORY GIT_INDEX_FILE
+cd "$HOME/src"
+test -z "$(find . -type l -print -quit)"
+S=scripts/distribution
+export PATH="$HOME/bin:/usr/local/bin:/usr/bin:/bin"
+exec 3>&1 4>&2 >"$HOME/session.log" 2>&1
+safe(){
+  python3 -IB - "$@" <<'PY'
+import os,sys,pathlib
+for arg in sys.argv[1:]:
+    path=pathlib.Path(arg)
+    for f in path.rglob('*') if path.is_dir() else [path]:
+        if not f.is_file(): continue
+        with f.open('rb') as stream:
+            prev=b''
+            for chunk in iter(lambda:stream.read(1024*1024),b''):
+                block=prev+chunk
+                if any(marker in block for marker in (b'S40_PRIVATE_'+os.environ['RUN_ID'].encode(), b'S40_LOGIN_', b'S40_PROVISIONER_')):
+                    sys.exit(1)
+                prev=block[-128:]
+PY
+}
+finish(){
+  result=$?
+  trap - EXIT
+  trap '' TERM INT HUP
+  if [[ -n ${peer_id:-} ]]; then
+    HOME="$HOME/peer" RUN_ID="$peer_id" python3 -B "$S/resources.py" || result=1
+  fi
+  python3 -B "$S/resources.py" || result=1
+  if safe "$HOME/session.log"; then cat "$HOME/session.log" >&3
+  else rm -f "$HOME/session.log"; echo 'Rejected sensitive job log' >&4; result=1; fi
+  exit "$result"
+}
+trap finish EXIT
+trap 'exit 130' INT HUP TERM
+printf 'S40_PRIVATE_%s' "$RUN_ID" >"$HOME/log-canary"
+if safe "$HOME/log-canary"; then exit 1; fi
+rm "$HOME/log-canary"
+echo 'Rejected synthetic secret in log'
+bash "$S/tools" "$HOME/bin"
+version=$(cat VERSION)
+[[ $version == "$(jq -r .version frontend/package.json)" ]]
+jq -e --arg v "$version" '.version==$v and .packages[""].version==$v' frontend/package-lock.json
+grep -Fq "Working version $version" README.md
+python3 -IB "$S/policy.py"
+kit(){ python3 -B "$S/kit.py" "$@"; }
+gate(){ python3 -B "$S/gate.py" "$1"; }
+handoff(){ python3 -B "$S/transfer.py" "$@"; }
+hash(){ sha256sum "$1"|cut -d' ' -f1; }
+lab(){
+  local path=$1 a=$2
+  shift 2
+  local ca="smallstep/step-ca@$(jq -er --arg a "$a" '.[$a].manifest' scripts/issuer.json)"
+  docker image inspect --platform "linux/$a" "$ca" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$ca"
+  kit load "$path" "$a"
+  if kit load "$path" "$a" >"$HOME/collision.log" 2>&1; then exit 1; fi
+  grep -F "ValueError: occupied s40-$RUN_ID-ui:$a" "$HOME/collision.log"
+  python3 -B "$S/lab.py" "$path" "$a" "$@"
+  kit clean "$path" "$a"
+  safe "$HOME/session.log"
+}
+pack=$work/candidate
+trust=$work/trust
+container(){
+  local name
+  name=$(python3 -c 'import secrets; print("s40"+secrets.token_hex(10))')
+  PYTHONPATH=$S python3 -B -c 'import resources,sys; resources.reserve(sys.argv[1])' "$name"
+  docker run -d --network none --log-driver none --label "s40.owner=$name" --user "$(id -u):$(id -g)" \
+    -v "$HOME/bin:/tools:ro" -v "$PWD/$S/$1:/job:ro" -v "$pack:/work" -v "$trust:/trust" "${@:2}" \
+    --entrypoint sh alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e /job
+}
+complete(){
+  [[ $(timeout 180 docker wait "$1") == 0 ]]
+  python3 -B "$S/resources.py"
+}
+final_test(){
+  local a=$1
+  bash "$S/content" "$pack" "$trust/cosign.pub"
+  kit index "$pack" all
+  kit check "$pack/$a" "$a"
+  gate "$pack/$a" || [[ $? == 3 && $mode == diagnostic ]]
+  lab "$pack/$a" "$a" bundled-http bundled-https bundled-auto bundled-files external-http external-https external-auto external-files external-signed-files external-proxy external-ml external-wizard
+  echo "PASS $TREE $REV $RUN_ID $a $(hash "$pack/SHA256SUMS")" >"$work/$a.tested"
+}
+mode=$1
+case $mode in
+  amd64|arm64)
+    a=$mode out=$work/$a
+    export CACHE=$HOME/cache
+    printf 'S40_PRIVATE_%s' "$RUN_ID" >.env
+    bash "$S/build" "$a" "$out"
+    rm .env
+    kit prepare "$out" "$a"
+    kit load "$out" "$a"
+    bash tests/ci/issuer-probe "$a" "$(cat "$HOME/s40-$RUN_ID-ui:$a.iid")" | tee "$HOME/issuer.log"
+    kit clean "$out" "$a"
+    test "$(grep -cx PASS-ACME "$HOME/issuer.log")" = 2
+    for key in P-256 P-384 RSA2048 RSA3072 ML-DSA-44 ML-DSA-65 ML-DSA-87; do
+      test "$(grep -cx "PASS $key" "$HOME/issuer.log")" = 2
+      test "$(grep -cx "PASS-PFX $key" "$HOME/issuer.log")" = 2
+    done
+    PYTHONPATH=$S python3 -B -c 'from transfer import *; save(Path(sys.argv[1]),issuer_result(sys.argv[2]))' "$out/issuer-proof.json" "$a"
+    bash "$S/scan" "$out"
+    safe "$out" "$HOME/session.log"
+    if gate "$out"; then status=pass; else
+      [[ $? == 3 ]] || exit 1
+      status=blocked
+    fi
+    anchor=$(handoff seal "$out" "$a" pending)
+    if handoff verify "$out" "$a" pass "$anchor" >"$HOME/incomplete.log" 2>&1; then exit 1; fi
+    grep -F 'ValueError: incomplete platform handoff' "$HOME/incomplete.log"
+    peer_id="control-$(python3 -c 'import secrets; print(secrets.token_hex(10))')"
+    mkdir "$HOME/peer"
+    (
+      export RUN_ID="$peer_id" HOME="$HOME/peer"
+      export TMPDIR="$HOME" DOCKER_CONFIG="$HOME/.docker"
+      peer="$HOME/control"
+      bash "$S/build" "$a" "$peer"
+      kit prepare "$peer" "$a"
+      cp "$out/issuer-proof.json" "$peer/"
+      bash "$S/scan" "$peer"
+      kit check "$peer" "$a"
+      if gate "$peer"; then peer_status=pass; else
+        [[ $? == 3 ]] || exit 1
+        peer_status=blocked
+      fi
+      echo "$peer_status" >"$HOME/status"
+      handoff seal "$peer" "$a" pending >"$HOME/proof"
+      handoff verify "$peer" "$a" pending "$(cat "$HOME/proof")"
+      safe "$peer"
+      kit load "$peer" "$a"
+    )
+    handoff cross-run "$out" "$a" pending "$anchor" "$HOME/peer/control/ui.provenance.json"
+    [[ $status == blocked || $(cat "$HOME/peer/status") == pass ]]
+    lab "$out" "$a" bundled-http
+    HOME="$HOME/peer" RUN_ID="$peer_id" python3 -B "$S/resources.py"
+    peer_id=''
+    safe "$out" "$HOME/session.log"
+    anchor=$(handoff seal "$out" "$a" "$status" "$anchor")
+    printf '%s\n' "$anchor" >"$work/$a.digest"
+    if [[ $status != pass ]]; then exit 3; fi
+    ;;
+  native)
+    [[ $REV != uncommitted && $4 =~ ^(amd64|arm64)$ && ! -e $pack/BLOCKED ]]
+    [[ $(hash "$pack/SHA256SUMS") == "$5" && $(hash "$trust/cosign.pub") == "$6" ]]
+    final_test "$4";;
+  assemble|stage|diagnostic)
+    if [[ $mode == assemble ]]; then
+      [[ $REV != uncommitted ]] || { echo 'Rejected uncommitted source'; exit 1; }
+      (cd "$repo"; bash tests/ci/run all "$TREE" "" "$HOME" "${6:-checkout}")
+    fi
+    if [[ $mode == stage ]]; then [[ $REV != uncommitted && $REV == "$GITHUB_SHA" ]]; fi
+    anchors=("${4:?amd64 proof}" "${5:?arm64 proof}")
+    i=0
+    for a in amd64 arm64; do
+      status=pass
+      [[ ! -L $work/$a && -f $work/$a/transfer && ! -L $work/$a/transfer ]]
+      if [[ $mode == diagnostic && $(jq -r .status "$work/$a/transfer") == blocked ]]; then status=blocked; fi
+      handoff verify "$work/$a" "$a" "$status" "${anchors[i]}"
+      handoff negative "$work/$a" "$a" "$status" "${anchors[i]}"
+      kit check "$work/$a" "$a"
+      if gate "$work/$a"; then [[ $status == pass ]]; else
+        [[ $? == 3 && $mode == diagnostic && $status == blocked ]]
+      fi
+      i=$((i+1))
+    done
+    mkdir "$pack" "$trust"
+    cp "$S/verify" "$trust/verify"
+    for a in amd64 arm64; do
+      mkdir "$pack/$a"
+      cp -r "$work/$a"/{install,fixture,*.json,findings.tsv,previous.tar} "$pack/$a/"
+    done
+    if [[ $mode == diagnostic ]]; then echo 'BLOCKED - local test only' >"$pack/BLOCKED"; fi
+    id=$(container registry -v "$work/amd64:/inputs/amd64:ro" -v "$work/arm64:/inputs/arm64:ro")
+    deadline=$((SECONDS+300))
+    until [[ -f $trust/ready ]]; do
+      [[ $SECONDS -lt $deadline && $(docker inspect -f '{{.State.Running}}' "$id") == true ]]
+      sleep 1
+    done
+    kit index "$pack" all >"$pack/digests.txt"
+    for a in amd64 arm64; do kit pull "$pack/$a" "$a"; done
+    safe "$pack" "$trust/registry.log"
+    python3 -IB - "$pack" "$work" "$repo" <<'PY'
+from pathlib import Path
+import sys
+for p in Path(sys.argv[1]).rglob("*"):
+    if p.is_file() and any(x.encode() in p.read_bytes() for x in sys.argv[2:]):
+        raise SystemExit("Local build path in "+p.name)
+PY
+    (cd "$pack"; find . -type f | LC_ALL=C sort | xargs sha256sum) >"$HOME/sums"
+    mv "$HOME/sums" "$pack/SHA256SUMS"
+    touch "$trust/finish"
+    complete "$id"
+    safe "$trust/registry.log"
+    bash "$S/content" "$pack" "$trust/cosign.pub"
+    if bash "$S/verify" "$pack" "$trust/cosign.pub" "$trust/cosign.pub" >"$HOME/unaccepted.log" 2>&1; then exit 1; fi
+    grep -F 'Missing signed acceptance' "$HOME/unaccepted.log"
+    echo 'Rejected unaccepted candidate'
+    cp -R "$pack" "$HOME/damaged"
+    echo x >>"$HOME/damaged/amd64/install/setup.sh"
+    if bash "$S/content" "$HOME/damaged" "$trust/cosign.pub" >"$HOME/damage.log" 2>&1; then exit 1; fi
+    grep -F 'amd64/install/setup.sh: FAILED' "$HOME/damage.log"
+    if [[ $mode == stage ]]; then exit 0; fi
+    if [[ $mode == diagnostic ]]; then
+      for a in amd64 arm64; do final_test "$a"; done
+      echo 'BLOCKED diagnostic only'
+      exit 3
+    fi
+    # Exercise the workflow's installation entry point in two private job
+    # directories. Both must consume exactly the same signed candidate.
+    sums=$(hash "$pack/SHA256SUMS")
+    key=$(hash "$trust/cosign.pub")
+    jobs=()
+    for a in amd64 arm64; do
+      test ! -e "$work/$a.tested"
+      (cd "$repo" && bash scripts/distribution/run native "$work" "$RUN_ID" "$a" "$sums" "$key") >"$HOME/$a.test.log" 2>&1 &
+      jobs+=("$!")
+    done
+    failed=0
+    for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+    for a in amd64 arm64; do
+      safe "$HOME/$a.test.log"
+      cat "$HOME/$a.test.log"
+    done
+    test "$failed" = 0
+    for a in amd64 arm64; do
+      printf 'PASS %s %s %s %s %s\n' "$TREE" "$REV" "$RUN_ID" "$a" "$sums" | cmp - "$work/$a.tested"
+    done
+    [[ $(hash "$pack/SHA256SUMS") == "$sums" && $(hash "$trust/cosign.pub") == "$key" ]]
+    safe "$HOME/session.log"
+    bash "$S/content" "$pack" "$trust/cosign.pub"
+    id=$(container accept)
+    complete "$id"
+    bash "$S/verify" "$pack" "$trust/cosign.pub" "$trust/receipt.pub"
+    test ! -e "$work/bundle"
+    mv -T "$pack" "$work/bundle";;
+  *) exit 2;;
+esac

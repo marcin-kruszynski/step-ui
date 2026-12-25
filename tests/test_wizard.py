@@ -36,6 +36,26 @@ class WizardTests(unittest.TestCase):
             saved = wizard.configure(self.root, opts)
         return saved, output.getvalue()
 
+    def test_new_requires_explicit_consent(self):
+        ok, text = self.run_wizard([""],new=True)
+        self.assertFalse(ok)
+        self.assertIn("doctor and migrate",text)
+        self.assertFalse(self.path.exists())
+        self.path.write_text("existing")
+        with self.assertRaises(ValueError):
+            self.run_wizard(["NEW"],new=True)
+        self.assertEqual(self.path.read_text(),"existing")
+
+    def test_existing_requires_configuration_and_validation(self):
+        with self.assertRaisesRegex(ValueError,"Restore"):
+            self.run_wizard([],validate=True)
+        self.path.write_text("OTHER=fixture\n")
+        with patch("subprocess.call",return_value=1) as launch:
+            with self.assertRaisesRegex(ValueError,"preserved"):
+                wizard.save(self.path,self.path.read_text(),"",{"NEW":"test"},validate=True)
+            self.assertIn("start",launch.call_args.args[0])
+        self.assertEqual(self.path.read_text(),"OTHER=fixture\n")
+
     def config(self, *files):
         args = ["docker", "compose", "--env-file", str(self.path)]
         for file in files:
@@ -51,7 +71,6 @@ class WizardTests(unittest.TestCase):
             "n",
             "n",
             "3005",
-            "8085",
             "https://ca.example:9000",
             fp,
             "test-ui",
@@ -78,7 +97,7 @@ class WizardTests(unittest.TestCase):
         ok, out = self.run_wizard([""] * 9, [""])
         self.assertTrue(ok)
         self.assertNotIn(password, out)
-        env = self.config(wizard.BASE)["services"]["backend"]["environment"]
+        env = self.config(wizard.BASE)["services"]["step-ui"]["environment"]
         self.assertEqual(env["PROVISIONER_PASSWORD"].replace("$$", "$"), password)
         self.assertEqual(env["CA_ROOT_FINGERPRINT"], "ab" * 32)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
@@ -87,12 +106,12 @@ class WizardTests(unittest.TestCase):
         self.path.write_text(
             "STEP_UI_HTTPS_PORT=9443\nSTEP_UI_HTTPS_BIND=127.0.0.1:${STEP_UI_HTTPS_PORT}\n"
         )
-        ok, _ = self.run_wizard(["y", "y", "y", "127.0.0.1", "10.9.8.7", "", "", "y", "", "", "90", ""])
+        ok, _ = self.run_wizard(["y", "y", "y", "127.0.0.1", "10.9.8.7", "", "step-ca", "y", "", "", "90", ""])
         self.assertTrue(ok)
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
-        self.assertEqual(conf["caddy"]["ports"][0]["host_ip"], "0.0.0.0")
-        self.assertEqual(conf["caddy"]["ports"][0]["published"], "9443")
-        self.assertEqual(conf["backend"]["environment"]["CA_PUBLIC_URL"], "https://10.9.8.7:9000")
+        self.assertEqual(conf["step-ui"]["ports"][0]["host_ip"], "0.0.0.0")
+        self.assertEqual(conf["step-ui"]["ports"][0]["published"], "9443")
+        self.assertEqual(conf["step-ui"]["environment"]["CA_PUBLIC_URL"], "https://10.9.8.7:9000")
         self.assertIn(
             "COMPOSE_FILE=docker-compose.yml|docker-compose.https.yml|docker-compose.ca.yml",
             self.path.read_text(),
@@ -101,15 +120,15 @@ class WizardTests(unittest.TestCase):
         self.assertTrue(ok)
         conf = self.config(wizard.BASE, wizard.CA)["services"]
         self.assertEqual(conf["step-ca"]["ports"][0]["host_ip"], "127.0.0.1")
-        self.assertEqual(conf["frontend"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(conf["step-ui"]["ports"][0]["host_ip"], "127.0.0.1")
 
     def test_new_lan_wizard_only_shares_the_ui_by_default(self):
         ok, _ = self.run_wizard(
-            ["", "", "", "ui.example.test", "", "", "", "", "", "", ""], with_ca=True, lan=True, https=True
+            ["", "", "", "ui.example.test", "", "step-ca", "", "", "", "", ""], with_ca=True, lan=True, https=True
         )
         self.assertTrue(ok)
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
-        self.assertEqual(conf["caddy"]["ports"][0]["host_ip"], "0.0.0.0")
+        self.assertEqual(conf["step-ui"]["ports"][0]["host_ip"], "0.0.0.0")
         self.assertEqual(conf["step-ca"]["ports"][0]["host_ip"], "127.0.0.1")
 
     def test_existing_public_https_override_keeps_local_ca_private(self):
@@ -117,33 +136,40 @@ class WizardTests(unittest.TestCase):
             "COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=docker-compose.yml|docker-compose.https.yml|docker-compose.ca.yml\n"
             "STEP_UI_HOST=ui.example.test\nSTEP_UI_HTTPS_BIND=0.0.0.0:8443\n"
         )
-        self.assertTrue(self.run_wizard([""] * 11)[0])
+        self.assertTrue(self.run_wizard([""] * 5 + ["step-ca"] + [""] * 6)[0])
         conf = self.config(wizard.BASE, wizard.HTTPS, wizard.CA)["services"]
-        self.assertEqual(conf["caddy"]["ports"][0]["published"], "8443")
+        self.assertEqual(conf["step-ui"]["ports"][0]["published"], "8443")
         self.assertEqual(conf["step-ca"]["ports"][0]["host_ip"], "127.0.0.1")
 
     def test_cancel_or_concurrent_edit_keeps_original(self):
         original = "KEEP=value\n"
         self.path.write_text(original)
-        self.assertFalse(self.run_wizard(["y", "n", "n", "", "", "", "", "", "n"])[0])
+        self.assertFalse(self.run_wizard(["y", "n", "n", "", "", "", "", "n"])[0])
         self.assertEqual(self.path.read_text(), original)
         with self.assertRaisesRegex(ValueError, "changed"):
             wizard.save(self.path, "previous", "", {"NEW": "abc"})
         self.assertEqual(self.path.read_text(), original)
 
-    def test_wizard_can_save_lan_http_without_caddy(self):
+    def test_wizard_can_save_lan_http_without_native_tls(self):
         self.path.write_text(
             "COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=docker-compose.yml|docker-compose.https.yml|docker-compose.ca.yml\n"
             "STEP_UI_HOST=ui.example.test\nSTEP_UI_BIND_ADDRESS=0.0.0.0\n"
         )
-        ok, output = self.run_wizard([""] * 11, lan=True)
+        ok, output = self.run_wizard(["", "", "n"] + [""] * 8, lan=True)
         self.assertTrue(ok)
         self.assertIn("UI http://ui.example.test:3000", output)
         self.assertNotIn(wizard.HTTPS, self.path.read_text())
         services = self.config(wizard.BASE, wizard.CA)["services"]
-        self.assertEqual(services["frontend"]["ports"][0]["host_ip"], "0.0.0.0")
-        self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], "http://ui.example.test:3000")
-        self.assertEqual(services["frontend"]["environment"]["API_URL"], "http://ui.example.test:8080")
+        self.assertEqual(services["step-ui"]["ports"][0]["host_ip"], "0.0.0.0")
+        self.assertEqual(services["step-ui"]["environment"]["STEP_UI_ORIGIN"], "http://ui.example.test:3000")
+        self.assertNotIn("API_URL", services["step-ui"]["environment"])
+
+    def test_auto_after_lost_supplied_files_requires_explicit_choice(self):
+        (self.root/".step-ui-transport").write_text('{"mode":"files","last":"files"}')
+        ok, output = self.run_wizard(["y","n","y","","","auto","step-ca","","","",""])
+        self.assertTrue(ok)
+        self.assertIn("Provide both TLS files",output)
+        self.assertIn("STEP_UI_TLS_MODE=step-ca",self.path.read_text())
 
     def test_auto_rejects_an_incomplete_manual_pair(self):
         tls = self.root / "tls"

@@ -56,11 +56,13 @@ disablement. Confirm the local administrator remains signed in.
 
 ## Image builds and version information
 
-Both images provide a Docker health check. `./scripts/build.sh` builds using `VERSION`,
-the Git revision and the UTC build date as OCI labels and saves the build log
-under `logs/`. Its default build project is `step-ui-build`, preserving its original image names. Set `COMPOSE_PROJECT_NAME` to build for a different project. It accepts Compose build arguments and individual service names.
-Settings shows the two running image identities and their Go, Node and Next.js
-versions. A normal Compose build reads the repository VERSION and base Git
-revision and records a UTC build time in each image. Release builds can supply
-APP_VERSION, GIT_SHA and BUILD_DATE. Source archives without a Git revision
-are identified as such.
+Run `bash scripts/build.sh` in a Git checkout to build the single step-ui
+image with Compose. The script records the complete working tree ID using
+a temporary index, plus a UTC build date. Set APP_VERSION explicitly to
+override 4.0.0-dev. The script forwards build options and writes to the
+terminal. For a source archive without Git, supply GIT_SHA and BUILD_DATE
+and run `docker compose -f docker-compose.yml -f docker-compose.build.yml build step-ui`.
+The image provides its own health check. Compare /api/version with the
+image revision before switching users over.
+
+See [Local checks and the 3.x reference](ci.md) for all CI jobs, offline browser tests and release rehearsals.

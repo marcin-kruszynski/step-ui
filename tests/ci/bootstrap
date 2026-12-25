@@ -1,0 +1,71 @@
+#!/bin/bash
+# Called in a disposable archive. Keep the upstream assertions and replace
+# only the service definitions and image build with a closed local topology.
+set -euo pipefail
+export DOCKER_CONFIG=$HOME/.docker
+mkdir -p "$DOCKER_CONFIG/cli-plugins"
+id=$(docker create --network none --label "s37.owner=$owner" "$project-config" true)
+trap 'docker rm -fv "$id" >/dev/null' EXIT
+docker cp "$id:/usr/local/libexec/docker/cli-plugins/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
+docker compose version --short | grep -E '^v?5\.'
+export CA_IMAGE=smallstep/step-ca@$(jq -er --arg a "$(docker version --format "{{.Server.Arch}}")" '.[$a].manifest' scripts/issuer.json)
+mkdir -p "$HOME/bootstrap/tests"
+cp tests/test_bundled_bootstrap.sh "$HOME/bootstrap/tests/"
+cp scripts/init-step-ca.sh "$HOME/bootstrap/"
+cd "$HOME/bootstrap"
+if [[ ${interrupt_phase:-} == bootstrap ]]; then
+  sed -i "2i sleep 45" init-step-ca.sh
+fi
+cat >docker-compose.yml <<'YAML'
+x-safe: &safe
+  image: ${CA_IMAGE}
+  pull_policy: never
+  network_mode: none
+  labels: &owned {s37.owner: "${owner}"}
+  logging: {driver: none}
+  healthcheck: {disable: true}
+services:
+  init-data:
+    <<: *safe
+    user: "0"
+    volumes: [ca-ui-data:/app/data]
+    entrypoint: [sh, -ec]
+    command: ['chown 12345:12346 /app/data && chmod 700 /app/data']
+  init-ca:
+    labels: {s37.owner: "${owner}", s37.phase: bootstrap}
+    <<: *safe
+    user: "0"
+    read_only: true
+    tmpfs: [/home/step, /tmp]
+    entrypoint: [/bin/bash, /init.sh]
+    environment:
+      - BUNDLED_CA_KEY_TYPE
+      - BUNDLED_CA_HOST
+      - BUNDLED_CA_MAX_CERT_DAYS
+      - STEP_UI_UID
+      - STEP_UI_GID
+    volumes: ['./init-step-ca.sh:/init.sh:ro', 'ca-state:/state', 'ca-client:/client', 'ca-ui-data:/inventory:ro']
+  step-ca:
+    <<: *safe
+    environment: [STEPPATH=/home/step/pki]
+    volumes: ['ca-state:/home/step']
+volumes:
+  ca-state: {labels: *owned}
+  ca-client: {labels: *owned}
+  ca-ui-data: {labels: *owned}
+YAML
+echo 'services: {}' > docker-compose.ca.yml
+# Replace broad Compose teardown with the common owner sweep and check
+# every concrete volume name before Compose or the deliberate loss step.
+sed -i '
+ /build init-ca step-ca$/d
+ / down -v /d
+ /^project=/c project=$BOOT_PROJECT
+ /^docker volume rm/i python3 -B "$HOME/current/tests/ci/controls.py" verify "${project}_ca-state"
+' tests/test_bundled_bootstrap.sh
+for key in ec-p384 ml-dsa-65; do
+ export BOOT_PROJECT=$project-$key
+ python3 -B "$HOME/current/tests/ci/controls.py" preflight "$BOOT_PROJECT"
+ BUNDLED_CA_KEY_TYPE=$key bash tests/test_bundled_bootstrap.sh >/dev/null 2>&1
+ echo "PASS bootstrap $key"
+done

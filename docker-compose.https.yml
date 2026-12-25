@@ -1,10 +1,13 @@
 services:
   init-tls:
-    image: busybox:1.37
+    image: "${STEP_UI_IMAGE:-step-ui:local}"
+    user: "0:0"
     network_mode: none
     read_only: true
     environment:
       STEP_UI_TLS_MODE: "${STEP_UI_TLS_MODE:-auto}"
+      STEP_UI_TLS_CERT_FILE: "${STEP_UI_TLS_CERT_FILE:-}"
+      STEP_UI_TLS_KEY_FILE: "${STEP_UI_TLS_KEY_FILE:-}"
       STEP_UI_LAN_REQUESTED: "${STEP_UI_LAN_REQUESTED:-}"
       STEP_UI_LOOPBACK_REQUESTED: "${STEP_UI_LOOPBACK_REQUESTED:-}"
       STEP_UI_HOST: "${STEP_UI_HOST:-localhost}"
@@ -15,75 +18,26 @@ services:
       - proxy-certs:/managed
     command: ["sh", "/init-tls.sh", "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"]
 
-  frontend:
-    image: "${STEP_UI_FRONTEND_IMAGE:-step-ui-frontend:latest}"
-    ports: !reset []
-    environment:
-      API_URL: /
-    expose:
-      - "3000"
-    networks:
-      - frontend_net
-
-  backend:
-    image: "${STEP_UI_BACKEND_IMAGE:-step-ui-backend:latest}"
+  step-ui:
     environment:
       STEP_UI_ORIGIN: "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:-localhost}}}"
       STEP_UI_ORIGIN_EXPLICIT: "${STEP_UI_ORIGIN:+1}${CORS_ALLOWED_ORIGIN:+1}"
       STEP_UI_PUBLISHED_HTTPS: "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}"
       STEP_UI_TLS_MODE: "${STEP_UI_TLS_MODE:-auto}"
+      STEP_UI_TLS_CERT_FILE: "${STEP_UI_TLS_CERT_FILE:-}"
+      STEP_UI_TLS_KEY_FILE: "${STEP_UI_TLS_KEY_FILE:-}"
       STEP_UI_TLS_KEY_TYPE: "${STEP_UI_TLS_KEY_TYPE:-ec-p384}"
       STEP_UI_TLS_DIR: /managed
+      PORT: "8443"
       STEP_UI_TLS_HOST: "${STEP_UI_HOST:-localhost}"
-      STEP_UI_TRUSTED_PROXY: &caddy_ip "${STEP_UI_PROXY_PREFIX:-10.241.10}.2"
     depends_on:
       init-tls:
         condition: service_completed_successfully
     volumes:
       - proxy-certs:/managed
-    ports: !reset []
-    expose:
-      - "8080"
-    networks: !override
-      - proxy_net
-      - ca_egress
-
-  caddy:
-    image: "${STEP_UI_CADDY_IMAGE:-caddy:2-alpine}"
-    entrypoint: ["/bin/sh", "/start-caddy.sh"]
-    ports:
-      - "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}:443"
-    environment:
-      STEP_UI_HOST: "${STEP_UI_HOST:-localhost}"
-      STEP_UI_TLS_MODE: "${STEP_UI_TLS_MODE:-auto}"
-    volumes:
-      - ./scripts/start-caddy.sh:/start-caddy.sh:ro,z
-      - proxy-certs:/managed:ro
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./tls:/etc/caddy/tls:ro
-    depends_on:
-      frontend:
-        condition: service_started
-      backend:
-        condition: service_healthy
-    networks:
-      frontend_net:
-      proxy_net:
-        ipv4_address: *caddy_ip
-    restart: unless-stopped
-
-networks:
-  frontend_net:
-    driver: bridge
-  proxy_net:
-    driver: bridge
-    ipam:
-      config:
-        # Keep Caddy's trusted address outside the pool allocated to other containers.
-        - subnet: "${STEP_UI_PROXY_PREFIX:-10.241.10}.0/29"
-          ip_range: "${STEP_UI_PROXY_PREFIX:-10.241.10}.4/30"
-  ca_egress:
-    driver: bridge
+      - ./tls:/supplied:ro,z
+    ports: !override
+      - "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}:8443"
 
 volumes:
   proxy-certs:
