@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
-import { guardHistory, trackHistory } from './guard-history'
+import { guardHistory, guardUnload, trackHistory } from './guard-history'
 
 // Pages register one message for pending downloads or unsaved settings.
 interface NavigationGuardContextValue {
@@ -19,27 +19,8 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
   useLayoutEffect(() => {
     const dialog = prompt.current
     if (!message || !dialog) return
-    let leaving = false
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (leaving) { leaving = false; return }
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    const leave = (href: string, replace: boolean) => {
-      // The user already agreed. Avoid a second native unload prompt.
-      leaving = true
-      if (replace) location.replace(href)
-      else location.assign(href)
-    }
-    const stopHistory = guardHistory(dialog, (href, mode) => {
-      try {
-        leave(href, true)
-      } finally {
-        // Legacy browsers cannot signal cancellation. Never let a failed
-        // direct replacement suppress a later unload warning.
-        if (mode === 'direct') leaving = false
-      }
-    }, traversal)
+    const unload = guardUnload()
+    const stopHistory = guardHistory(dialog, href => unload.leave(href, true), traversal)
     const beforeLink = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||
@@ -48,14 +29,13 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
           link.search === location.search) return
       event.preventDefault()
       event.stopPropagation()
-      if (window.confirm(message)) leave(link.href, false)
+      if (window.confirm(message)) unload.leave(link.href, false)
     }
-    window.addEventListener('beforeunload', beforeUnload)
     document.addEventListener('click', beforeLink, true)
     return () => {
       stopHistory()
       dialog.close()
-      window.removeEventListener('beforeunload', beforeUnload)
+      unload.dispose()
       document.removeEventListener('click', beforeLink, true)
     }
   }, [message])

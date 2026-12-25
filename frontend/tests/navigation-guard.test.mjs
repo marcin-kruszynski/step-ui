@@ -6,7 +6,7 @@ import { compileFunction } from 'node:vm'
 
 const source = readFileSync(new URL('../src/lib/guard-history.ts', import.meta.url), 'utf8')
 const load = compileFunction(stripTypeScriptTypes(source.replaceAll('export function ', 'function ')) +
-  '\nreturn { trackHistory, guardHistory }', ['window', 'history', 'location', 'History'])
+  '\nreturn { trackHistory, guardHistory, guardUnload }', ['window', 'history', 'location', 'History'])
 
 // Queue traversals like a browser. In particular, go() outside the stack does nothing.
 function fixture(api, last = '/issue#two', unmountOnRoute = false) {
@@ -16,6 +16,8 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
   const queue = [], leaves = [], jumps = [], replacements = []
   let index = 0
   let abortNext = false
+  let skipNavigation = false
+  let aborted = 0
   class History {
     get state() { return entries[index].state }
     replaceState(state, title, url) {
@@ -52,7 +54,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
       window.dispatchEvent(Object.assign(new Event('popstate'), { state: history.state }))
     }
   }
-  const { trackHistory, guardHistory } = load(window, history, location, History)
+  const { trackHistory, guardHistory, guardUnload } = load(window, history, location, History)
   const slot = { current: null }
   const cleanup = trackHistory(slot)
   // The router starts listening at mount, before a result exists. A later
@@ -73,25 +75,53 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
   if (last === '/archive') { history.go(-1); flush() }
   // A direct document replacement can be requested but never commit.
   // Keep the observed requests separate from completed exits.
+  const unload = guardUnload()
   const pending = []
-  const commit = () => leaves.push(...pending.splice(0))
-  stop = guardHistory(dialog, (href, mode) => {
-    if (mode === 'direct') {
-      replacements.push(href)
-      pending.push(href)
+  const wouldPrompt = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    Object.defineProperty(event, 'returnValue', { writable: true, value: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  location.replace = href => {
+    replacements.push(href)
+    if (skipNavigation) return
+    if (api) {
+      const controller = new AbortController()
+      window.navigation.dispatchEvent(Object.assign(new Event('navigate'), {
+        signal: controller.signal, navigationType: 'replace',
+        destination: { sameDocument: false, index: -1, url: href },
+      }))
+      if (abortNext) {
+        abortNext = false
+        controller.abort()
+        aborted++
+        return
+      }
     } else {
+      assert.equal(wouldPrompt(), false, 'duplicate unload prompt')
+    }
+    pending.push(href)
+  }
+  const commit = () => {
+    for (const href of pending.splice(0)) {
+      if (api) assert.equal(wouldPrompt(), false, 'duplicate delayed unload prompt')
       leaves.push(href)
     }
-  }, slot)
+  }
+  stop = guardHistory(dialog, href => unload.leave(href, true), slot)
   return {
-    entries, jumps, leaves, dialog, location, push, routed, stop, replacements, commit,
+    entries, jumps, leaves, dialog, location, push, routed, stop, replacements, commit, wouldPrompt,
+    get aborted() { return aborted },
     go(delta) { history.go(delta); flush() },
     abortTraversal() { abortNext = true },
     decide(value, skip = false, delay = false) {
       assert(dialog.open)
       dialog.open = false
       dialog.returnValue = value
+      skipNavigation = skip
       dialog.dispatchEvent(new Event('close'))
+      skipNavigation = false
       if (skip) {
         queue.length = 0
         pending.length = 0
@@ -99,7 +129,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
       flush()
       if (!delay) commit()
     },
-    close() { stop(); cleanup?.() },
+    close() { stop(); unload.dispose(); cleanup?.() },
   }
 }
 
@@ -113,8 +143,8 @@ for (const api of [true, false]) {
     f.go(-1)
     assert.equal(f.location.hash, '#one')
     f.decide('leave')
-    assert.deepEqual(f.jumps, api ? [-1, -1, -1] : [-1, -1, 1])
-    assert.deepEqual(f.replacements, api ? [] : ['https://ui.test/inventory'])
+    assert.deepEqual(f.jumps, api ? [-1, -1] : [-1, -1, 1])
+    assert.deepEqual(f.replacements, ['https://ui.test/inventory'])
     assert.deepEqual(f.leaves, ['https://ui.test/inventory'])
   })
 
@@ -164,7 +194,9 @@ test('aborted navigation requires fresh consent even for the same entry', t => {
   f.go(-2)
   f.abortTraversal()
   f.decide('leave')
+  assert.equal(f.aborted, 1)
   f.go(-2)
+  assert.deepEqual(f.replacements, ['https://ui.test/inventory'])
   assert(f.dialog.open)
   assert.deepEqual(f.leaves, [])
 })
@@ -201,17 +233,55 @@ test('interrupted legacy exit requires fresh consent for the exact same entry', 
   assert.deepEqual(f.leaves, [])
 })
 
-test('delayed legacy replacement commits once without another traversal', async t => {
-  const f = fixture(false, '/archive')
+for (const api of [true, false]) {
+  test('delayed replacement commits once without another traversal, Navigation API=' + api, async t => {
+    const f = fixture(api, '/archive')
+    t.after(f.close)
+    f.go(1)
+    const moves = [...f.jumps]
+    f.decide('leave', false, true)
+    assert.deepEqual(f.replacements, ['https://ui.test/archive'])
+    assert.deepEqual(f.leaves, [])
+    assert.deepEqual(f.jumps, moves)
+    await new Promise(resolve => setImmediate(resolve))
+    f.commit()
+    assert(f.wouldPrompt())
+    assert.deepEqual(f.leaves, ['https://ui.test/archive'])
+    assert.deepEqual(f.jumps, moves)
+  })
+}
+
+test('interruption before navigate requires fresh consent for the exact same entry', t => {
+  const f = fixture(true)
   t.after(f.close)
-  f.go(1)
-  const moves = [...f.jumps]
-  f.decide('leave', false, true)
-  assert.deepEqual(f.replacements, ['https://ui.test/archive'])
+  f.go(-2)
+  f.decide('leave', true)
+  f.go(-2)
+  assert.deepEqual(f.jumps, [-2, -2])
+  assert.deepEqual(f.replacements, ['https://ui.test/inventory'])
   assert.deepEqual(f.leaves, [])
-  assert.deepEqual(f.jumps, moves)
-  await new Promise(resolve => setImmediate(resolve))
-  f.commit()
-  assert.deepEqual(f.leaves, ['https://ui.test/archive'])
-  assert.deepEqual(f.jumps, moves)
+  assert(f.dialog.open)
+  assert.equal(f.location.hash, '#two')
+  f.decide('stay')
+  assert.deepEqual(f.leaves, [])
+})
+
+for (const api of [true, false]) {
+  test('missing replacement cannot suppress a later unload, Navigation API=' + api, t => {
+    const f = fixture(api)
+    t.after(f.close)
+    f.go(-2)
+    f.decide('leave', true)
+    assert(f.wouldPrompt())
+  })
+}
+
+test('aborted replacement cannot suppress a later unload', t => {
+  const f = fixture(true)
+  t.after(f.close)
+  f.go(-2)
+  f.abortTraversal()
+  f.decide('leave')
+  assert.equal(f.aborted, 1)
+  assert(f.wouldPrompt())
 })
