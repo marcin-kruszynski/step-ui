@@ -31,7 +31,15 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
       if (replace) location.replace(href)
       else location.assign(href)
     }
-    const stopHistory = guardHistory(dialog, href => leave(href, true), traversal)
+    const stopHistory = guardHistory(dialog, (href, mode) => {
+      try {
+        leave(href, true)
+      } finally {
+        // Legacy browsers cannot signal cancellation. Never let a failed
+        // direct replacement suppress a later unload warning.
+        if (mode === 'direct') leaving = false
+      }
+    }, traversal)
     const beforeLink = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||

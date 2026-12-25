@@ -13,7 +13,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
   const window = new EventTarget()
   const location = new URL('https://ui.test/inventory')
   const entries = [{ href: location.href, state: { __NA: true } }]
-  const queue = [], leaves = [], jumps = []
+  const queue = [], leaves = [], jumps = [], replacements = []
   let index = 0
   let abortNext = false
   class History {
@@ -71,18 +71,33 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false) {
   push(last)
   const dialog = Object.assign(new EventTarget(), { open: false, showModal() { this.open = true } })
   if (last === '/archive') { history.go(-1); flush() }
-  stop = guardHistory(dialog, href => leaves.push(href), slot)
+  // A direct document replacement can be requested but never commit.
+  // Keep the observed requests separate from completed exits.
+  const pending = []
+  const commit = () => leaves.push(...pending.splice(0))
+  stop = guardHistory(dialog, (href, mode) => {
+    if (mode === 'direct') {
+      replacements.push(href)
+      pending.push(href)
+    } else {
+      leaves.push(href)
+    }
+  }, slot)
   return {
-    entries, jumps, leaves, dialog, location, push, routed, stop,
+    entries, jumps, leaves, dialog, location, push, routed, stop, replacements, commit,
     go(delta) { history.go(delta); flush() },
     abortTraversal() { abortNext = true },
-    decide(value, skip = false) {
+    decide(value, skip = false, delay = false) {
       assert(dialog.open)
       dialog.open = false
       dialog.returnValue = value
       dialog.dispatchEvent(new Event('close'))
-      if (skip) queue.length = 0
+      if (skip) {
+        queue.length = 0
+        pending.length = 0
+      }
       flush()
+      if (!delay) commit()
     },
     close() { stop(); cleanup?.() },
   }
@@ -98,7 +113,8 @@ for (const api of [true, false]) {
     f.go(-1)
     assert.equal(f.location.hash, '#one')
     f.decide('leave')
-    assert.equal(f.jumps.at(-1), -1)
+    assert.deepEqual(f.jumps, api ? [-1, -1, -1] : [-1, -1, 1])
+    assert.deepEqual(f.replacements, api ? [] : ['https://ui.test/inventory'])
     assert.deepEqual(f.leaves, ['https://ui.test/inventory'])
   })
 
@@ -168,4 +184,34 @@ test('legacy capture precedes the router even when the result arrives later', t 
   f.stop()
   f.go(-1)
   assert.deepEqual(f.routed, ['https://ui.test/inventory'])
+})
+
+test('interrupted legacy exit requires fresh consent for the exact same entry', t => {
+  const f = fixture(false)
+  t.after(f.close)
+  f.go(-2)
+  f.decide('leave', true)
+  f.go(-2)
+  assert.deepEqual(f.leaves, [])
+  assert.deepEqual(f.replacements, ['https://ui.test/inventory'])
+  assert.deepEqual(f.jumps, [-2, 2, -2, 2])
+  assert(f.dialog.open)
+  assert.equal(f.location.hash, '#two')
+  f.decide('stay')
+  assert.deepEqual(f.leaves, [])
+})
+
+test('delayed legacy replacement commits once without another traversal', async t => {
+  const f = fixture(false, '/archive')
+  t.after(f.close)
+  f.go(1)
+  const moves = [...f.jumps]
+  f.decide('leave', false, true)
+  assert.deepEqual(f.replacements, ['https://ui.test/archive'])
+  assert.deepEqual(f.leaves, [])
+  assert.deepEqual(f.jumps, moves)
+  await new Promise(resolve => setImmediate(resolve))
+  f.commit()
+  assert.deepEqual(f.leaves, ['https://ui.test/archive'])
+  assert.deepEqual(f.jumps, moves)
 })

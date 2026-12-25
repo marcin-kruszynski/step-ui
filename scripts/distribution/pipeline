@@ -231,10 +231,14 @@ PY
     grep -F 'Missing signed acceptance' "$HOME/unaccepted.log"
     echo 'Rejected unaccepted candidate'
     mkdir "$pack/unreadable"
+    # A privileged reader can still traverse mode 000. In that case the
+    # unlisted file must be detected by the exact inventory comparison.
+    touch "$pack/unreadable/extra"
     chmod 000 "$pack/unreadable"
     if bash "$S/content" "$pack" "$trust/cosign.pub" >"$HOME/unreadable.log" 2>&1; then exit 1; fi
     grep -F 'unreadable' "$HOME/unreadable.log"
     chmod 700 "$pack/unreadable"
+    rm "$pack/unreadable/extra"
     rmdir "$pack/unreadable"
     echo 'Rejected incomplete traversal'
     cp -R "$pack" "$HOME/damaged"

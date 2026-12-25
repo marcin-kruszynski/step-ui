@@ -106,18 +106,28 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['negative']:
         with project(POLICY) as (_, flags):
             fingerprint(docker('run', *flags, '--network=none', 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f', 'echo', 'fake'), b'wrong')
-    for args, network in [(['-v', '/:/host'], 'none'), (['-v', 'foreign:/state'], 'none'),
-                          *[([arg,'image'],'none') for arg in ('--volume=/:/x','--mount=type=bind,src=/,dst=/x',
-                                '-v/:/x','--env=CA_URL=https://remote.invalid','-eHOME','--network=host',
-                                '--privileged','--env-file=x','--pid=host','--dns=127.0.0.1')],
-                          (['-e','HOME','image'],'none'), (['--volume','/:/x','image'],'none'),
-                          (['-e', 'CA_URL=https://remote.invalid'], 'none'),
-                          (['-e', 'OIDC_ISSUER_URL=https://remote.invalid'], 'none'), ([], 'bridge')]:
+    check_run(['-v', 'data:/state:ro', '-e', 'CA_URL='+POLICY['ca'],
+               '-e', 'OIDC_ISSUER_URL='+LOCAL_OIDC['OIDC_ISSUER_URL'], 'image'],
+              {'data'}, 'container:local', 'local')
+    for args, network, reason in [
+            (['-v', '/:/host', 'image'], 'none', 'unsafe mount'),
+            (['-v', 'foreign:/state', 'image'], 'none', 'unsafe mount'),
+            *[([arg, 'image'], 'none', 'unknown or incomplete Docker option') for arg in (
+                '--volume=/:/x', '--mount=type=bind,src=/,dst=/x', '-v/:/x',
+                '--env=CA_URL=https://remote.invalid', '-eHOME', '--network=host',
+                '--privileged', '--env-file=x', '--pid=host', '--dns=127.0.0.1')],
+            (['-e', 'HOME', 'image'], 'none', 'inherited environment'),
+            (['--volume', '/:/x', 'image'], 'none', 'unknown or incomplete Docker option'),
+            (['-e', 'CA_URL=https://remote.invalid', 'image'], 'none', 'unsafe CA'),
+            (['-e', 'OIDC_ISSUER_URL=https://remote.invalid', 'image'], 'none', 'unsafe login'),
+            (['image'], 'bridge', 'unsafe network'),
+            (['-i'], 'none', 'missing image')]:
         try:
             check_run(args, set(), network, None)
-        except RuntimeError:
-            continue
-        raise RuntimeError('invalid run accepted')
+        except RuntimeError as err:
+            require(str(err) == reason, 'wrong rejection for '+reason)
+        else:
+            raise RuntimeError('invalid run accepted')
     with project(POLICY) as (other, flags):
         sentinel = docker('create', *flags, '--network=none', 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f', 'true')
         for change in ({}, dict(external=True), dict(mounts=['/']), dict(ca='remote'), dict(login='remote')):

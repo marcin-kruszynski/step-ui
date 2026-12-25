@@ -50,7 +50,7 @@ export function trackHistory(slot: HistorySlot) {
   }
 }
 
-export function guardHistory(dialog: HTMLDialogElement, leave: (href: string) => void, slot: HistorySlot) {
+export function guardHistory(dialog: HTMLDialogElement, leave: (href: string, mode: 'direct' | 'traversed') => void, slot: HistorySlot) {
   const navigation = navigationAPI()
   const current = (): Entry => ({
     href: location.href,
@@ -84,6 +84,12 @@ export function guardHistory(dialog: HTMLDialogElement, leave: (href: string) =>
     const destination = target
     target = undefined
     if (dialog.returnValue !== 'leave' || !destination || !matches(original, current())) return
+    if (!navigation) {
+      // A missing popstate is indistinguishable from a later Back to the
+      // same entry. Consume this decision now, without replaying history.
+      leave(destination.href, 'direct')
+      return
+    }
     approved = destination
     history.go(destination.index - original.index)
   }
@@ -117,7 +123,7 @@ export function guardHistory(dialog: HTMLDialogElement, leave: (href: string) =>
     approved = undefined
     if (allowed) {
       event.stopImmediatePropagation()
-      leave(next.href)
+      leave(next.href, 'traversed')
       return
     }
     if (restoring && matches(original, next)) {
