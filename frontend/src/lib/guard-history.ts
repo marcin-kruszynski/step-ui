@@ -150,11 +150,24 @@ export function guardHistory(dialog: HTMLDialogElement, slot: HistorySlot) {
       }
       // The browser has already moved. Deliver only this exact event to
       // the router, synchronously, without replacing the entry or its state.
-      replay = new PopStateEvent('popstate', { state: history.state })
+      const handoff = new PopStateEvent('popstate', { state: history.state })
+      // dispatchEvent's return value reports cancellation, not propagation.
+      // Observe this handoff after the router's existing listeners.
+      let delivered = false
+      const observe = (event: PopStateEvent) => {
+        if (event === handoff) delivered = true
+      }
+      replay = handoff
+      window.addEventListener('popstate', observe, { capture: false })
       try {
-        window.dispatchEvent(replay)
+        window.dispatchEvent(handoff)
       } finally {
+        window.removeEventListener('popstate', observe, { capture: false })
         replay = undefined
+        if (!delivered && slot.current === onHistory && matches(destination, current())) {
+          restoring = true
+          history.go(original.index - destination.index)
+        }
       }
       return
     }

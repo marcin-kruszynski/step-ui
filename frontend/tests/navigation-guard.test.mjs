@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { compileFunction } from 'node:vm'
@@ -82,7 +83,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false, duplicate = f
   // Simulate a listener interrupting the synchronous legacy handoff.
   window.addEventListener('popstate', event => {
     if (skipNavigation) event.stopImmediatePropagation()
-  }, true)
+  }, { capture: true })
   // The router starts listening at mount, before a result exists. A later
   // listener cannot undo the router's synchronous teardown of the form.
   const routed = []
@@ -94,7 +95,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false, duplicate = f
       leaves.push(location.href)
     }
     if (unmountOnRoute && location.pathname !== '/issue') stop?.()
-  }, true)
+  }, { capture: true })
   const push = url => {
     history.pushState({ __NA: true }, '', url)
     if (api) window.navigation.currentEntry = entry(index)
@@ -145,6 +146,7 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false, duplicate = f
   return {
     entries, jumps, leaves, requests, dialog, location, push, routed, stop, replacements, commit, wouldPrompt,
     get index() { return index },
+    get listeners() { return getEventListeners(window, 'popstate') },
     get aborted() { return aborted },
     go(delta) { history.go(delta); flush() },
     nonCancelable() { cancelable = false },
@@ -164,7 +166,8 @@ function fixture(api, last = '/issue#two', unmountOnRoute = false, duplicate = f
       dialog.dispatchEvent(new Event('close'))
       skipNavigation = false
       if (skip) {
-        queue.length = 0
+        // Only the handoff is blocked. A legacy recovery go() must run.
+        if (api) queue.length = 0
         pending.length = 0
       }
       if (!delay) { flush(); commit() }
@@ -416,23 +419,48 @@ for (const api of [true, false]) {
   })
 }
 
-test('interrupted legacy router handoff never authorizes another popstate', t => {
-  const f = fixture(false)
-  t.after(f.close)
-  f.go(-2)
-  f.decide('leave', true)
-  assert.deepEqual(f.leaves, [])
-  assert(f.wouldPrompt())
-  // The original traversal already moved the browser to entry zero.
-  assert.equal(f.index, 0)
-  f.go(2)
-  f.go(-2)
-  assert(f.dialog.open)
-  assert.deepEqual(f.leaves, [])
-  f.decide('stay')
-  assert.equal(f.index, 2)
-  assert.equal(f.location.hash, '#two')
-})
+for (const delta of [-2, 1]) {
+  test('interrupted legacy router handoff restores the guarded entry, delta=' + delta, t => {
+    const f = fixture(false, delta > 0 ? '/archive' : '/issue#two')
+    t.after(f.close)
+    const start = f.index
+    const entries = structuredClone(f.entries)
+    const listeners = f.listeners
+    const routed = [...f.routed]
+    const jumps = [...f.jumps]
+    f.go(delta)
+    assert.equal(f.index, start + delta)
+    f.decide('leave', true)
+    assert.equal(f.index, start)
+    assert.equal(f.location.href, entries[start].href)
+    assert.deepEqual(f.jumps, [...jumps, delta, -delta])
+    assert.deepEqual(f.entries, entries)
+    assert.deepEqual(f.listeners, listeners)
+    assert.deepEqual(f.routed, routed)
+    assert.deepEqual(f.leaves, [])
+    assert(f.wouldPrompt())
+    assert(!f.dialog.open)
+
+    f.go(delta)
+    assert(f.dialog.open)
+    assert.deepEqual(f.leaves, [])
+    f.decide('stay')
+    assert.equal(f.index, start)
+    assert.equal(f.location.href, entries[start].href)
+    assert.deepEqual(f.routed, routed)
+
+    f.go(delta)
+    assert(f.dialog.open)
+    f.decide('leave')
+    assert.equal(f.index, start + delta)
+    assert.equal(f.location.href, entries[start + delta].href)
+    assert.deepEqual(f.leaves, [entries[start + delta].href])
+    assert.deepEqual(f.routed, [...routed, entries[start + delta].href])
+    assert.deepEqual(f.entries, entries)
+    assert.deepEqual(f.listeners, listeners)
+    assert.deepEqual(f.replacements, [])
+  })
+}
 
 test('a keyed traversal may finish before the browser delivers popstate', async t => {
   const f = fixture(true)

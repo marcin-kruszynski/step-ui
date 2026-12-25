@@ -291,6 +291,13 @@ async function run() {
     if(location.search!=='?source=local')return
     const entries=window.navigation
     window.historyOracle=entries
+    // Register before the app so an interrupted handoff cannot reach its router.
+    window.addEventListener('popstate',event=>{
+      if(!event.isTrusted && window.interruptedHandoffs===0){
+        window.interruptedHandoffs++
+        event.stopImmediatePropagation()
+      }
+    },true)
     window.historyKeys=()=>entries.entries().map(entry=>entry.key)
     Object.defineProperty(window,'navigation',{value:undefined})
   })
@@ -334,17 +341,25 @@ async function run() {
   console.log('PASS confirmed Forward without Navigation API, previous entry preserved')
   const {guarded,position,entry,keys}=await prepareLegacy('account.example.test')
   for(const delta of [-1,1]){
-    await p.evaluate(step=>history.go(step),delta)
-    await dialog.getByText(/Save the bundle/).waitFor()
-    await dialog.getByRole('button',{name:'Stay on page'}).click()
-    await dialog.waitFor({state:'hidden'})
-    await p.waitForURL(guarded)
-    assert.equal(p.url(),guarded)
-    assert.equal(await position(),entry)
-    assert.deepEqual(await p.evaluate(()=>window.historyKeys()),keys)
-    await button.waitFor()
-    assert.equal(writes,5)
+    // Interrupt only the approved synthetic handoff, before the router.
+    // The browser's original traversal and automatic return stay real.
+    stage='legacy-interrupt'
+    await p.evaluate(()=>{window.interruptedHandoffs=0})
+    for(const action of ['Leave page','Stay on page']){
+      await p.evaluate(step=>history.go(step),delta)
+      await dialog.getByText(/Save the bundle/).waitFor()
+      await dialog.getByRole('button',{name:action}).click()
+      await dialog.waitFor({state:'hidden'})
+      await p.waitForFunction(url=>location.href===url,guarded)
+      assert.equal(await p.evaluate(()=>window.interruptedHandoffs),1)
+      assert.equal(p.url(),guarded)
+      assert.equal(await position(),entry)
+      assert.deepEqual(await p.evaluate(()=>window.historyKeys()),keys)
+      await button.waitFor()
+      assert.equal(writes,5)
+    }
   }
+  console.log('PASS interrupted handoff restores both directions and requires new consent')
   assert.deepEqual(prompts,['confirm'])
   console.log('PASS Stay preserves Back and Forward without Navigation API')
   stage='isolation'
