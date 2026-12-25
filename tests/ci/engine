@@ -6,6 +6,19 @@ if [[ ${1:-} == --hosted ]]; then
   socket=${2#unix://}
   [[ -S $socket && $(realpath "$socket") == "$socket" ]]
   export DOCKER_HOST=$2
+  # env -i discards the setup action's PATH. The runner's system CLI can
+  # predate per-platform image inspection even with a current daemon.
+  case $(uname -m) in
+    x86_64) archdir=x64 ;;
+    aarch64) archdir=arm64 ;;
+    *) exit 1 ;;
+  esac
+  cli=/opt/hostedtoolcache/docker-archive-stable/29.10.1/$archdir
+  [[ -x $cli/docker ]]
+  export PATH="$cli:$PATH"
+  [[ $(command -v docker) == "$cli/docker" ]]
+  [[ $(docker version --format '{{.Client.Version}} {{.Server.Version}}') == '29.10.1 29.10.1' ]]
+  docker image inspect --help | grep -F -- '--platform'
   shift 2
   docker info --format '{{json .DriverStatus}}' | jq -e 'any(.[]; .[1]=="io.containerd.snapshotter.v1")' >/dev/null
 fi

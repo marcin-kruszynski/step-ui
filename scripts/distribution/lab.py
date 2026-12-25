@@ -90,7 +90,7 @@ def test(kit, arch, bundled, tls, key, files=False, mode=""):
     uid, gid = os.getuid(), os.getgid()
     if mode=="bundled-auto": uid,gid=12345,12346
     require(uid > 0 and gid > 0,'nonroot lab only')
-    env = dict(PATH='/usr/local/bin:/usr/bin:/bin', HOME=os.environ['HOME'], TMPDIR=os.environ['HOME'],
+    env = dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], TMPDIR=os.environ['HOME'],
                DOCKER_HOST=os.environ['DOCKER_HOST'], COMPOSE_DISABLE_ENV_FILE='1',
                STEP_UI_UID=str(uid), STEP_UI_GID=str(gid), COMPOSE_PROJECT_NAME=name,
                BUNDLED_CA_KEY_TYPE=key,

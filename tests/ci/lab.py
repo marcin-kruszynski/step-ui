@@ -299,7 +299,7 @@ def lab(prefix, scenario):
                     with tempfile.NamedTemporaryFile(mode='w',suffix='.json') as file:
                         json.dump(model,file)
                         file.flush()
-                        env=dict(PATH='/usr/local/bin:/usr/bin:/bin',HOME='/nonexistent',
+                        env=dict(PATH=os.environ['PATH'],HOME='/nonexistent',
                                  DOCKER_HOST=os.environ['DOCKER_HOST'],COMPOSE_DISABLE_ENV_FILE='1',
                                  COMPOSE_PROJECT_NAME=name,COMPOSE_FILE=file.name)
                         launcher=['bash',str(HERE.parents[1]/'setup.sh'),'--']

@@ -9,7 +9,7 @@ from pathlib import Path
 def docker(*args, data=None, timeout=60):
     return subprocess.run(['docker', *args], input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=timeout, check=True,
-                          env={'PATH': '/usr/bin:/bin:/usr/local/bin', 'HOME': '/nonexistent',
+                          env={'PATH': os.environ['PATH'], 'HOME': '/nonexistent',
                                'DOCKER_HOST': os.environ['DOCKER_HOST']}).stdout.strip()
 
 

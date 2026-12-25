@@ -31,7 +31,7 @@ unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_DIRECTORY GIT_INDEX_FILE
 cd "$HOME/src"
 test -z "$(find . -type l -print -quit)"
 S=scripts/distribution
-export PATH="$HOME/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="$HOME/bin:$PATH"
 exec 3>&1 4>&2 >"$HOME/session.log" 2>&1
 safe(){
   python3 -IB - "$@" <<'PY'

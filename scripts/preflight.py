@@ -136,7 +136,10 @@ def pairing(model, live, compose, phase, files):
         if RECORD.exists() or phase == "start":
             return
     elif phase == "diagnostics":
-        # The project, reservation, CA and live inventory mounts must still match.
+        # No inventory probe for diagnostics. A packaged installation must
+        # still reject a moved UI tag, even when the database is unavailable.
+        if PACKAGED is not None:
+            verified_id("ui", "init-data")
         return
     elif RECORD.exists():
         if not inventory_exists(data, model):
