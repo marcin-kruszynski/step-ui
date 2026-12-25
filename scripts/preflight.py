@@ -135,6 +135,9 @@ def pairing(model, live, compose, phase, files):
         maintenance(model, files, "doctor")
         if RECORD.exists() or phase == "start":
             return
+    elif phase == "diagnostics":
+        # The project, reservation, CA and live inventory mounts must still match.
+        return
     elif RECORD.exists():
         if not inventory_exists(data, model):
             sys.exit(conflict)
@@ -346,15 +349,36 @@ def tls_files(model, phase, live):
     present=volume_exists(storage[1]) if storage[0]=="volume" else Path(storage[1]).is_dir()
     first=phase in ("new","preview-new") or (not saved.get("storage") and not env.get("STEP_UI_SOURCE") and
         (saved.get("mode")=="off"))
+    if phase=="switch" and (first or saved.get("mode")=="off" or not saved):
+        sys.exit("Complete a full HTTPS start before replacing the UI.")
     if not present and not first:
         sys.exit("Restore missing HTTPS storage including mode and leaf.")
     image=verified_id("ui","step-ui") if PACKAGED else ui["image"]
     run=["docker","run","--rm","--network","none","--pull","never","--read-only","--log-driver","none","--user",ui["user"]]
     previous=None
     probe=[*run,"--mount",f"type={storage[0]},source={storage[1]},target=/managed,readonly",image]
+    resume=False
     if present:
-        previous=subprocess.check_output([*run,"--mount",f"type={storage[0]},source={storage[1]},target=/managed,readonly",image,
-            "sh","-ec",'test ! -L /managed/mode; cat /managed/mode'],text=True).strip()
+        # Probe a stopped first initialization using init-tls's identity. mkdir
+        # can precede chown. Never accept this state for an existing TLS record.
+        resume = first and phase in ("start","reserve") and mode in ("auto","step-ca")
+        if resume:
+            result=subprocess.check_output([*run[:-1],"0:0",*probe[len(run):],
+                "sh","-ec", """
+                cd /managed
+                test ! -L mode
+                if test -e mode; then echo existing; exit; fi
+                entries=$(find . -mindepth 1 -maxdepth 1 -print)
+                test "$entries" = ./leaf && test ! -L leaf && test -d leaf || exit 1
+                files=$(find leaf -mindepth 1 -maxdepth 1 -print)
+                test -z "$files"
+                echo interrupted
+                """],text=True).strip()
+            if result=="interrupted":
+                present=False
+    if present:
+        previous=subprocess.check_output([*probe,"sh","-ec",
+            'test ! -L /managed/mode; cat /managed/mode'],text=True).strip()
         if previous not in ("files","step-ca") or (not saved.get("switch") and saved.get("last") and previous!=saved["last"]):
             sys.exit("Restore the saved HTTPS mode.")
         if previous=="step-ca" and not saved.get("switch"):
@@ -369,6 +393,8 @@ def tls_files(model, phase, live):
         if mode=="step-ca" and not local:
             sys.exit("Select step-ca explicitly for LAN or supply both files.")
     if mode=="files":
+        if resume and not present:
+            sys.exit("Restore the interrupted managed TLS initialization.")
         subprocess.run([*run,"--mount",f"type=bind,source={supplied[1]},target=/supplied,readonly",
             "-e","STEP_UI_TLS_HOST="+host,"-e","STEP_UI_TLS_CERT_FILE="+cert,"-e","STEP_UI_TLS_KEY_FILE="+key,
             image,"step-ui","check-tls"],check=True)

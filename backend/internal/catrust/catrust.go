@@ -82,6 +82,7 @@ func (f *Fetcher) fetch(ctx context.Context) ([]byte, error) {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 10 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // verified by fingerprint below
 	}}
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.caURL+"/root/"+f.fp, nil)
 	if err != nil {
 		return nil, err

@@ -54,11 +54,17 @@ The migration job builds each release separately. It checks the original project
 ## Jobs and isolation
 
 Pull requests, pushes to master and manual runs execute the independent
-checks on ephemeral hosted runners. Pushes to master and manual runs also
-execute all three historical jobs. Checkout v6.0.2 resolves to
+checks on ephemeral hosted runners. Pushes to master, manual runs and same-repository pull requests from
+`feat/step-ui-4-compose` into `master` also execute all three historical jobs. Checkout v6.0.2 resolves to
 `de0fac2e4500dabe0009e67214ff5f5447ce83dd`. The workflow grants read-only
-contents access and disables checkout credential persistence. No artifact
-upload, shared Actions cache, publication or write step is configured.
+contents access and disables checkout credential persistence. Historical and distribution jobs use a disposable Docker engine with the
+containerd image store for compressed layer measurements and Docker TAR export.
+Only manual runs on master and the same-repository pull request above transfer
+artifacts. The AMD64 and ARM64 jobs upload separate inputs. Stage checks both
+against the job digests, then passes the candidate and the public verification
+key to the two native jobs. Each transfer stays within one run and attempt,
+with one day of retention. Private signing keys stay on the signing runner.
+There is no shared Actions cache, repository write, release or image publication.
 
 * Server runs Go 1.27 with CGO and SQLite, `go test -race -count=1 ./...`
   and `go vet ./...`. JSON events must include the protected PFX case,

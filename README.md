@@ -23,8 +23,8 @@ Use Docker with Compose 5.8.1 (minimum tested), Python 3.10+ (python3 on Unix, p
 
 ```sh
 bash scripts/build.sh
-
-For offline use, transfer the UI image with Docker save/load. Keep the installer, scripts and Compose files together with private data and tls directories. Keep the project name fixed.
+```
+ Keep the project name fixed.
 For offline use, transfer only the UI image with Docker save/load. Keep the scripts, Compose files and private data together under one project name.
 From the project directory, start the wizard for your platform.
 

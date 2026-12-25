@@ -124,11 +124,23 @@ func TestVerifiedExport(t *testing.T) {
 	if _, err := Load(dir, manifest, inventory); err == nil {
 		t.Fatal("missing script")
 	}
-	if err := os.Symlink(manifest, file); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(dir, manifest, inventory); err == nil {
-		t.Fatal("external link")
+	for _, target := range []string{filepath.Join(t.TempDir(), "script.js"), "copy.js"} {
+		path := target
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(filepath.Dir(file), target)
+		}
+		if err := os.WriteFile(path, []byte("ok"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, file); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir, manifest, inventory); err == nil || err.Error() != "missing export file" {
+			t.Fatalf("link %q: %v", target, err)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

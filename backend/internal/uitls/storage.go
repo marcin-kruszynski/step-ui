@@ -84,6 +84,17 @@ func checkCopies(dir, backup, live, saved, host, fp, source string) error {
 	if err != nil {
 		return err
 	}
+	files := []string{"mode"}
+	if managed {
+		files = append(files, "leaf/root.crt", "leaf/site.pem")
+	}
+	for _, name := range files {
+		a, x := os.Lstat(filepath.Join(dir, name))
+		b, y := os.Lstat(filepath.Join(backup, name))
+		if x != nil || y != nil || os.SameFile(a, b) {
+			return errors.New("restore independent TLS storage files")
+		}
+	}
 	if !managed {
 		names, e := suppliedNames()
 		if e != nil {

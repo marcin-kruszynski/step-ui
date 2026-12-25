@@ -79,6 +79,14 @@ def check_source(root,p,info):
     require(verified==info,p+' build provenance')
 
 
+def db_time(value):
+    # Python 3.10 accepts exactly six fractional digits. Trivy writes Go RFC3339Nano.
+    match=re.fullmatch(r'([0-9T:-]+)(?:\.([0-9]{1,9}))?(Z|[+-]\d\d:\d\d)',value)
+    require(match,'invalid database timestamp')
+    stamp,fraction,zone=match.groups()
+    return datetime.datetime.fromisoformat(stamp+'.'+(fraction or '').ljust(6,'0')[:6]+zone.replace('Z','+00:00'))
+
+
 def evaluate(root):
     stamp=read(root/'scan-proof.json')
     require(stamp==evidence(root,stamp['db'],stamp['scanner']),'scan evidence')
@@ -86,7 +94,7 @@ def evaluate(root):
     print('Trivy 0.69.3',db,stamp['db'])
     now=datetime.datetime.now(datetime.timezone.utc)
     def date(key):
-        return datetime.datetime.fromisoformat(db[key].replace('Z','+00:00'))
+        return db_time(db[key])
     require(db['Version']==2 and date('UpdatedAt')<=now<date('NextUpdate') and
             now-date('UpdatedAt')<datetime.timedelta(hours=48),'stale DB')
     blockers=[]
@@ -144,6 +152,8 @@ def evaluate(root):
 
 
 if __name__=='__main__':
+    require(db_time('2026-01-02T03:04:05.123456789Z')==
+            datetime.datetime(2026,1,2,3,4,5,123456,tzinfo=datetime.timezone.utc),'timestamp precision')
     root=Path(sys.argv[1])
     if len(sys.argv)==4:
         save(root/'scan-proof.json',evidence(root,*sys.argv[2:]))

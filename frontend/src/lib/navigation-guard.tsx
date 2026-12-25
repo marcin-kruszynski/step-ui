@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { guardHistory, trackHistory } from './guard-history'
 
 // Pages register one message for pending downloads or unsaved settings.
 interface NavigationGuardContextValue {
@@ -13,29 +14,12 @@ const NavigationGuardContext = createContext<NavigationGuardContextValue | null>
 export function NavigationGuardProvider({ children }: { children: React.ReactNode }) {
   const [message, setMessage] = useState<string | null>(null)
   const prompt = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  const traversal = useRef<((event: PopStateEvent) => void) | null>(null)
+  useLayoutEffect(() => trackHistory(traversal), [])
+  useLayoutEffect(() => {
     const dialog = prompt.current
     if (!message || !dialog) return
-    const original = new URL(location.href)
-    const state = history.state
-    const navigation = (window as Window & { navigation?: EventTarget & { currentEntry?: { index: number } } }).navigation
-    const index = navigation?.currentEntry?.index
     let leaving = false
-    let restoring = false
-    let traverse = 0
-    let approved = false
-    const ask = () => {
-      if (!dialog.open) {
-        dialog.returnValue = 'stay'
-        dialog.showModal()
-      }
-    }
-    const decide = () => {
-      if (dialog.returnValue === 'leave') {
-        approved = true
-        history.go(traverse)
-      }
-    }
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (leaving) { leaving = false; return }
       event.preventDefault()
@@ -47,50 +31,7 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
       if (replace) location.replace(href)
       else location.assign(href)
     }
-    // Stop a cancellable same-document traversal before the router sees
-    // the destination or starts loading a different build's route data.
-    const onNavigate = (event: Event) => {
-      const { navigationType, destination } = event as Event & {
-        navigationType: string
-        destination: { sameDocument: boolean, url: string, index: number }
-      }
-      if (approved || restoring || !event.cancelable || navigationType !== 'traverse' ||
-          !destination.sameDocument || index === undefined || destination.index < 0) return
-      const target = new URL(destination.url)
-      if (target.pathname === original.pathname && target.search === original.search) return
-      event.preventDefault()
-      traverse = destination.index - index
-      ask()
-    }
-    const onHistory = (event: PopStateEvent) => {
-      if (approved) {
-        event.stopImmediatePropagation()
-        leave(location.href, true)
-        return
-      }
-      if (restoring && location.href === original.href) {
-        restoring = false
-        event.stopImmediatePropagation()
-        ask()
-        return
-      }
-      if (location.pathname === original.pathname && location.search === original.search) return
-      // Stop Next's bubble listener before it can unmount the open result.
-      event.stopImmediatePropagation()
-      // Browsers can suppress confirm() during a traversal. Restore the
-      // guarded entry first, then ask in a modal owned by this document.
-      const current = navigation?.currentEntry?.index
-      if (index !== undefined && current !== undefined && current !== index) {
-        restoring = true
-        traverse = current - index
-        history.go(-traverse)
-      } else {
-        // Older browsers cannot report the traversal direction.
-        History.prototype.pushState.call(history, state, '', original.href)
-        traverse = -1
-        ask()
-      }
-    }
+    const stopHistory = guardHistory(dialog, href => leave(href, true), traversal)
     const beforeLink = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||
@@ -101,16 +42,11 @@ export function NavigationGuardProvider({ children }: { children: React.ReactNod
       event.stopPropagation()
       if (window.confirm(message)) leave(link.href, false)
     }
-    navigation?.addEventListener('navigate', onNavigate, true)
-    dialog.addEventListener('close', decide)
-    window.addEventListener('popstate', onHistory, true)
     window.addEventListener('beforeunload', beforeUnload)
     document.addEventListener('click', beforeLink, true)
     return () => {
-      navigation?.removeEventListener('navigate', onNavigate, true)
-      dialog.removeEventListener('close', decide)
+      stopHistory()
       dialog.close()
-      window.removeEventListener('popstate', onHistory, true)
       window.removeEventListener('beforeunload', beforeUnload)
       document.removeEventListener('click', beforeLink, true)
     }
@@ -145,7 +81,7 @@ export function useNavigationGuardMessage() {
 export function useRegisterNavigationGuard(message: string | null) {
   const { setMessage } = useNavigationGuardContext()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMessage(message)
     return () => setMessage(null)
   }, [message, setMessage])

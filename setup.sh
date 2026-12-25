@@ -158,7 +158,10 @@ fi
 action=${action:-up}
 if $no_build && [[ "$action" != up && "$action" != new ]]; then usage >&2; exit 2; fi
 
-preflight
+case "$action" in
+    stop|status|logs) preflight diagnostics ;;
+    *) preflight ;;
+esac
 case "$action" in
     down|stop|pull) exec "${compose[@]}" "$action" ;;
     status) exec "${compose[@]}" ps -a ;;

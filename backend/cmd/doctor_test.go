@@ -76,7 +76,7 @@ func TestDoctorPilot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Put("sample", []string{sealed}, "fixture"); err != nil {
+	if err = s.Put("sso", map[string]string{"provider_name": "enc:team", "client_secret": sealed}, "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := d.DB.DB()
@@ -324,5 +324,61 @@ func TestWorkingCopyCommitment(t *testing.T) {
 	}
 	if id, err := sourceID(source, "3.3.0", "fixture", ""); err != nil || id != expected {
 		t.Fatal("source changed", err)
+	}
+}
+
+func TestBackupFileIndependence(t *testing.T) {
+	for _, shared := range []string{"settings.key", "db-wal", "db-shm", "db-journal", "db", "renamed"} {
+		t.Run(shared, func(t *testing.T) {
+			dir, backup := t.TempDir(), t.TempDir()
+			c := &config.Config{DBPath: filepath.Join(dir, "db")}
+			for _, root := range []string{dir, backup} {
+				for _, name := range []string{"db", "settings.key", "db-wal", "db-shm", "db-journal"} {
+					if err := os.WriteFile(filepath.Join(root, name), []byte("same"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := checkBackupAt(c, backup); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(backup, shared)
+			if shared == "renamed" {
+				target = filepath.Join(backup, "db-shm")
+				shared = "db-wal"
+			}
+			if err := os.Remove(target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(filepath.Join(dir, shared), target); err != nil {
+				t.Fatal(err)
+			}
+			if checkBackupAt(c, backup) == nil {
+				t.Fatal("shared file accepted")
+			}
+		})
+	}
+}
+
+func TestResetUsernameSelection(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		want   string
+		lookup bool
+	}{
+		{nil, "", true}, {[]string{"operator"}, "operator", true}, {[]string{""}, "", false},
+	} {
+		called := false
+		stop := errors.New("stop before prompt")
+		err := resetAdminPassword(func(q adminRequest) (adminResult, error) {
+			called = true
+			if q.Action != "find" || q.Username != tc.want {
+				t.Fatal(q.Action, q.Username)
+			}
+			return adminResult{}, stop
+		}, tc.args...)
+		if err == nil || called != tc.lookup || (called && !errors.Is(err, stop)) {
+			t.Fatalf("args=%q lookup=%v err=%v", tc.args, called, err)
+		}
 	}
 }

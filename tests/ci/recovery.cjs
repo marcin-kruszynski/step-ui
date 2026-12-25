@@ -70,14 +70,15 @@ async function run(){
   }
   if(mode==='after'){
     stage='replay'
-    const {pending,k,id,closed,issue}=JSON.parse(read('/tmp/replay'))
+    const {pending,k,id,closed,issue,count}=JSON.parse(read('/tmp/replay'))
     await ticket(pending,410)
     assert(!(await sign('issue',issue,closed)).download)
     const op=await lookup(k)
     assert.equal(op.id,id)
     assert.equal(op.state,'unknown')
     assert(!(await sign('issue',lost,k)).download)
-    assert.equal(read('/tmp/calls'),read('/tmp/accepted'))
+    assert.equal(Number(read('/tmp/calls')),count)
+    assert.equal(Number(read('/tmp/accepted')),count)
     assert(!(await request('users')).users.some(u=>u.username==='reader'))
     console.log('PASS expired ticket, closed bundle, same unresolved case, no second CA call, access removed')
     return
@@ -130,7 +131,8 @@ sys.stdout.buffer.write(z.read(next(n for n in z.namelist() if n.endswith('.p12'
   const op=await lookup(k)
   assert.equal(op.state,'unknown')
   assert.equal(Number(read('/tmp/accepted')),before+1)
-  fs.writeFileSync('/tmp/replay',JSON.stringify({pending,k,id:op.id,closed,issue}),{mode:0o600})
+  assert.equal(Number(read('/tmp/calls')),before+1)
+  fs.writeFileSync('/tmp/replay',JSON.stringify({pending,k,id:op.id,closed,issue,count:before+1}),{mode:0o600})
   console.log('PASS one accepted CA signing, response lost, case unresolved')
 }
 run().catch(e=>{console.error('FAIL',stage,/^HTTP \d+$/.test(e.message)?e.message:e.name,e.stack.match(/recovery.cjs:\d+/)?.[0]);process.exitCode=1})

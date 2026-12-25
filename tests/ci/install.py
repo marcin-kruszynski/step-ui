@@ -14,6 +14,20 @@ check_image(image, set())
 actual = docker('image','inspect','-f','{{.Id}}',image).decode()
 with project(POLICY) as (name, flags):
     labels = {'s37.owner': os.environ['owner']}
+    # Simulate interruption between mkdir and mode creation, exclusively on tmpfs.
+    for fixture in ("mkdir /managed/leaf", "mkdir /managed/leaf; touch /managed/leaf/.pending",
+                    "ln -s /tmp /managed/leaf", "mkdir /managed/leaf /managed/.issue"):
+        probe = ('run','-i','--rm',*flags,'--pull=never','--network=none','--user','0',
+                 '--read-only','--tmpfs','/managed','-e','STEP_UI_TLS_MODE=step-ca',
+                 '-e','STEP_UI_HOST=localhost','-e','STEP_UI_HTTPS_BIND=127.0.0.1:8443',
+                 image,'sh','-ec',fixture+'; sh -s 1000:1000; test "$(cat /managed/mode)" = step-ca')
+        try:
+            docker(*probe, data=Path('scripts/init-tls.sh').read_bytes())
+        except subprocess.CalledProcessError as e:
+            require(fixture!="mkdir /managed/leaf" and e.returncode==1, 'unexpected TLS refusal')
+        else:
+            require(fixture=="mkdir /managed/leaf", 'unsafe TLS resume')
+    print('PASS only empty initial TLS leaf resumed')
     ca = official_ca()
     check_image(ca, {'/home/step'})
     anchor = docker('run','-d',*flags,'--pull=never','--network=none','--user','0',

@@ -16,6 +16,8 @@ case "$STEP_UI_HTTPS_BIND" in
         esac ;;
 esac
 mode=${STEP_UI_TLS_MODE:-auto}
+test ! -L /managed/mode
+test ! -L /managed/leaf
 if [ -e /managed/mode ]; then
     previous=$(cat /managed/mode)
     case "$previous" in files|step-ca) ;; *) echo "Restore the saved TLS mode." >&2; exit 1 ;; esac
@@ -35,7 +37,15 @@ esac
 if [ "${STEP_UI_TLS_MODE:-auto}" = auto ] && [ "$mode" = step-ca ]; then
     case "$STEP_UI_HTTPS_BIND" in 127.*:*|'[::1]:'*) ;; *) echo "Choose step-ca explicitly for LAN HTTPS." >&2; exit 1 ;; esac
 fi
-if [ ! -e /managed/mode ] && [ -n "$(ls -A /managed)" ]; then echo "Restore missing TLS mode." >&2; exit 1; fi
+if [ ! -e /managed/mode ]; then
+    # A first initialization may have stopped immediately after mkdir.
+    entries=$(find /managed -mindepth 1 -maxdepth 1 -print)
+    if [ -n "$entries" ]; then
+        [ "$mode" = step-ca ] && [ "$entries" = /managed/leaf ] && [ ! -L /managed/leaf ] &&
+            [ -d /managed/leaf ] && contents=$(find /managed/leaf -mindepth 1 -maxdepth 1 -print) && [ -z "$contents" ] ||
+            { echo "Restore missing TLS mode." >&2; exit 1; }
+    fi
+fi
 if [ "$mode" = files ]; then
     if [ ! -f "$cert" ] || [ ! -s "$cert" ] || \
        [ ! -f "$key" ] || [ ! -s "$key" ]; then

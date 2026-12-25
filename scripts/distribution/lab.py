@@ -91,7 +91,7 @@ def test(kit, arch, bundled, tls, key, files=False, mode=""):
     if mode=="bundled-auto": uid,gid=12345,12346
     require(uid > 0 and gid > 0,'nonroot lab only')
     env = dict(PATH='/usr/local/bin:/usr/bin:/bin', HOME=os.environ['HOME'], TMPDIR=os.environ['HOME'],
-               DOCKER_HOST='unix:///var/run/docker.sock', COMPOSE_DISABLE_ENV_FILE='1',
+               DOCKER_HOST=os.environ['DOCKER_HOST'], COMPOSE_DISABLE_ENV_FILE='1',
                STEP_UI_UID=str(uid), STEP_UI_GID=str(gid), COMPOSE_PROJECT_NAME=name,
                BUNDLED_CA_KEY_TYPE=key,
                STEP_UI_HTTPS_PORT='8443',STEP_UI_PORT='8080', CA_URL='https://step-ca:9000', PROVISIONER_NAME='step-ui',
@@ -250,7 +250,15 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                 journal=Path.home()/(s['image']+'.iid')
                 if not journal.exists() and service=='step-ui':
                     journal=Path.home()/'peer'/journal.name
-                expected=lock[arch]['manifest'] if s['image']==official else journal.read_text()
+                if s['image']==official:
+                    image,=json.loads(docker('image','inspect','--platform','linux/'+arch,official))
+                    expected=image['Id']
+                    pin=lock[arch]
+                    require(official in image['RepoDigests'] and expected in (pin['manifest'],pin['config'])
+                            and image['Architecture']==arch and image['RootFS']['Layers']==pin['layers'],
+                            'unverified issuer image')
+                else:
+                    expected=journal.read_text()
                 selected=expected if switched and service=='step-ui' else s['image']
                 require(obj['Image']==expected and obj['Config']['Image']==selected and
                         not obj['HostConfig']['PortBindings'] and obj['HostConfig']['NetworkMode']==s['network_mode'],

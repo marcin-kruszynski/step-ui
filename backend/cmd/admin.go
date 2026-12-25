@@ -126,6 +126,9 @@ func insertAdmin(database *gorm.DB, username, hash string) error {
 func resetAdminPassword(call adminCall, username ...string) error {
 	q := adminRequest{Action: "find"}
 	if len(username) > 0 {
+		if username[0] == "" {
+			return errors.New("administrator username cannot be empty")
+		}
 		q.Username = username[0]
 	}
 	admin, err := call(q)

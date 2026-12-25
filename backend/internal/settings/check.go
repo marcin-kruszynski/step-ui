@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 )
 
 // Check reads existing documents without migrating the table or generating a key.
@@ -18,38 +17,14 @@ func Check(db *sql.DB, path string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := db.Query("SELECT value FROM app_settings")
+	rows, err := db.Query("SELECT key, value FROM app_settings")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var walk func(any) error
-	walk = func(v any) error {
-		switch t := v.(type) {
-		case string:
-			if strings.HasPrefix(t, "enc:") {
-				_, err := store.Open(t)
-				return err
-			}
-		case []any:
-			for _, item := range t {
-				if err := walk(item); err != nil {
-					return err
-				}
-			}
-		case map[string]any:
-			for _, item := range t {
-				if err := walk(item); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
 	for rows.Next() {
-		var raw string
-		var doc any
-		if rows.Scan(&raw) != nil || json.Unmarshal([]byte(raw), &doc) != nil || walk(doc) != nil {
+		var key, raw string
+		if rows.Scan(&key, &raw) != nil || !store.validDocument(key, []byte(raw)) {
 			return errors.New("invalid or unreadable protected settings")
 		}
 	}
@@ -77,6 +52,41 @@ func Check(db *sql.DB, path string) error {
 		}
 	}
 	return grants.Err()
+}
+
+// Only fields sealed by the corresponding settings writer are ciphertext.
+// Provider labels and other user text may legitimately start with "enc:".
+func (s *Store) validDocument(key string, raw []byte) bool {
+	switch key {
+	case "sso":
+		var doc struct {
+			ClientSecret string `json:"client_secret"`
+		}
+		if json.Unmarshal(raw, &doc) != nil {
+			return false
+		}
+		_, err := s.Open(doc.ClientSecret)
+		return err == nil
+	case "alerts":
+		var doc struct {
+			Destinations []struct {
+				Secrets map[string]string `json:"secrets"`
+			} `json:"destinations"`
+		}
+		if json.Unmarshal(raw, &doc) != nil {
+			return false
+		}
+		for _, dest := range doc.Destinations {
+			for _, secret := range dest.Secrets {
+				if _, err := s.Open(secret); err != nil {
+					return false
+				}
+			}
+		}
+		return true
+	default:
+		return json.Valid(raw)
+	}
 }
 
 func Verify(path, proof, expected string) bool {

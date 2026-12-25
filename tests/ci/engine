@@ -1,0 +1,11 @@
+# Sourced after clearing the environment. Never inherit client credentials
+# or a Docker endpoint. Hosted jobs explicitly pass the setup action socket.
+export DOCKER_HOST=unix:///var/run/docker.sock
+if [[ ${1:-} == --hosted ]]; then
+  [[ $2 =~ ^unix:///home/runner/work/_temp/step-ui-docker/run-[0-9a-f]{8}/docker\.sock$ ]]
+  socket=${2#unix://}
+  [[ -S $socket && $(realpath "$socket") == "$socket" ]]
+  export DOCKER_HOST=$2
+  shift 2
+  docker info --format '{{json .DriverStatus}}' | jq -e 'any(.[]; .[1]=="io.containerd.snapshotter.v1")' >/dev/null
+fi

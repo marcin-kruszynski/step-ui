@@ -68,7 +68,9 @@ if defined override if not defined files (
 )
 if defined https set "files=%files% -f docker-compose.https.yml"
 if defined bundled set "files=%files% -f docker-compose.ca.yml"
-call :preflight check || exit /b 1
+set "phase=check"
+for %%a in (stop status logs) do if /i "%action%"=="%%a" set "phase=diagnostics"
+call :preflight %phase% || exit /b 1
 if "%action%"=="up" goto up
 if "%action%"=="new" goto up
 if "%action%"=="doctor" goto maintenance

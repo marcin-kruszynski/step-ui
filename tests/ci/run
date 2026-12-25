@@ -6,6 +6,10 @@ if [[ ${1:-} != --clean ]]; then
     timeout --kill-after=90s 45m bash tests/ci/run --clean "$@"
 fi
 shift
+for path in tests tests/ci tests/ci/* .github .github/workflows .github/workflows/ci.yml; do
+  [[ ! -L $path ]] || { echo "Unsafe CI symlink" >&2; exit 1; }
+done
+source tests/ci/engine
 umask 077
 base=${4:-/var/tmp}
 [[ $base == /* && -d $base && ! -L $base ]]
@@ -13,11 +17,11 @@ work=$(mktemp -d "$base/step-ci.XXXXXXXXXXXX")
 export TMPDIR=$work
 umask 022
 trap 'rm -rf -- "$work"' EXIT
-export HOME=$work DOCKER_HOST=unix:///var/run/docker.sock
+export HOME=$work
 identity() {
   if [[ $job == fail-id ]]; then return 73; fi
   local generated
-  generated=$(python3 -c 'import secrets; print(secrets.token_hex(int(__import__("sys").argv[1])))' "$1") || return 1
+  generated=$(python3 -IB -c 'import secrets; print(secrets.token_hex(int(__import__("sys").argv[1])))' "$1") || return 1
   [[ $generated =~ ^[0-9a-f]+$ && ${#generated} == $((2*$1)) ]] || return 1
   printf '%s' "$generated"
 }
@@ -54,9 +58,6 @@ release() {
   echo "Verified $history v$1 $resolved"
   archive "$1" "$2"
 }
-for path in tests tests/ci tests/ci/* .github .github/workflows .github/workflows/ci.yml; do
-  [[ ! -L $path ]] || { echo "Unsafe CI symlink" >&2; exit 1; }
-done
 source tests/ci/tree
 snapshot "$work" > "$work/tree"
 read -r tree < "$work/tree"

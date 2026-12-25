@@ -37,11 +37,18 @@ jobs:
       matrix:
         job: [baseline, transition, migration]
     steps:
+      - name: Start a job-local containerd image store
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.1
+          runtime-basedir: ${{ runner.temp }}/step-ui-docker
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash tests/ci/run "${{ matrix.job }}"
+      - run: bash tests/ci/run --hosted "$DOCKER_HOST" "${{ matrix.job }}"
   images:
     name: UI archive and isolated issuer trial (${{ matrix.arch }})
     outputs:
@@ -58,13 +65,20 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
+      - name: Start a job-local containerd image store
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.1
+          runtime-basedir: ${{ runner.temp }}/step-ui-docker
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
       - id: seal
         run: |
           mkdir -m 700 "$RUNNER_TEMP/lab"
-          bash scripts/distribution/run "${{ matrix.arch }}" "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash scripts/distribution/run --hosted "$DOCKER_HOST" "${{ matrix.arch }}" "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "${{ matrix.arch }}=$(cat "$RUNNER_TEMP/lab/${{ matrix.arch }}.digest")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: >-
@@ -90,6 +104,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Start a job-local containerd image store
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.1
+          runtime-basedir: ${{ runner.temp }}/step-ui-docker
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
@@ -107,7 +128,7 @@ jobs:
           ARM: ${{ needs.images.outputs.arm64 }}
         run: |
           cd "$GITHUB_WORKSPACE"
-          bash scripts/distribution/run stage "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$AMD" "$ARM"
+          bash scripts/distribution/run --hosted "$DOCKER_HOST" stage "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$AMD" "$ARM"
           cd "$RUNNER_TEMP/lab"
           echo "sums=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "key=$(sha256sum trust/cosign.pub | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -132,6 +153,13 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
+      - name: Start a job-local containerd image store
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
+        with:
+          version: v29.10.1
+          runtime-basedir: ${{ runner.temp }}/step-ui-docker
+          set-host: true
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
@@ -142,7 +170,7 @@ jobs:
       - env:
           SUMS: ${{ needs.stage.outputs.sums }}
           KEY: ${{ needs.stage.outputs.key }}
-        run: bash scripts/distribution/run native "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${{ matrix.arch }}" "$SUMS" "$KEY"
+        run: bash scripts/distribution/run --hosted "$DOCKER_HOST" native "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${{ matrix.arch }}" "$SUMS" "$KEY"
   rehearsal:
     needs: [checks, history, images, stage, native]
     runs-on: ubuntu-24.04

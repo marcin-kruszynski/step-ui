@@ -47,19 +47,36 @@ LOCAL_OIDC = dict(OIDC_ISSUER_URL='http://127.0.0.1:9901', OIDC_CLIENT_ID='lab',
 def check_run(args, owned, network, anchor):
     # No host paths, inherited environments, implicit volumes or external DNS.
     require(network == 'none' or (anchor and network == 'container:'+anchor), 'unsafe network')
-    for index, option in enumerate(args):
+    index = 0
+    while index < len(args) and args[index].startswith('-'):
+        option = args[index]
+        if option in ('-d','-i'):
+            index += 1
+            continue
+        require(option in ('--mount','-v','-e','--tmpfs','--user','--entrypoint')
+                and index+1<len(args), 'unknown or incomplete Docker option')
+        value = args[index+1]
+        if option == '--tmpfs':
+            require(value in ('/tmp','/home/step'), 'unsafe tmpfs')
+        if option == '--entrypoint':
+            require(value == '/bin/bash', 'unsafe entrypoint')
+        if option == '--user':
+            require(value.replace(':','',1).isdecimal(), 'unsafe user')
         if option == '--mount':
             require(args[index+1] in {'type=volume,source='+v+',target=/app/data,volume-nocopy' for v in owned}, 'unsafe mount')
         if option == '-v':
             source, target, *mode = args[index+1].split(':')
             require(source in owned and target.startswith('/') and mode in ([], ['ro']), 'unsafe mount')
         if option == '-e':
-            key, value = args[index+1].split('=', 1)
+            require('=' in value, 'inherited environment')
+            key, value = value.split('=', 1)
             require(not key.startswith('OIDC_') or (anchor and network == 'container:'+anchor and
                     (LOCAL_OIDC.get(key) == value or (key=="OIDC_REDIRECT_URL" and value=="https://localhost:8443/api/auth/oidc/callback"))), 'unsafe login')
             if key == 'CA_URL':
                 require(value == POLICY['ca'] or (anchor and network=='container:'+anchor and
                         value=='https://localhost:9443'), 'unsafe CA')
+        index += 2
+    require(index < len(args) and args[index], 'missing image')
 
 
 def official_ca():
@@ -90,6 +107,10 @@ if __name__ == '__main__':
         with project(POLICY) as (_, flags):
             fingerprint(docker('run', *flags, '--network=none', 'node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f', 'echo', 'fake'), b'wrong')
     for args, network in [(['-v', '/:/host'], 'none'), (['-v', 'foreign:/state'], 'none'),
+                          *[([arg,'image'],'none') for arg in ('--volume=/:/x','--mount=type=bind,src=/,dst=/x',
+                                '-v/:/x','--env=CA_URL=https://remote.invalid','-eHOME','--network=host',
+                                '--privileged','--env-file=x','--pid=host','--dns=127.0.0.1')],
+                          (['-e','HOME','image'],'none'), (['--volume','/:/x','image'],'none'),
                           (['-e', 'CA_URL=https://remote.invalid'], 'none'),
                           (['-e', 'OIDC_ISSUER_URL=https://remote.invalid'], 'none'), ([], 'bridge')]:
         try:

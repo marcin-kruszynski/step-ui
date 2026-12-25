@@ -68,10 +68,17 @@ if __name__ == '__main__':
     try:
         before, after, baseline, observed = map(Path, sys.argv[1:])
         changed = compare(before, after)
+        seen = set()
         for field in ('issuer', 'access'):
             a, b = baseline / field, observed / field
-            if any(p.is_symlink() or not p.is_file() or not p.read_bytes().strip() for p in (a,b)) or a.samefile(b):
+            if any(p.is_symlink() or not p.is_file() or not p.read_bytes().strip() for p in (a,b)):
                 raise ValueError
+            for path in (a,b):
+                stat = path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                if identity in seen:
+                    raise ValueError
+                seen.add(identity)
             if a.read_bytes() != b.read_bytes():
                 changed.append(field)
     except (OSError, sqlite3.Error, ValueError):

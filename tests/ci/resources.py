@@ -10,7 +10,7 @@ def docker(*args, data=None, timeout=60):
     return subprocess.run(['docker', *args], input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=timeout, check=True,
                           env={'PATH': '/usr/bin:/bin:/usr/local/bin', 'HOME': '/nonexistent',
-                               'DOCKER_HOST': 'unix:///var/run/docker.sock'}).stdout.strip()
+                               'DOCKER_HOST': os.environ['DOCKER_HOST']}).stdout.strip()
 
 
 def owner():

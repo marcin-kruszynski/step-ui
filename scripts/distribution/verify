@@ -3,7 +3,8 @@ set -euo pipefail
 key=$(realpath "$2")
 receipt=$(realpath "$3")
 cd "$1"
-test -z "$(find . ! -type d ! -type f -print -quit)"
+unexpected=$(find . ! -type d ! -type f -print -quit)
+test -z "$unexpected"
 [[ -s ACCEPTED && -s ACCEPTED.sig ]] || { echo 'Missing signed acceptance' >&2; exit 1; }
 test ! -e BLOCKED
 openssl dgst -sha256 -verify "$receipt" -signature <(base64 -d ACCEPTED.sig) ACCEPTED
@@ -12,4 +13,6 @@ for file in SHA256SUMS ui.index; do
   openssl dgst -sha256 -verify "$key" -signature <(base64 -d "$file.sig") "$file"
 done
 sha256sum --strict -c SHA256SUMS
-diff -u <(cut -c67- SHA256SUMS) <(find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sig ! -path ./ACCEPTED ! -path ./ACCEPTED.sig | LC_ALL=C sort)
+expected=$(cut -c67- SHA256SUMS)
+actual=$(find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sig ! -path ./ACCEPTED ! -path ./ACCEPTED.sig | LC_ALL=C sort)
+diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")

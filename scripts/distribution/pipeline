@@ -7,6 +7,8 @@ if set(os.environ)-allowed or os.environ['HOME']!='/nonexistent':
     raise SystemExit('Rejected inherited environment')
 print('PASS clean outer environment, no extra variables')
 PYENV
+[[ ! -L tests && ! -L tests/ci && ! -L tests/ci/engine ]]
+source tests/ci/engine
 repo=$PWD
 export work
 work=$(realpath "$2")
@@ -142,6 +144,10 @@ case $mode in
     (
       export RUN_ID="$peer_id" HOME="$HOME/peer"
       export TMPDIR="$HOME" DOCKER_CONFIG="$HOME/.docker"
+      if [[ -d $HOME/../.docker/cli-plugins ]]; then
+        mkdir "$DOCKER_CONFIG"
+        cp -r "$HOME/../.docker/cli-plugins" "$DOCKER_CONFIG/"
+      fi
       peer="$HOME/control"
       bash "$S/build" "$a" "$peer"
       kit prepare "$peer" "$a"
@@ -215,7 +221,7 @@ for p in Path(sys.argv[1]).rglob("*"):
     if p.is_file() and any(x.encode() in p.read_bytes() for x in sys.argv[2:]):
         raise SystemExit("Local build path in "+p.name)
 PY
-    (cd "$pack"; find . -type f | LC_ALL=C sort | xargs sha256sum) >"$HOME/sums"
+    (cd "$pack"; find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$HOME/sums"
     mv "$HOME/sums" "$pack/SHA256SUMS"
     touch "$trust/finish"
     complete "$id"
@@ -224,6 +230,13 @@ PY
     if bash "$S/verify" "$pack" "$trust/cosign.pub" "$trust/cosign.pub" >"$HOME/unaccepted.log" 2>&1; then exit 1; fi
     grep -F 'Missing signed acceptance' "$HOME/unaccepted.log"
     echo 'Rejected unaccepted candidate'
+    mkdir "$pack/unreadable"
+    chmod 000 "$pack/unreadable"
+    if bash "$S/content" "$pack" "$trust/cosign.pub" >"$HOME/unreadable.log" 2>&1; then exit 1; fi
+    grep -F 'unreadable' "$HOME/unreadable.log"
+    chmod 700 "$pack/unreadable"
+    rmdir "$pack/unreadable"
+    echo 'Rejected incomplete traversal'
     cp -R "$pack" "$HOME/damaged"
     echo x >>"$HOME/damaged/amd64/install/setup.sh"
     if bash "$S/content" "$HOME/damaged" "$trust/cosign.pub" >"$HOME/damage.log" 2>&1; then exit 1; fi

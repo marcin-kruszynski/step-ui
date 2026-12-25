@@ -115,14 +115,14 @@ func schema(row *sql.Row) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(schema)))
 }
 
-func contents(dir string) ([32]byte, error) {
-	return inventoryDigest(dir, "")
-}
-
 // The source commitment always covers the original modes and numeric owners.
 // Only a private working copy uses the matching source metadata. Files there
 // belong to the unprivileged process and umask may restrict their permissions.
 func inventoryDigest(dir, original string) ([32]byte, error) {
+	return digestFiles(dir, original, nil)
+}
+
+func digestFiles(dir, original string, visit func(os.FileInfo) error) ([32]byte, error) {
 	h := sha256.New()
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -146,6 +146,11 @@ func inventoryDigest(dir, original string) ([32]byte, error) {
 		}
 		if !info.Mode().IsRegular() {
 			return errors.New("unexpected file in inventory")
+		}
+		if visit != nil {
+			if err := visit(info); err != nil {
+				return err
+			}
 		}
 		fmt.Fprintf(h, "%d ", info.Size())
 		f, err := os.Open(path)
@@ -192,13 +197,27 @@ func stamp(c *config.Config) func(*gorm.DB) error {
 }
 
 func checkBackup(c *config.Config) error {
+	return checkBackupAt(c, "/backup")
+}
+
+func checkBackupAt(c *config.Config, backup string) error {
 	dir := filepath.Dir(c.DBPath)
-	const backup = "/backup"
-	a, err := contents(dir)
-	b, e := contents(backup)
-	x, ex := os.Stat(filepath.Join(backup, filepath.Base(c.DBPath)))
-	y, ey := os.Stat(c.DBPath)
-	if err != nil || e != nil || ex != nil || ey != nil || os.SameFile(x, y) || a != b {
+	// Compare across both trees even when a shared file has a different name.
+	bySize := make(map[int64][]os.FileInfo)
+	a, err := digestFiles(dir, "", func(info os.FileInfo) error {
+		bySize[info.Size()] = append(bySize[info.Size()], info)
+		return nil
+	})
+	b, e := digestFiles(backup, "", func(info os.FileInfo) error {
+		for _, source := range bySize[info.Size()] {
+			if os.SameFile(source, info) {
+				return errors.New("shared inventory file")
+			}
+		}
+		return nil
+	})
+	db, statErr := os.Lstat(c.DBPath)
+	if err != nil || e != nil || statErr != nil || !db.Mode().IsRegular() || a != b {
 		return errors.New("mount a separate matching stopped inventory backup read-only at /backup")
 	}
 	if c.SettingsKeyFile != "" {

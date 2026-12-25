@@ -226,7 +226,7 @@ def lab(prefix, scenario):
                               '-e','SETTINGS_KEY_FILE=/login/key']
                 else:
                     extra += ['-e','BUNDLED_CA_CONNECTION=/client/connection.json']
-                if command in ('doctor','migrate'):
+                if migration and command in ('doctor','migrate'):
                     extra += ['-v', source+':/source:ro','-v', reference+':/backup:ro',
                               '-e','STEP_UI_SOURCE_ID='+source_id,
                               '-e','STEP_UI_SOURCE='+('3.1.0' if fault=='version' else scenario),
@@ -271,6 +271,12 @@ def lab(prefix, scenario):
                                '-v',login+':/login:ro','-v',managed+':/tls:ro',browser,'sh','-ec',
                                'cd /; find db client ca source backup login tls -printf "%p %m %u %g %y\\n" | sort; '
                                'find db client ca source backup login tls -type f -exec sha256sum {} + | sort'), counters()
+                def mounted_tls():
+                    if not trial_tls:
+                        return None
+                    return run('-v',trial_tls+':/trial:ro',browser,'sh','-ec',
+                               'cd /trial; find . -printf "%p %m %u %g %y %l\\n" | sort; '
+                               'find . -type f -exec sha256sum {} + | sort')
                 before=fingerprint()
                 if mode=='upgrade' and scenario==NEW:
                     # Even a regression in the launcher must stay inside the
@@ -294,7 +300,7 @@ def lab(prefix, scenario):
                         json.dump(model,file)
                         file.flush()
                         env=dict(PATH='/usr/local/bin:/usr/bin:/bin',HOME='/nonexistent',
-                                 DOCKER_HOST='unix:///var/run/docker.sock',COMPOSE_DISABLE_ENV_FILE='1',
+                                 DOCKER_HOST=os.environ['DOCKER_HOST'],COMPOSE_DISABLE_ENV_FILE='1',
                                  COMPOSE_PROJECT_NAME=name,COMPOSE_FILE=file.name)
                         launcher=['bash',str(HERE.parents[1]/'setup.sh'),'--']
                         subprocess.run([*launcher,'config','--quiet'],env=env,capture_output=True,check=True,timeout=30)
@@ -335,7 +341,9 @@ def lab(prefix, scenario):
                                  '-e','BUNDLED_CA_CONNECTION=/client/connection.json','-e','STEP_UI_TLS_DIR=/managed',
                                  '-e','STEP_UI_TLS_HOST=localhost',base+'backend','step-ui','tls-id').decode()
                     require(re.fullmatch('[a-f0-9]{64}',files_id),'source files identity')
+                    prior_tls=mounted_tls()
                     start_api('backend',command='doctor',fault='files-ok')
+                    require(prior_tls==mounted_tls(),'files doctor changed TLS')
                     require(before==fingerprint(),'files doctor changed inventory')
                     print('PASS doctor original supplied pair and independent copy',flush=True)
                     faults.extend(['files-live','files-backup','files-both','files-alias'])
@@ -348,6 +356,7 @@ def lab(prefix, scenario):
                         run('-v',trial_tls+':/t',browser,'sh','-ec',{'tls-empty':'rm -r /t/mode /t/leaf','tls-mode':'rm /t/mode',
                             'tls-pair':'echo mismatch >> /t/leaf/site.pem','tls-root':'echo mismatch >> /t/leaf/root.crt'}[fault])
                     for command in ('doctor','migrate'):
+                        prior_tls=mounted_tls()
                         try:
                             start_api('backend',command=command,fault=fault)
                         except subprocess.CalledProcessError as e:
@@ -355,6 +364,7 @@ def lab(prefix, scenario):
                         else:
                             raise RuntimeError('accepted '+fault)
                         require(before==fingerprint(),'inventory or CA changed after refusal')
+                        require(prior_tls==mounted_tls(),'mounted TLS changed after refusal')
                     if tls: trial_tls=work_tls
                     print('PASS doctor and migrate unchanged after refusal',fault,'CA delta 0 deliveries 0',flush=True)
                 if mode=='damage':
@@ -407,10 +417,18 @@ def lab(prefix, scenario):
                     raise RuntimeError('accepted missing bootstrap')
                 run('-v',blank+':/db:ro',browser,'sh','-ec','test -z "$(ls -A /db)"')
                 print('PASS incomplete bootstrap refused without inventory',flush=True)
-                bad = start_api('backend',blank,wrong)
-                require(docker('wait',bad,timeout=20)==b'1','wrong CA accepted')
-                docker('rm','-fv',bad)
-                print('PASS wrong fingerprint refused before initialization',flush=True)
+                # Probe the same stopped, initialized inventory and issuer twice.
+                run('-v',wrong+':/dst',browser,'sh','-ec',
+                    'chown 1000:1000 /dst/connection.json; chmod 400 /dst/connection.json')
+                start_api('backend',command='doctor')
+                try:
+                    start_api('backend',connection=wrong,command='doctor')
+                except subprocess.CalledProcessError as e:
+                    require(e.returncode==1 and b'cannot verify live CA root' in e.stderr,
+                            'incorrect fingerprint refusal')
+                else:
+                    raise RuntimeError('wrong CA accepted')
+                print('PASS live issuer verified, wrong fingerprint refused on same inventory',flush=True)
             # Compare the same interval on both layouts. The diagnostic
             # clock above also includes issuer setup and negative probes.
             def ready_panel(port):
@@ -653,6 +671,8 @@ with sqlite3.connect('file:/inventory/certs.db?mode=rw',uri=True) as db:
                 sealed=copy(working,'sealed')
                 def compare_return(candidate, refusal=None, missing=None, case=''):
                     observed=witness('observed-'+re.sub('[^a-z_]', '-',refusal or 'match')+(missing or '')+case,missing)
+                    if missing=='alias':
+                        run('-v',observed+':/now',browser,'ln','-f','/now/issuer','/now/access')
                     try:
                         run('-i','-v',saved[2]+':/before:ro','-v',candidate[2]+':/after:ro',
                             '-v',baseline+':/base:ro','-v',observed+':/now:ro',
@@ -678,7 +698,7 @@ with sqlite3.connect('file:/inventory/certs.db?mode=rw',uri=True) as db:
                     require(not refusal and not missing,'unsafe return permitted')
                     print('PASS matching return comparison')
                 compare_return(sealed)
-                for field in ('issuer','access'):
+                for field in ('issuer','access','alias'):
                     compare_return(sealed,missing=field)
                 login=clone(saved_login,'restored-config')
                 restored_tls=clone(saved_tls,'restored-tls')

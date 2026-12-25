@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+import runpy
 import sys
 import os
 from pathlib import Path
@@ -112,6 +113,39 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.invoke("--no-build", code=1), [["compose", "version"]])
         self.assertFalse((self.root / "data").exists())
         self.assertFalse(list(self.root.glob(".step-ui-inventory*")))
+
+    def test_first_https_needs_full_start_before_switch(self):
+        check = runpy.run_path(str(ROOT / 'scripts/preflight.py'))['tls_files']
+        record = self.root / '.step-ui-transport'
+        record.write_text(json.dumps(dict(project='test',mode='off')))
+        check.__globals__['TLS_RECORD'] = record
+        bind = '127.0.0.1:8443'
+        volumes = [dict(type='bind', source=str(self.root / name), target='/'+name, read_only=True)
+                   for name in ('supplied','managed')]
+        ui = dict(environment=dict(STEP_UI_TLS_MODE='step-ca', STEP_UI_TLS_DIR='/managed',
+                                   PORT='8443', STEP_UI_TLS_HOST='localhost', STEP_UI_PUBLISHED_HTTPS=bind),
+                  volumes=volumes, user='1000:1000', image='test')
+        init = dict(environment=dict(STEP_UI_TLS_MODE='step-ca', STEP_UI_HOST='localhost',
+                                     STEP_UI_HTTPS_BIND=bind), volumes=volumes)
+        model = dict(name='test', services={'step-ui':ui, 'init-tls':init})
+        with self.assertRaisesRegex(SystemExit, 'full HTTPS start'):
+            check(model,'switch',set())
+        self.assertTrue(check(model,'reserve',set()))
+        self.assertFalse((self.root / 'managed').exists())
+        self.assertEqual(json.loads(record.read_text()),dict(project='test',mode='off'))
+
+    def test_missing_inventory_allows_only_matching_diagnostics(self):
+        (self.root / ".env").touch()
+        self.invoke("--no-build","new")
+        (self.root / "data/certs.db").unlink()
+        for action in ("stop","status","logs"):
+            self.assertEqual(len(self.invoke(action)), 1)
+            self.env["SOURCE"] = "replacement"
+            self.assertEqual(self.invoke(action,code=1), [])
+            del self.env["SOURCE"]
+        for action in ("up","admin","down"):
+            self.assertEqual(self.invoke(action,code=1), [])
+        self.assertFalse((self.root / "data/certs.db").exists())
 
     def test_down_does_not_forget_inventory(self):
         (self.root / ".env").touch()
