@@ -24,7 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"step-ca-webui/internal/catrust"
+	"step-ca-webui/internal/settings"
 	"step-ca-webui/internal/step"
 )
 
@@ -160,18 +163,24 @@ func TestRefusalMarkerWithoutSpentConsentStops(t *testing.T) {
 }
 
 // testCA is the authority the delivered client reaches through the step CLI.
-// It serves the pinned root, counts every signing request and issues a fresh
-// leaf for each accepted one. Nothing here touches a real authority.
+// Its limit never changes: a request for a longer validity is refused every
+// time, the CA default is always accepted, and it counts signing requests,
+// refusals and issued certificates separately. It can also interrupt a start
+// the way a killed panel does. Nothing here touches a real authority.
 type testCA struct {
 	url, fp string
 	key     *ecdsa.PrivateKey
 	cert    *x509.Certificate
+	limit   time.Duration
 
-	mu       sync.Mutex
-	requests int
-	issued   int
-	refusals int
-	serial   int64
+	mu        sync.Mutex
+	requests  int
+	refusals  int
+	issued    int
+	serial    int64
+	interrupt func()
+	mode      string
+	armed     string
 }
 
 func newTestCA(t *testing.T) *testCA {
@@ -192,9 +201,18 @@ func newTestCA(t *testing.T) *testCA {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(der)
-	ca := &testCA{fp: hex.EncodeToString(sum[:]), key: key, cert: cert, serial: 1}
+	ca := &testCA{fp: hex.EncodeToString(sum[:]), key: key, cert: cert, limit: 24 * time.Hour, serial: 1}
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if interrupt, armed := ca.take("cli"); r.Header.Get(testCAShimHeader) != "" && armed {
+			// The panel dies while it prepares the next request. No answer
+			// reaches the client, exactly as with a killed process.
+			if interrupt != nil {
+				interrupt()
+			}
+			waitForClient(r)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/root/"+ca.fp:
 			_ = json.NewEncoder(w).Encode(map[string]string{"ca": string(root)})
@@ -207,6 +225,24 @@ func newTestCA(t *testing.T) *testCA {
 	t.Cleanup(server.Close)
 	ca.url = server.URL
 	return ca
+}
+
+// take consumes an armed interruption of the given kind.
+func (ca *testCA) take(kind string) (func(), bool) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	if ca.armed != kind {
+		return nil, false
+	}
+	ca.armed = ""
+	return ca.interrupt, true
+}
+
+func waitForClient(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(30 * time.Second):
+	}
 }
 
 // sign counts the request before it decides, so a refusal is observed too.
@@ -222,20 +258,31 @@ func (ca *testCA) sign(w http.ResponseWriter, r *http.Request) {
 	}
 	ca.mu.Lock()
 	ca.requests++
-	refused := ca.refusals > 0
-	if refused {
-		ca.refusals--
-	}
 	ca.mu.Unlock()
-	if refused {
+	if interrupt, armed := ca.take("sign"); armed {
+		// The result stays unknown: this request was never answered.
+		if interrupt != nil {
+			interrupt()
+		}
+		waitForClient(r)
+		return
+	}
+	requested, err := time.ParseDuration(request.NotAfter)
+	if err == nil && requested > ca.limit {
+		ca.mu.Lock()
+		ca.refusals++
+		if ca.mode != "" {
+			ca.armed, ca.mode = ca.mode, ""
+		}
+		ca.mu.Unlock()
 		// A definite refusal: the authority signed nothing for this request.
 		http.Error(w, "The request was forbidden by the certificate authority: requested duration of "+
-			request.NotAfter+" is more than the authorized maximum certificate duration of 1h0m0s.",
+			request.NotAfter+" is more than the authorized maximum certificate duration of "+ca.limit.String()+".",
 			http.StatusForbidden)
 		return
 	}
-	notAfter := 24 * time.Hour
-	if requested, err := time.ParseDuration(request.NotAfter); err == nil && requested > 0 {
+	notAfter := ca.limit
+	if err == nil && requested > 0 {
 		notAfter = requested
 	}
 	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -270,20 +317,49 @@ func (ca *testCA) sign(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// refuseOnce makes the next signing request a definite refusal.
-func (ca *testCA) refuseOnce() {
+// interruptAfterRefusal arms the interruption that follows the next definite
+// refusal: "cli" kills the panel while it prepares the following request,
+// "sign" kills it while the following signing request is in flight.
+func (ca *testCA) interruptAfterRefusal(kind string, interrupt func()) {
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
-	ca.refusals = 1
+	ca.mode, ca.interrupt = kind, interrupt
 }
 
-func (ca *testCA) counts() (requests, issued int) {
+// disarm drops an interruption the finished start never reached.
+func (ca *testCA) disarm() {
 	ca.mu.Lock()
 	defer ca.mu.Unlock()
-	return ca.requests, ca.issued
+	ca.armed, ca.mode = "", ""
+}
+
+func (ca *testCA) counts() (requests, refusals, issued int) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	return ca.requests, ca.refusals, ca.issued
+}
+
+// seedValidity stores the validity preference an operator saved, above the
+// limit of the test authority.
+func seedValidity(t *testing.T, days int) *settings.Store {
+	t.Helper()
+	dir := t.TempDir()
+	database, err := gorm.Open(sqlite.Open(filepath.Join(dir, "certs.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := settings.Open(database, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(settingsKey, validityPolicy{Days: days, ChangedAt: time.Now().UTC()}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
 
 const testCAShim = "STEP_UI_TEST_CA_SHIM"
+const testCAShimHeader = "X-Test-Step-Cli"
 
 // shimClient never consults a proxy for the loopback test authority.
 var shimClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}}
@@ -321,9 +397,20 @@ func runTestCAShim(args []string) int {
 		}
 		return ""
 	}
+	call := func(method, url string, body io.Reader) (*http.Response, error) {
+		request, err := http.NewRequest(method, url, body)
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set(testCAShimHeader, "1")
+		if body != nil {
+			request.Header.Set("Content-Type", "application/json")
+		}
+		return shimClient.Do(request)
+	}
 	switch args[1] {
 	case "root":
-		resp, err := shimClient.Get(option("--ca-url") + "/root/" + option("--fingerprint"))
+		resp, err := call(http.MethodGet, option("--ca-url")+"/root/"+option("--fingerprint"), nil)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -348,7 +435,7 @@ func runTestCAShim(args []string) int {
 		if err != nil {
 			return 1
 		}
-		resp, err := shimClient.Post(option("--ca-url")+"/1.0/sign", "application/json", bytes.NewReader(payload))
+		resp, err := call(http.MethodPost, option("--ca-url")+"/1.0/sign", bytes.NewReader(payload))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -391,9 +478,10 @@ func installStepShim(t *testing.T) {
 	t.Setenv(testCAShim, self)
 }
 
-// The refused switch resumes and signs exactly once. The test authority
-// counts every signing request, so a start that never reaches a signature can
-// no longer satisfy this test.
+// The refused switch resumes and signs exactly once. The authority keeps a
+// constant limit, so the saved validity is refused every time and only the CA
+// default is accepted. The start is interrupted after the definite refusal and
+// before the first successful signature, exactly as a killed panel.
 func TestStartResumesRefusedSwitch(t *testing.T) {
 	const host = "ui.example.test"
 	installStepShim(t)
@@ -401,59 +489,102 @@ func TestStartResumesRefusedSwitch(t *testing.T) {
 	trust := catrust.New(ca.url, ca.fp)
 	dir := firstSwitch(t)
 	leaf := filepath.Join(dir, "leaf", "site.pem")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	store := seedValidity(t, 3650)
 	client := step.NewStepClient(ca.url, ca.fp, "step-ui", "synthetic-provisioner-password")
-	client.MaxDuration = 24 * time.Hour
 
-	// A definite refusal stops the start: exactly one request reached the
-	// authority, nothing was signed, the reservation became a marker and the
-	// one-time consent went back for the operator's next attempt.
-	ca.refuseOnce()
-	if _, err := Start(ctx, dir, host, client, trust, nil); err == nil || err.Error() == uncertain {
-		requests, issued := ca.counts()
-		t.Fatalf("a definite refusal did not stop the start (%v): %d requests, %d certificates", err, requests, issued)
-	} else {
-		var denied *step.ValidityError
-		if !errors.As(err, &denied) {
-			t.Fatalf("the refusal was not definite: %v", err)
-		}
+	// A killed start: the definite refusal settled the reservation and gave
+	// the one-time consent back, and nothing was signed.
+	killed, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ca.interruptAfterRefusal("cli", cancel)
+	if _, err := Start(killed, dir, host, client, trust, store); err == nil || err.Error() == uncertain {
+		t.Fatalf("an interrupted refused switch did not stop the start: %v", err)
 	}
-	if requests, issued := ca.counts(); requests != 1 || issued != 0 {
-		t.Fatalf("a definite refusal reached the authority %d times and signed %d", requests, issued)
+	ca.disarm()
+	requests, refusals, issued := ca.counts()
+	if issued != 0 || refusals != 1 {
+		t.Fatalf("after the interrupted refusal: %d requests, %d refusals, %d signatures", requests, refusals, issued)
 	}
 	if exists(t, leaf+".pending") || !exists(t, leaf+".denied") || !readyLink(dir) {
-		t.Fatal("a definite refusal left an unresolved reservation or a spent consent")
+		t.Fatal("the interruption left an unresolved reservation or a spent consent")
 	}
-	t.Logf("definite refusal: 1 request, 0 signatures, marker kept, consent restored")
+	t.Logf("interrupted after the definite refusal: %d requests, %d refusals, %d signatures", requests, refusals, issued)
 
-	// The restart resumes the refused switch and signs exactly once.
-	manager, err := Start(ctx, dir, host, client, trust, nil)
+	// A real restart completes the refused switch with exactly one signature.
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	manager, err := Start(ctx, dir, host, client, trust, store)
 	if err != nil {
-		t.Fatalf("the resumed switch did not sign: %v", err)
+		t.Fatalf("the resumed switch did not complete: %v", err)
 	}
-	if requests, issued := ca.counts(); requests != 2 || issued != 1 {
-		t.Fatalf("the resumed switch reached the authority %d times and signed %d", requests, issued)
+	requests, refusals, issued = ca.counts()
+	if issued != 1 {
+		t.Fatalf("the resumed switch signed %d certificates: %d requests, %d refusals", issued, requests, refusals)
 	}
 	if exists(t, leaf+".pending") || exists(t, leaf+".denied") || !exists(t, leaf) {
 		t.Fatal("the resumed switch did not publish a settled certificate")
 	}
-	t.Logf("resumed start after the definite refusal: exactly 1 signature")
+	t.Logf("resumed after the interruption: %d requests, %d refusals, %d signatures", requests, refusals, issued)
 
-	// A further restart must not add a second signature.
-	restarted, err := Start(ctx, dir, host, client, trust, nil)
+	// A further restart issues nothing.
+	restarted, err := Start(ctx, dir, host, client, trust, store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Give an unexpected renewal loop the second it needs to sign again.
 	time.Sleep(1500 * time.Millisecond)
-	if requests, issued := ca.counts(); requests != 2 || issued != 1 {
-		t.Fatalf("a restart signed again: %d requests, %d certificates", requests, issued)
+	requests, refusals, issued = ca.counts()
+	if issued != 1 {
+		t.Fatalf("a restart issued again: %d requests, %d refusals, %d signatures", requests, refusals, issued)
 	}
-	t.Logf("restart: still exactly 1 signature")
-	cancel()
+	t.Logf("further restart: %d requests, %d refusals, %d signatures", requests, refusals, issued)
+	stop()
 	manager.Wait()
 	restarted.Wait()
+}
+
+// An unknown signing result still stops the start without a retry, and a
+// restart must not reach the authority again.
+func TestUnknownSigningResultStopsWithoutRetry(t *testing.T) {
+	const host = "ui.example.test"
+	installStepShim(t)
+	ca := newTestCA(t)
+	trust := catrust.New(ca.url, ca.fp)
+	dir := firstSwitch(t)
+	leaf := filepath.Join(dir, "leaf", "site.pem")
+	store := seedValidity(t, 3650)
+	client := step.NewStepClient(ca.url, ca.fp, "step-ui", "synthetic-provisioner-password")
+
+	// The panel dies while the authority handles the request that follows the
+	// definite refusal: the result stays unknown and the reservation stays.
+	killed, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ca.interruptAfterRefusal("sign", cancel)
+	_, err := Start(killed, dir, host, client, trust, store)
+	ca.disarm()
+	if !exists(t, leaf+".pending") {
+		t.Fatalf("the request that follows a definite refusal never reached the authority: %v", err)
+	}
+	if err == nil || err.Error() != uncertain {
+		t.Fatalf("an unknown signing result did not stop the start: %v", err)
+	}
+	beforeRequests, beforeRefusals, beforeIssued := ca.counts()
+	if beforeIssued != 0 {
+		t.Fatalf("an unknown signing result signed %d certificates", beforeIssued)
+	}
+
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	if _, err := Start(ctx, dir, host, client, trust, store); err == nil || err.Error() != uncertain {
+		t.Fatalf("an unresolved reservation was retried: %v", err)
+	}
+	requests, refusals, issued := ca.counts()
+	if requests != beforeRequests || refusals != beforeRefusals || issued != beforeIssued {
+		t.Fatalf("a retry reached the authority: %d/%d/%d before, %d/%d/%d after",
+			beforeRequests, beforeRefusals, beforeIssued, requests, refusals, issued)
+	}
+	t.Logf("unknown result: %d requests, %d refusals, %d signatures before and after the refused restart",
+		requests, refusals, issued)
 }
 
 // A confirmed publication retires the refusal marker.

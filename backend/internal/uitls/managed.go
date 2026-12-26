@@ -283,17 +283,13 @@ func (m *Manager) replace(ctx context.Context) error {
 	m.mu.Lock()
 	policy := m.policy
 	allowFallback := m.leaf == nil || !time.Now().Before(renewalDue(m.leaf))
-	// This start still owns the one-time switch consent. A definite refusal
-	// gives that consent back for the operator's next attempt, so this start
-	// must not spend it again on a second request of its own.
-	ownsConsent := m.switchReady
 	m.mu.Unlock()
 
 	days := m.effectiveDays(policy.Days)
 	data, leaf, err := m.issueVerified(ctx, days)
 	var preferenceError error
 	var denied *step.ValidityError
-	if days > 0 && allowFallback && !ownsConsent && ctx.Err() == nil && errors.As(err, &denied) {
+	if days > 0 && allowFallback && ctx.Err() == nil && errors.As(err, &denied) {
 		// Keep the panel reachable if the CA no longer accepts the configured validity.
 		preferenceError = err
 		data, leaf, err = m.issueVerified(ctx, 0)

@@ -1,5 +1,6 @@
 """Check the platform handoff inventory against the installers the kit delivers."""
 
+import hashlib
 import json
 import os
 import re
@@ -134,8 +135,12 @@ def references(root):
     for folder, _, _ in kit.INSTALLERS:
         delivered = root / folder
         manifest = json.loads((delivered / "files.json").read_text())["files"]
-        if "docs/operations.md" not in manifest:
-            raise SystemExit(folder + " does not authenticate docs/operations.md")
+        instructions = delivered / "docs/operations.md"
+        if "docs/operations.md" not in manifest or not instructions.is_file():
+            raise SystemExit(folder + " does not deliver docs/operations.md")
+        digest = hashlib.sha256(instructions.read_bytes()).hexdigest()
+        if manifest["docs/operations.md"] != digest:
+            raise SystemExit(folder + " authenticates a different docs/operations.md")
         for base, name, anchor, required in references_of(delivered):
             target = base / name
             inside = target.is_file() and delivered.resolve() in target.resolve().parents
@@ -158,6 +163,13 @@ def escrow(root):
         section = instructions.read_text().split("## Root key escrow", 1)[1].split("\n## ", 1)[0]
         if "docker compose exec" in section or "/state:ro" not in section or "/escrow:ro" not in section:
             raise SystemExit("escrow verification still needs a running CA")
+        # A pipe would report success even when a read fails.
+        for line in section.splitlines():
+            if "step crypto key public" in line and line.rstrip().endswith("|"):
+                raise SystemExit("a key read is piped and masks its own failure")
+        reads = section.count("step crypto key public")
+        if section.count("test -s") < reads:
+            raise SystemExit("not every key read is checked for a non-empty result")
         migration = section.split("**Older installations.**", 1)[1]
         blocks = re.findall(r"^[ \t]*```sh\n(.*?)^[ \t]*```", migration, re.S | re.M)
         verified = [index for index, block in enumerate(blocks)
@@ -169,13 +181,19 @@ def escrow(root):
             raise SystemExit("migration deletes the original before the offline verification")
         if "ls -A /escrow" not in blocks[0]:
             raise SystemExit("migration does not require an empty destination volume")
+        if "--out" not in blocks[0] or "change-pass" not in blocks[0]:
+            raise SystemExit("migration does not write the escrow copy without a terminal")
         if not any("tar " in block and "step crypto key public" in block for block in blocks[:first]):
             raise SystemExit("migration removes without a verified separate backup")
+        for name in ("/state/pki/secrets/root_ca_key", "/escrow/root_ca_key",
+                     "/tmp/restored/root_ca_key", "/state/pki/certs/root_ca.crt"):
+            if name not in blocks[first]:
+                raise SystemExit("migration does not compare " + name)
         removal = [block for block in blocks if DELETE_KEY.search(block)]
         if len(removal) != 1 or blocks.index(removal[0]) != len(blocks) - 1:
             raise SystemExit("the original must be removed once, in the last step")
-        if "cmp -s" not in removal[0] or "/escrow:ro" not in removal[0]:
-            raise SystemExit("the removal is not guarded by the escrow comparison")
+        if "cmp -s" not in removal[0] or "/escrow:ro" not in removal[0] or "/backup:ro" not in removal[0]:
+            raise SystemExit("the removal is not guarded by the escrow and the verified backup")
         for name in ("docs/START-PL.md", "docs/migration.md", "scripts/init-step-ca.sh"):
             path = delivered / name
             if path.is_file() and DELETE_KEY.search(path.read_text()):
