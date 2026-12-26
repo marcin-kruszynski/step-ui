@@ -35,6 +35,14 @@ elif suite == 'panel':
         sys.exit('Node coverage failure')
     print('PASS Node', counts['tests'], 'skip 0')
 else:
+    expected = {'config': {'compose'},
+                'installers': {'launcher', 'wizard', 'transfer', 'preflight'}}.get(suite, set())
+    seen = set()
     for line in sys.stdin:
-        if re.fullmatch(r'PASS (compose|wizard|launcher) [1-9]\d* skip 0\n', line):
+        found = re.fullmatch(r'PASS (compose|launcher|wizard|transfer|preflight) ([1-9]\d*) skip 0\n', line)
+        if found:
+            seen.add(found.group(1))
             print(line.strip())
+    missing = expected - seen
+    if missing:
+        sys.exit('Missing required suite ' + ' '.join(sorted(missing)))

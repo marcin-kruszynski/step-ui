@@ -54,13 +54,16 @@ docker run --rm --network none --user 0 \
   sh -ec 'cd /escrow && tar -cf /backup/root-key.tar root_ca_key root_ca_key-password'
 ```
 
-**Verification.** The escrowed key must belong to the published root. Both
-commands print only a digest of public material:
+**Verification.** The escrowed key must belong to the published root. The
+check is offline: with the stack stopped it reads both volumes read-only in a
+helper container, needs no running CA and prints only digests of public
+material. Both digests must be identical.
 
 ```sh
-docker run --rm --network none --user 0 -v <project>_ca-root-key:/escrow:ro <pinned-ca-image> \
-  sh -ec 'step crypto key public /escrow/root_ca_key --password-file /escrow/root_ca_key-password | sha256sum'
-docker compose exec step-ca step crypto key public /home/step/pki/certs/root_ca.crt | sha256sum
+docker run --rm --network none --user 0 \
+  -v <project>_ca-root-key:/escrow:ro -v <project>_ca-state:/state:ro <pinned-ca-image> \
+  sh -ec 'step crypto key public /escrow/root_ca_key --password-file /escrow/root_ca_key-password | sha256sum
+          step crypto key public /state/pki/certs/root_ca.crt | sha256sum'
 ```
 
 **Recovery.** Restore the escrow volume from that separate backup before
@@ -74,23 +77,72 @@ the fingerprint before starting again. Never copy the root key back into
 `ca-state`.
 
 **Older installations.** A state that still holds `secrets/root_ca_key` stops
-the start and stays unchanged. Move it deliberately:
+the start and stays unchanged. Move it deliberately, with the stack stopped.
+Removing the original is admissible only after every step below succeeded: an
+empty destination volume, a verified separate backup, and an offline read of
+both volumes that shows identical public keys. Never delete the original after
+a failed copy or a failed password change.
 
-```sh
-docker run --rm --network none --user 0 \
-  -v <project>_ca-state:/state:ro -v <project>_ca-root-key:/escrow <pinned-ca-image> sh -ec '
-    cp /state/pki/secrets/root_ca_key /escrow/root_ca_key
-    step crypto rand 64 --format hex > /escrow/root_ca_key-password
-    chmod 0400 /escrow/root_ca_key /escrow/root_ca_key-password
-    step crypto change-pass /escrow/root_ca_key \
-      --password-file /state/pki/secrets/ca-password \
-      --new-password-file /escrow/root_ca_key-password'
-docker run --rm --network none --user 0 -v <project>_ca-state:/state <pinned-ca-image> \
-  rm /state/pki/secrets/root_ca_key
-```
+1. Keep the original in place and move a copy into an **empty** escrow volume
+   with its own password. The command refuses an escrow that already holds
+   material:
 
-Verify the digests above, then start the stack. The intermediate issuer keeps
-its own password in `ca-state` and is not affected.
+   ```sh
+   docker run --rm --network none --user 0 \
+     -v <project>_ca-state:/state:ro -v <project>_ca-root-key:/escrow <pinned-ca-image> sh -ec '
+       test -z "$(ls -A /escrow)" || { echo "Escrow volume is not empty" >&2; exit 1; }
+       cp /state/pki/secrets/root_ca_key /escrow/root_ca_key
+       step crypto rand 64 --format hex > /escrow/root_ca_key-password
+       chmod 0400 /escrow/root_ca_key /escrow/root_ca_key-password
+       step crypto change-pass /escrow/root_ca_key \
+         --password-file /state/pki/secrets/ca-password \
+         --new-password-file /escrow/root_ca_key-password'
+   ```
+
+2. Back the new escrow up separately, as described under **Separate
+   protection**, and verify that backup before continuing. The restored copy
+   must open with the escrowed password and print the escrow's digest:
+
+   ```sh
+   docker run --rm --network none --user 0 -v "$PWD/escrow:/backup:ro" <pinned-ca-image> sh -ec '
+     mkdir /tmp/restored && tar -C /tmp/restored -xf /backup/root-key.tar
+     step crypto key public /tmp/restored/root_ca_key \
+       --password-file /tmp/restored/root_ca_key-password | sha256sum'
+   ```
+
+3. Verify both keys offline. The read of **both volumes is read-only**, it must
+   succeed, and the public parts of both keys must be identical:
+
+   ```sh
+   docker run --rm --network none --user 0 \
+     -v <project>_ca-state:/state:ro -v <project>_ca-root-key:/escrow:ro <pinned-ca-image> sh -ec '
+       step crypto key public /state/pki/secrets/root_ca_key \
+         --password-file /state/pki/secrets/ca-password > /tmp/state.pub
+       step crypto key public /escrow/root_ca_key \
+         --password-file /escrow/root_ca_key-password > /tmp/escrow.pub
+       cmp -s /tmp/state.pub /tmp/escrow.pub || { echo "Escrow does not match the state key" >&2; exit 1; }
+       sha256sum /tmp/state.pub /tmp/escrow.pub'
+   ```
+
+4. Only after steps 1 to 3 succeeded, remove the original. The same command
+   repeats the read-only escrow checks and refuses to delete anything when the
+   escrow is incomplete, unreadable or does not match:
+
+   ```sh
+   docker run --rm --network none --user 0 \
+     -v <project>_ca-state:/state -v <project>_ca-root-key:/escrow:ro <pinned-ca-image> sh -ec '
+       test -s /escrow/root_ca_key && test -s /escrow/root_ca_key-password ||
+         { echo "Escrow is incomplete" >&2; exit 1; }
+       step crypto key public /state/pki/secrets/root_ca_key \
+         --password-file /state/pki/secrets/ca-password > /tmp/state.pub
+       step crypto key public /escrow/root_ca_key \
+         --password-file /escrow/root_ca_key-password > /tmp/escrow.pub
+       cmp -s /tmp/state.pub /tmp/escrow.pub || { echo "Escrow does not match the state key" >&2; exit 1; }
+       rm /state/pki/secrets/root_ca_key'
+   ```
+
+Then start the stack. The intermediate issuer keeps its own password in
+`ca-state` and is not affected.
 
 ## Recover an administrator account
 

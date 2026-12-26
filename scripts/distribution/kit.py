@@ -47,7 +47,7 @@ INSTALLERS=(('install','ui',False),('fixture','previous',False),('install-ca','u
 BASE_FILES=('VERSION','example.env','setup.sh','setup.bat','docker-compose.yml',
             'docker-compose.https.yml','docker-compose.provisioner.example.yml',
             'scripts/preflight.py','scripts/switch-ui.py','scripts/configure.py',
-            'scripts/init-tls.sh','scripts/check-return.py','docs/START-PL.md','docs/distribution.md','docs/migration.md','docs/signing-operations.md')
+            'scripts/init-tls.sh','scripts/check-return.py','docs/START-PL.md','docs/distribution.md','docs/migration.md','docs/operations.md','docs/signing-operations.md')
 
 CA_FILES=('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json')
 

@@ -101,6 +101,35 @@ def packaged_choice(kit):
                       env=dict(PATH=os.environ['PATH']))
         require(result.returncode and 'Delivered package file changed: docker-compose.ca.yml' in result.stderr,
                 'changed delivered Compose file accepted')
+    # One isolated attempt of the unchanged delivered directory. Its own
+    # packaged preflight authenticates files.json, renders the delivered
+    # Compose files and verifies the packaged image, so a broken delivered
+    # installer cannot pass unnoticed. The attempt only reads: an unused
+    # project name, no reservation and nothing left behind.
+    with tempfile.TemporaryDirectory() as work:
+        isolated=Path(work)/'install-ca'
+        shutil.copytree(ca,isolated)
+        delivered=sorted(p.relative_to(ca).as_posix() for p in ca.rglob('*'))
+        require(delivered==sorted(p.relative_to(isolated).as_posix() for p in isolated.rglob('*')) and
+                all((isolated/name).read_bytes()==(ca/name).read_bytes() for name in delivered if (ca/name).is_file()),
+                'isolated attempt is not the unchanged delivered choice')
+        require('FILES_HASH = None' not in (isolated/'scripts/preflight.py').read_text(),
+                'delivered choice does not authenticate files.json')
+        project='s40'+secrets.token_hex(10)
+        env=dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], TMPDIR=work,
+                 COMPOSE_DISABLE_ENV_FILE='1', COMPOSE_PROJECT_NAME=project)
+        if os.environ.get('DOCKER_HOST'):
+            env['DOCKER_HOST']=os.environ['DOCKER_HOST']
+        def owned():
+            return [sp.run(['docker',kind,'ls','-aq' if kind=='container' else '-q',
+                            '--filter','label=com.docker.compose.project='+project],
+                           capture_output=True,text=True,env=env).stdout.split()
+                    for kind in ('container','volume','network')]
+        require(not any(owned()),'isolated attempt collided with an existing project')
+        result=sp.run(['bash','setup.sh','--with-ca','status'],cwd=isolated,env=env,capture_output=True,text=True,timeout=300)
+        require(result.returncode==0,'delivered CA choice refused its own package: '+result.stderr.strip()[-200:])
+        require(not any(owned()),'isolated attempt created resources')
+    print('PASS unchanged delivered CA choice accepted by its own packaged preflight',flush=True)
     print('PASS packaged CA choice authenticates delivered files and refuses a changed one',flush=True)
 
 

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -86,7 +87,103 @@ def record(root):
         raise SystemExit("transfer record changed between seal and verify")
 
 
-SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record)
+DOC_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+DELIVERED = ("setup.sh", "setup.bat", "docker-compose.yml", "docker-compose.https.yml",
+             "docker-compose.ca.yml", "docker-compose.provisioner.example.yml",
+             "scripts/preflight.py", "scripts/switch-ui.py", "scripts/configure.py",
+             "scripts/init-tls.sh", "scripts/init-step-ca.sh", "scripts/check-return.py")
+DELETE = re.compile(r"(?m)^\s*rm\s")
+DELETE_KEY = re.compile(r"(?m)^\s*rm\s+[^\n]*root_ca_key")
+
+
+def references_of(folder):
+    """Every file a delivered package points at, with the anchor it names.
+
+    The start instruction and the delivered scripts must find every file they
+    name. A shipped document may also point at documentation the package does
+    not carry; such a target only has to resolve when it is inside the package.
+    """
+    found = []
+    for doc in sorted((folder / "docs").glob("*.md")):
+        required = doc.name == "START-PL.md"
+        for target in DOC_LINK.findall(doc.read_text()):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            name, _, anchor = target.partition("#")
+            found.append((doc.parent, name, anchor, required))
+    for script in DELIVERED:
+        path = folder / script
+        if path.is_file():
+            for name in re.findall(r"docs/[A-Za-z0-9._-]+\.md", path.read_text()):
+                found.append((folder, name, "", True))
+    return found
+
+
+def anchors(path):
+    found = set()
+    for line in path.read_text().splitlines():
+        if line.startswith("#"):
+            text = re.sub(r"[^\w\s-]", "", line.lstrip("#").strip().lower())
+            found.add(re.sub(r"\s+", "-", text))
+    return found
+
+
+def references(root):
+    """Every package carries the files its own instructions and scripts name."""
+    kit, _ = package(root)
+    for folder, _, _ in kit.INSTALLERS:
+        delivered = root / folder
+        manifest = json.loads((delivered / "files.json").read_text())["files"]
+        if "docs/operations.md" not in manifest:
+            raise SystemExit(folder + " does not authenticate docs/operations.md")
+        for base, name, anchor, required in references_of(delivered):
+            target = base / name
+            inside = target.is_file() and delivered.resolve() in target.resolve().parents
+            if not inside:
+                if required:
+                    raise SystemExit(folder + " references a missing file " + name)
+                continue
+            if anchor and anchor not in anchors(target):
+                raise SystemExit(folder + " references a missing section " + name + "#" + anchor)
+
+
+def escrow(root):
+    """The delivered migration removes the original only after offline proof."""
+    kit, _ = package(root)
+    for folder, _, _ in kit.INSTALLERS:
+        delivered = root / folder
+        instructions = delivered / "docs/operations.md"
+        if not instructions.is_file():
+            raise SystemExit(folder + " does not deliver docs/operations.md")
+        section = instructions.read_text().split("## Root key escrow", 1)[1].split("\n## ", 1)[0]
+        if "docker compose exec" in section or "/state:ro" not in section or "/escrow:ro" not in section:
+            raise SystemExit("escrow verification still needs a running CA")
+        migration = section.split("**Older installations.**", 1)[1]
+        blocks = re.findall(r"^[ \t]*```sh\n(.*?)^[ \t]*```", migration, re.S | re.M)
+        verified = [index for index, block in enumerate(blocks)
+                    if "/state:ro" in block and "/escrow:ro" in block and "cmp -s" in block]
+        if not verified:
+            raise SystemExit("migration has no offline read-only comparison of both keys")
+        first = verified[0]
+        if any(DELETE.search(block) for block in blocks[:first + 1]):
+            raise SystemExit("migration deletes the original before the offline verification")
+        if "ls -A /escrow" not in blocks[0]:
+            raise SystemExit("migration does not require an empty destination volume")
+        if not any("tar " in block and "step crypto key public" in block for block in blocks[:first]):
+            raise SystemExit("migration removes without a verified separate backup")
+        removal = [block for block in blocks if DELETE_KEY.search(block)]
+        if len(removal) != 1 or blocks.index(removal[0]) != len(blocks) - 1:
+            raise SystemExit("the original must be removed once, in the last step")
+        if "cmp -s" not in removal[0] or "/escrow:ro" not in removal[0]:
+            raise SystemExit("the removal is not guarded by the escrow comparison")
+        for name in ("docs/START-PL.md", "docs/migration.md", "scripts/init-step-ca.sh"):
+            path = delivered / name
+            if path.is_file() and DELETE_KEY.search(path.read_text()):
+                raise SystemExit(name + " repeats the unsafe removal order")
+
+
+SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record,
+                 references=references, escrow=escrow)
 
 
 class TransferTests(unittest.TestCase):
@@ -107,6 +204,12 @@ class TransferTests(unittest.TestCase):
 
     def test_sealed_record_survives_verification(self):
         self.check("record")
+
+    def test_every_package_carries_the_files_it_references(self):
+        self.check("references")
+
+    def test_escrow_migration_removes_only_after_offline_verification(self):
+        self.check("escrow")
 
 
 if __name__ == "__main__":
