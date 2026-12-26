@@ -7,13 +7,14 @@ import stat
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import re
-from urllib.parse import urlencode, urlsplit, urljoin
+from urllib.parse import parse_qs, urlencode, urlsplit, urljoin
 import zipfile
 
 from oci import sha, encode
 from policy import require, REPO, VERSION, tags
 from transport import request, Registry
 import material
+import oci
 
 USER = 'marcin-kruszynski'
 UID = 3131341
@@ -23,7 +24,9 @@ PACKAGE = '/user/packages/container/step-ui'
 UPLOAD = 'https://uploads.github.com'+PROJECT+'/releases/'
 REGISTRY = 'https://ghcr.io/v2/'+REPO+'/'
 WORKFLOW = '.github/workflows/ci.yml'
-NO_ACTOR = 'GHCR cannot independently attest the grant subject and write actor'
+# This approval is deliberately narrower than the general stable-version policy.
+FIXED = ('v4.0.0','4.0.0')
+MOVING = ('4.0','4','latest')
 JOBS = set('server panel config installers lint bootstrap controls installation browser stage material'.split())
 JOBS.update('Release rehearsal / '+j for j in ('baseline','transition','migration'))
 for arch in ('amd64','arm64'):
@@ -56,10 +59,6 @@ def download(url, headers):
 
 
 class Service:
-    # Distribution v2 provides no independent subject lookup or per-write actor receipt.
-    # No production transport implements this protocol. The loopback tests supply both.
-    registry_proof = None
-
     def __init__(self, token, revision, tree, run, attempt):
         self.token = token
         self.rev, self.tree = revision,tree
@@ -69,6 +68,37 @@ class Service:
         self.repo_id = None
         self.run_path = PROJECT+f'/actions/runs/{run}'
         self.registry = Registry(REGISTRY,self.registry_request)
+        self.upload = None
+        self.targets = {}
+        self.blobs = set()
+
+    def bind_release(self, root, index, phase, image, version):
+        """Limit the account-based GHCR evidence to the verified S44 graph."""
+        require(version==VERSION=='4.0.0' and tags(version)==(FIXED,MOVING)
+                and (USER,UID)==('marcin-kruszynski',3131341)
+                and REPO=='marcin-kruszynski/step-ui' and image=='ghcr.io/'+REPO
+                and REGISTRY=='https://ghcr.io/v2/'+REPO+'/' and PROJECT=='/repos/'+REPO,
+                'outside approved registry release')
+        doc = json.loads(index)
+        require(doc['annotations']['org.opencontainers.image.version']==version and
+                doc['annotations']['org.opencontainers.image.source']=='https://github.com/'+REPO and
+                [m['platform'] for m in doc['manifests']]==[
+                    dict(os='linux',architecture=a) for a in ('amd64','arm64')], 'wrong registry index')
+        self.phase = phase
+        target = sha(index)
+        self.targets = {}
+        self.blobs = set()
+        if phase=='images':
+            self.targets = {ref:(oci.INDEX,target) for ref in (*FIXED,target)}
+            for entry in doc['manifests']:
+                ref = entry['digest']
+                raw = (root/'oci'/oci.blob(ref)).read_bytes()
+                require(sha(raw)==ref,'changed platform manifest')
+                self.targets[ref] = (oci.MANIFEST,ref)
+                manifest = json.loads(raw)
+                self.blobs.update(obj['digest'] for obj in [manifest['config'],*manifest['layers']])
+        elif phase=='channels':
+            self.targets = {ref:(oci.INDEX,target) for ref in MOVING}
 
     @property
     def auth(self):
@@ -133,8 +163,8 @@ class Service:
         self.verify_package(prior,digest)
         require(self.package_state['repository'] and self.package_state['visibility']=='public',
                 'public linked package required')
-        if ref in tags(VERSION)[1]:
-            require(media==material.oci.INDEX and sha(self.anonymous().get(ref,media))==digest,
+        if ref in MOVING:
+            require(media==oci.INDEX and sha(self.anonymous().get(ref,media))==digest,
                     'anonymous channel verification')
             print('Verified anonymous channel',ref,digest)
 
@@ -209,31 +239,26 @@ class Service:
         print('Verified',pending['kind'],'event',matches[0],USER,UID)
 
     def reconcile(self, pending, state):
-        """Read-only recovery of an interrupted REST write. A lost registry response has no actor receipt."""
+        """Reconcile by reads only. Never infer a missing registry response from matching bytes."""
         index,tagged,_,item,assets,missing,body,_,_ = state
         require(pending['revision']==self.rev and pending['run']==self.run_id and pending['repo']==self.ready(),
                 'wrong pending source')
         kind = pending['kind']
         if kind=='registry':
-            require(self.registry_proof is not None and 'confirmed' in pending and 'receipt' in pending,
-                    'lost registry response, actor unavailable')
-            self.check_receipt(pending['key'],pending['receipt'])
+            require(self.can_push and tagged and 'confirmed' in pending and 'accepted' in pending,
+                    'unconfirmed registry write')
             ref,media,digest = pending['confirmed']
-            fixed,moving = tags(VERSION)
-            if media==material.oci.MANIFEST:
-                require(self.phase=='images' and ref==digest and
-                        digest in {m['digest'] for m in json.loads(index)['manifests']}, 'wrong platform manifest')
-            else:
-                allowed = moving if self.phase=='channels' else (*fixed,sha(index))
-                require(media==material.oci.INDEX and ref in allowed and digest==sha(index), 'wrong index')
-            require(sha(self.registry.get(ref,media))==digest, 'registry confirmation changed')
+            accepted = pending['accepted']
+            conditions = accepted.get('conditions')
+            require(isinstance(conditions,dict) and set(conditions)<={'If-Match','If-None-Match'}
+                    and accepted==self.acceptance(digest,conditions), 'registry evidence changed')
+            headers = {'Content-Type':media,**conditions}
+            operation = self.manifest_operation(ref,headers,digest)
+            require(sha(operation)==pending['key'] and sha(self.registry.get(ref,media))==digest,
+                    'registry confirmation changed')
             if pending['package'] is None:
-                # Only this exact first PUT can establish a new package. Visibility
-                # may still be private when the ID first becomes readable.
-                operation = encode(['PUT',REGISTRY+'manifests/'+ref,{'Content-Type':media},digest])
-                require(tagged and media==material.oci.MANIFEST and
-                        ref==json.loads(index)['manifests'][0]['digest'] and
-                        sha(operation)==pending['key'], 'wrong first manifest receipt')
+                require(media==oci.MANIFEST and ref==json.loads(index)['manifests'][0]['digest'],
+                        'wrong first manifest confirmation')
                 self.verify_package(None,digest)
             else:
                 self.manifest_effect(pending['package'],ref,media,digest)
@@ -253,6 +278,9 @@ class Service:
                 known.append('POST '+UPLOAD+str(int(item['id']))+'/assets?name='+name+' '+sha(assets[name]))
             require(pending['key'] in {sha(op.encode()) for op in known}, 'unconfirmed previous write')
         self.ready()
+        if kind=='registry':
+            require(self.can_push,'lost package scope')
+            print('Verified local GHCR checkpoint and fresh GET',ref,digest,USER,UID)
 
     def published(self, ident):
         item = self.api(PROJECT+'/releases/tags/v'+VERSION,anonymous=True)
@@ -262,10 +290,9 @@ class Service:
 
     def begin(self, operation, kind, **metadata):
         require(self.journal is not None, 'read-only plan')
-        require(self.registry_proof is not None,NO_ACTOR)
         require(self.read_package()==self.package_state,'package changed before write')
         repo = self.ready()
-        if kind=='registry':
+        if kind in ('registry','tag'):
             require(self.can_push, 'missing package scope')
         record = dict(key=sha(operation),kind=kind,repo=repo,revision=self.rev,run=self.run_id,
                       source=self.source,phase=self.phase,**metadata)
@@ -317,10 +344,23 @@ class Service:
         self.journal.done()
         return result
 
-    def check_receipt(self, key, receipt):
-        ident,result = receipt
-        owner(self.registry_proof.actor(self.auth,ident,key,result))
-        print('Verified registry actor and response',USER,UID,key,flush=True)
+    def manifest_operation(self, ref, headers, digest):
+        media = headers['Content-Type']
+        require(self.targets.get(ref)==(media,digest),'unapproved registry target or content')
+        expected = {'Content-Type':media}
+        if ref in MOVING and 'If-Match' in headers:
+            require(re.fullmatch('"sha256:[0-9a-f]{64}"',headers['If-Match']), 'invalid channel condition')
+            expected['If-Match'] = headers['If-Match']
+        elif ref in FIXED+MOVING:
+            expected['If-None-Match'] = '*'
+        require(headers==expected,'unexpected manifest conditions')
+        return encode(['PUT',REGISTRY+'manifests/'+ref,headers,digest])
+
+    @staticmethod
+    def acceptance(digest, conditions):
+        # Local checkpoint after account, response and exact readback checks.
+        # GHCR does not return the actor of an individual request.
+        return dict(account=USER,id=UID,scope='write:packages',status=201,digest=digest,conditions=conditions)
 
     def registry_grant(self, push, anonymous=False):
         require(not (anonymous and push), 'anonymous write')
@@ -332,57 +372,78 @@ class Service:
             auth['Authorization'] = 'Basic '+b64encode((USER+':'+self.token).encode()).decode()
         status,_,body = request('GET','https://ghcr.io/token?'+urlencode(params),None,auth)
         require(status==200, 'registry grant refused')
-        grant = json.loads(body)['token']
-        require(grant and not any(c.isspace() for c in grant), 'registry grant')
+        response = json.loads(body)
+        grant = response['token']
+        require(isinstance(grant,str) and grant and not any(c.isspace() for c in grant)
+                and response.get('access_token',grant)==grant, 'invalid registry grant')
         return grant
 
     def checked_push_grant(self):
-        require(self.registry_proof is not None,NO_ACTOR)
+        require(self.targets,'registry writes outside approved release')
         self.ready()
         require(self.can_push,'missing package scope')
         grant = self.registry_grant(True)
-        subject,ident = self.registry_proof.subject(grant)
-        owner(subject)
-        print('Verified registry grant subject',USER,UID,flush=True)
-        return grant,ident
+        print('Verified personal account',USER,UID,'write:packages, obtained GHCR grant',flush=True)
+        return grant
 
     def registry_request(self, method, url, data, headers, anonymous=False):
         require(url.startswith(REGISTRY), 'wrong registry')
-        writing = method!='GET'
-        if writing:
-            require(not anonymous and self.journal is not None,'read-only registry')
-            operation = encode([method,url,headers,sha(data)])
-            grant,ident = self.checked_push_grant()
-            record = self.begin(operation,'registry',package=self.package_state)
-        else:
+        if method=='GET':
             grant = self.registry_grant(False,anonymous)
-        status,h,raw = request(method,url,data,{**headers,'Authorization':'Bearer '+grant})
-        if writing:
-            require(status==(202 if method=='POST' else 201), 'registry write failed')
+            status,h,raw = request(method,url,data,{**headers,'Authorization':'Bearer '+grant})
+            if status in (302,307) and '/blobs/' in url:
+                return 200,{},download(h['Location'],{})
+            return status,h,raw
+
+        require(not anonymous and self.journal is not None,'read-only registry')
+        uploads = REGISTRY+'blobs/uploads/'
+        manifests = REGISTRY+'manifests/'
+        digest = sha(data)
+        if method=='POST':
+            require(self.blobs and url==uploads and data==b'' and not headers and self.upload is None,
+                    'unexpected upload request')
+            operation = encode([method,url,headers,digest])
+        elif method=='PUT' and url.startswith(manifests):
+            ref = url[len(manifests):]
+            operation = self.manifest_operation(ref,headers,digest)
+        else:
+            require(method=='PUT' and self.upload and digest in self.blobs
+                    and headers=={'Content-Type':'application/octet-stream'}
+                    and url==self.upload+('&' if '?' in self.upload else '?')+urlencode({'digest':digest}),
+                    'unexpected blob or upload session')
+            self.upload = None
+            operation = encode([method,uploads,headers,digest])
+
+        grant = self.checked_push_grant()
+        record = self.begin(operation,'registry',package=self.package_state)
+        try:
+            status,h,raw = request(method,url,data,{**headers,'Authorization':'Bearer '+grant})
+        finally:
             self.ready()
-            require(self.can_push, 'lost package scope')
-            effect = {k:h[k] for k in ('Location','Docker-Content-Digest') if k in h}
-            receipt = [ident,sha(encode([status,effect,sha(raw)]))]
-            self.check_receipt(record['key'],receipt)
-            if method=='POST':
-                location = urljoin(url,h['Location'])
-                require(location.startswith(REGISTRY+'blobs/uploads/') and '#' not in location,'upload location')
-                # A status read needs upload permission too. Never reuse the write grant.
-                code,_,_ = request('GET',location,None,{'Authorization':'Bearer '+self.registry_grant(True)})
-                require(code==204, 'cannot verify upload session')
-            else:
-                require(h['Docker-Content-Digest']==sha(data), 'registry response digest')
-                ref = urlsplit(url).path.rsplit('/',1)[1] if '/manifests/' in url else sha(data)
-                media = headers['Content-Type']
-                require(self.registry.get(ref,media)==data,'registry readback')
-                if '/manifests/' in url:
-                    self.journal.confirmed(dict(record,confirmed=[ref,media,sha(data)],receipt=receipt))
-                    self.manifest_effect(record['package'],ref,media,sha(data))
-            print('After write: verified GET /user',USER,UID,'registry actor receipt',method,status,
-                  'upload session verified' if method=='POST' else 'GET '+sha(data),flush=True)
-            self.journal.done()
-        elif status in (302,307) and '/blobs/' in url:
-            return 200,{},download(h['Location'],{})
+            require(self.can_push,'lost package scope')
+        require(status==(202 if method=='POST' else 201), 'registry write failed')
+        if method=='POST':
+            location = urljoin(url,h['Location'])
+            require(location.startswith(uploads) and '#' not in location and
+                    'digest' not in parse_qs(urlsplit(location).query,keep_blank_values=True) and
+                    re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._~-]*',location[len(uploads):].split('?')[0]),
+                    'upload location')
+            code,_,_ = request('GET',location,None,{'Authorization':'Bearer '+self.registry_grant(True)})
+            require(code==204, 'cannot verify upload session')
+            self.upload = location
+            print('After write: verified GET /user',USER,UID,'write:packages, GHCR POST 202, session GET 204',flush=True)
+        else:
+            require(h['Docker-Content-Digest']==digest, 'registry response digest')
+            media = headers['Content-Type']
+            manifest = url.startswith(manifests)
+            require(self.registry.get(ref if manifest else digest,media)==data,'registry readback')
+            print('After write: verified GET /user',USER,UID,'write:packages, GHCR PUT 201, GET',digest,flush=True)
+            if manifest:
+                conditions = {k:v for k,v in headers.items() if k!='Content-Type'}
+                self.journal.confirmed(dict(record,confirmed=[ref,media,digest],
+                                            accepted=self.acceptance(digest,conditions)))
+                self.manifest_effect(record['package'],ref,media,digest)
+        self.journal.done()
         return status,h,raw
 
     def anonymous(self):

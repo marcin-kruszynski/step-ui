@@ -14,7 +14,7 @@ import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oci
 from policy import require, stable, tags, VERSION, IMAGE, SOURCE
-from service import Service, NO_ACTOR, API, PROJECT, PACKAGE, UPLOAD, credential, owner, download
+from service import Service, API, PROJECT, PACKAGE, UPLOAD, credential, owner, download
 from transport import objects
 
 TAG = 'v'+VERSION
@@ -104,7 +104,7 @@ class Journal:
         os.fsync(self.fd)
 
     def confirmed(self, record):
-        # The actor and bytes are verified. Package metadata or anonymous reads may lag.
+        # Account, acceptance and bytes are verified. Metadata or anonymous reads may lag.
         tmp = self.pending.with_suffix('.confirmed')
         with tmp.open('x') as out:
             json.dump(record,out)
@@ -230,16 +230,14 @@ def prepare(service, root, phase, notes, journal):
         return dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,
                     version=VERSION,index=target,proof=proof,actions=['export verified files'],blockers=[]),None
     service.source = oci.sha(oci.encode([service.repo_id,service.rev,service.tree,service.run_id,VERSION,target,proof]))
-    service.phase = phase
+    service.bind_release(root,index,phase,IMAGE,VERSION)
     snapshot = journal.snapshot(service)
     pending = journal.record
     blockers = []
-    if service.registry_proof is None:
-        blockers.append(NO_ACTOR)
     if phase in ('images','channels') and not service.can_push:
         blockers.append('write:packages required')
-    if pending and pending['kind']=='registry' and not {'confirmed','receipt'}<=pending.keys():
-        blockers.append('lost registry response or missing actor receipt, do not replay')
+    if pending and pending['kind']=='registry' and not {'confirmed','accepted'}<=pending.keys():
+        blockers.append('lost registry response or incomplete account and content checks, do not replay')
     registry = service.registry
     tagged = check_tag(service)
     visibility = package(service,phase!='images')
@@ -320,9 +318,10 @@ def prepare(service, root, phase, notes, journal):
         try:
             service.checked_push_grant()
         except ValueError:
-            blockers.append('registry push grant subject not verified before Git tag')
+            blockers.append('personal account or registry grant not verified before Git tag')
     plan = dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,version=VERSION,
                 image=IMAGE,index=target,package=visibility,proof=proof,body=oci.sha(body.encode()),
+                registry_evidence='Personal account, GHCR response and readback. No independent per-request actor.',
                 release=item['id'] if item else None,assets=item['asset_ids'] if item else {},
                 mode='blocked' if blockers else mode,journal=snapshot,actions=actions,blockers=blockers,
                 stop_after_manifest=None if pending else first_manifest,
@@ -339,7 +338,7 @@ def execute(service, root, phase, state):
             service.write('POST',PROJECT+'/git/refs',dict(ref='refs/tags/'+TAG,sha=service.rev))
         require(check_tag(service),'tag readback')
         for ref,kind,data in objects(root/'oci',index):
-            require(oci.sha(data)==ref, 'source changed')
+            require(oci.sha(data)==ref and (ref in service.blobs or ref in service.targets), 'source changed')
             if registry.get(ref,kind,True) is None:
                 require(ref in actions,'remote object disappeared')
                 first = service.package_state is None and kind==oci.MANIFEST
