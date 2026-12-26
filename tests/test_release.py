@@ -836,6 +836,11 @@ class Operator(unittest.TestCase):
         self.assertEqual(len(f.writes),count)
 
     def test_local_image_only_trial(self):
+        body = release.release_text('Test')
+        self.assertNotIn('trial',body)
+        self.assertIn(release.IMAGE+':'+release.VERSION,body)
+        with self.assertRaises(ValueError):
+            release.release_text('See compose.trial.yml')
         a,b = release.trial('1'),release.trial('2')
         self.assertEqual(a['assets'],[])
         self.assertEqual(b['assets'],[])

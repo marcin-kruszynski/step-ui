@@ -18,6 +18,10 @@ import (
 
 const fullSerial = "340282366920938463463374607431768211455"
 
+func automatic(c *config.Config, state string, existing bool) (func(), error) {
+	return startStore(c, state, existing, func(*config.Config, bool) error { return nil })
+}
+
 func fixtureStore(t *testing.T, old bool) config.Config {
 	t.Helper()
 	t.Setenv("STEP_UI_PROJECT", "s45")
@@ -384,4 +388,40 @@ func TestAutomaticIssuerEvidence(t *testing.T) {
 	}
 	raw.Close()
 	refuseAuto(t, c, t.TempDir(), true)
+}
+
+func TestStartStoreOfflineGate(t *testing.T) {
+	original := fixtureStore(t, true)
+	state := t.TempDir()
+	offline := func(_ *config.Config, committed bool) error {
+		if !committed {
+			return restorePair
+		}
+		return nil
+	}
+	for _, stage := range []string{"new", "prepared", "current"} {
+		c := original
+		done, err := startStore(&c, state, true, offline)
+		if stage == "current" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			done()
+			continue
+		}
+		if err == nil || !absent(state+"/current") {
+			t.Fatal("offline commit", stage)
+		}
+		if stage == "new" {
+			if err := prepareStore(&c, state, true, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			done, err = automatic(&c, state, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done()
+		}
+	}
 }

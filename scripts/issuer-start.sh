@@ -49,7 +49,12 @@ check_pair() {
     check_key "$p/secrets/intermediate_ca_key" "$p/secrets/ca-password" "$p/certs/intermediate_ca.crt"
     step certificate verify "$p/certs/intermediate_ca.crt" --roots "$p/certs/root_ca.crt"
 }
-import_ca() {
+same_tree() {
+    tree "$1" > /tmp/source
+    tree "$2" > /tmp/backup
+    cmp -s /tmp/source /tmp/backup
+}
+lock_source() {
     # Old Badger takes an exclusive flock on its DB directory. Keep it
     # until the verified clone and the offline root key have been published.
     regular /inventory/certs.db || fail
@@ -59,6 +64,10 @@ import_ca() {
     flock -xn 7
     regular /old/pki/db/MANIFEST || fail
     check_pair /old/pki /old-client/connection.json
+    db_id=$(stat -c '%d:%i' /old/pki/db)
+    [[ $db_id == "$(stat -Lc '%d:%i' /proc/self/fd/7)" ]] || fail
+}
+import_ca() {
     clone /old /escrow/original
     clone /old-client /escrow/original-client
     clone /escrow/original/pki /escrow/work
@@ -83,6 +92,11 @@ import_ca() {
     cmp -s /tmp/original /tmp/saved
     rm -rf /escrow/work
 }
+if [[ $INSTALL == existing ]]; then
+    lock_source
+else
+    check_history
+fi
 if [[ ! -e /escrow/ready ]]; then
     for d in /guard /escrow /state /client /store; do empty "$d" || fail; done
     prepare_volume /store
@@ -114,6 +128,14 @@ if [[ $INSTALL == auto ]]; then
     cmp -s /inventory/.step-ui-bootstrap /state/pki/.step-ui-bootstrap
 else
     regular /inventory/certs.db || fail
+    same_tree /old /escrow/original
+    same_tree /old-client /escrow/original-client
+    if [[ -d /escrow/original-key ]]; then
+        same_tree /old-key /escrow/original-key
+    else
+        empty /old-key || fail
+    fi
+    [[ $db_id == "$(stat -c '%d:%i' /old/pki/db)" ]] || fail
     cmp -s /old/pki/certs/root_ca.crt /state/pki/certs/root_ca.crt
     cmp -s /old-client/connection.json /client/connection.json
 fi

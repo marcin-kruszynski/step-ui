@@ -164,13 +164,17 @@ def channels(registry, index, anonymous):
     return changes
 
 
+def standalone(image):
+    template = (Path(__file__).resolve().parents[2]/'compose.trial.yml').read_text()
+    require(template.count('localhost/step-ui:0.0.0-trial.1')==1, 'one application version required')
+    return template.replace('localhost/step-ui:0.0.0-trial.1',image)
+
+
 def trial(number):
     """Render a local rehearsal without a service, account, tag or upload."""
     require(number in ('1','2'), 'unknown trial')
     image = 'localhost/step-ui:0.0.0-trial.'+number
-    template = (Path(__file__).resolve().parents[2]/'compose.trial.yml').read_text()
-    require(template.count('localhost/step-ui:0.0.0-trial.1')==1, 'one application version required')
-    compose = template.replace('localhost/step-ui:0.0.0-trial.1',image)
+    compose = standalone(image)
     body = ('Local trial only. Save as `compose.yml` in an empty directory. '
             'Run `docker compose up -d` for Step UI and Step CA. '
             'Create the first account with `docker compose exec step-ui ./main admin create`. '
@@ -180,9 +184,15 @@ def trial(number):
 
 
 def release_text(notes):
-    return (notes.strip()+'\n\n'+f'[Container package]({PACKAGE_PAGE}) · `{IMAGE}:{VERSION}`\n\n'
-            f'[Compose with Step CA]({SOURCE}/blob/{TAG}/compose.trial.yml) · '
-            f'[First login]({SOURCE}/blob/{TAG}/docs/online.md)')
+    compose = standalone(f'{IMAGE}:{VERSION}')
+    require(all(word not in notes+compose for word in ('compose.trial','localhost/step-ui','0.0.0-trial')),
+            'trial reference in release')
+    return (notes.strip()+'\n\n'+f'[Container package]({PACKAGE_PAGE})\n\n'
+            'For a new installation save this as `compose.yml` in an empty directory. '
+            'Run `docker compose up -d` for Step UI and Step CA. '
+            'Create the first account with `docker compose exec step-ui ./main admin create`. '
+            'Open http://localhost:3000. Change only the UI version for updates.\n\n'
+            '```yaml\n'+compose+'```\n')
 
 
 def existing(service, body, assets, public=False):
@@ -212,7 +222,7 @@ def public_image(service, index):
         require(registry.get(tag,oci.INDEX)==index, 'anonymous tag or digest mismatch')
     oci.validate(index,registry.get,VERSION,service.rev,service.tree,service.run_id)
     for url in (PACKAGE_PAGE, SOURCE+'/compare/v3.3.0...'+TAG,
-                SOURCE+'/blob/'+TAG+'/docs/online.md', SOURCE+'/blob/'+TAG+'/compose.trial.yml'):
+                SOURCE+'/blob/'+TAG+'/docs/online.md'):
         require(download(url,{}), 'missing public link')
 
 

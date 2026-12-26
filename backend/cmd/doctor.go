@@ -346,6 +346,10 @@ func inspectInventory(c *config.Config, source string, maintenance, allowStaged,
 }
 
 func verifyConfig(c *config.Config) error {
+	return verifyStart(c, os.Getenv("STEP_UI_INSTALL") == "restart")
+}
+
+func verifyStart(c *config.Config, committed bool) error {
 	origin, err := c.BrowserOrigin()
 
 	u, parseErr := url.Parse(origin)
@@ -379,7 +383,7 @@ func verifyConfig(c *config.Config) error {
 		if errors.As(e, &identity) || !(errors.As(e, &network) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, catrust.ErrUnavailable) || errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
 			return false
 		}
-		if (os.Getenv("STEP_UI_INSTALL") != "restart" && !autoMode()) || os.Getenv("STEP_UI_SOURCE") != "" || !uitls.Cached(os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_HOST"), c.CARootFingerprint) {
+		if !committed || os.Getenv("STEP_UI_SOURCE") != "" || !uitls.Cached(os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_HOST"), c.CARootFingerprint) {
 			return false
 		}
 		log.Print("CA unreachable. Using verified cached HTTPS identity. Issuance unavailable until CA recovery.")

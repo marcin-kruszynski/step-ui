@@ -1,8 +1,16 @@
 # Deployment
 
-Start with the [guided setup](../README.md#quick-start). Use this reference to configure a server by hand or run it from a script. Run all commands from the project directory. On Windows, use `.\setup.bat` in place of `./setup.sh` for launcher commands.
+Use [Step UI with Step CA](../README.md#quick-start) for a new installation. For an existing installation use the [automatic transition](online.md#existing-installations), including HTTPS. [External CA only](online.md#i-already-have-a-ca) · [Current storage and recovery](operations.md#storage-and-backups)
 
-## Connect an existing Step CA
+## Archived launcher reference
+
+The remaining sections describe the older launcher for maintenance of stopped legacy systems. Do not combine these commands or overlays with the standalone Compose file.
+
+<a id="connect-an-existing-step-ca"></a>
+
+For the current panel use [External CA only](online.md#i-already-have-a-ca).
+
+## Legacy launcher with an existing Step CA
 
 Choose this mode if you already run Smallstep’s `step-ca`. It can run on the same host, in another Docker project or on a separate server. Have its administrator supply the HTTPS URL, a trusted SHA-256 root fingerprint, and the name and password of a JWK provisioner. Use a hostname that the UI backend container can reach and that matches the Step CA server certificate.
 
@@ -61,16 +69,13 @@ Only trailing CR and LF bytes are removed from files. Spaces are preserved. An u
 
 `SETTINGS_KEY_FILE` remains a separate path to the settings encryption key. Keep the original key when changing secret mounts.
 
-## Start without the wizard
+<a id="start-without-the-wizard"></a>
 
-On a first installation use `new` to open the wizard and type `NEW` to confirm. For 3.x preserve all files and use [doctor and migrate](migration.md). For a scripted start, prepare `.env` first. The external CA requires the settings above. The bundled CA can start with an empty file. Append `--no-build new` to the commands below **only for unattended first initialization**. Without it these commands restart an intact installation with its original CA online.
+## Starting the current stack
 
-| UI connection | Existing Step CA | Bundled Step CA |
-| --- | --- | --- |
-| Loopback HTTP | `./setup.sh --loopback` | `./setup.sh --with-ca --loopback` |
-| Loopback HTTPS | `./setup.sh --loopback --https` | `./setup.sh --with-ca --loopback --https` |
-| LAN HTTP | `./setup.sh --lan` | `./setup.sh --with-ca --lan` |
-| LAN HTTPS | `./setup.sh --lan --https` | `./setup.sh --with-ca --lan --https` |
+Use [one Compose file](online.md#existing-installations) for automatic migration. Start a [new pair](../README.md#quick-start) only in an empty directory.
+
+## Legacy network settings
 
 For LAN access, set `STEP_UI_HOST` to the server's reachable name or IPv4 address and use that address in the browser. With a bundled CA, set `BUNDLED_CA_BIND=127.0.0.1` to keep its own port local while sharing the UI. The UI's protocol choice is separate from the Step CA connection, which uses HTTPS.
 

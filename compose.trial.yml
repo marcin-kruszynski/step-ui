@@ -22,6 +22,8 @@ services:
       - {type: image, source: *ui, target: /image, read_only: true}
       - ./data:/external:ro
       - ./.step-ui:/guard
+      - ./.step-ui-inventory:/history:ro
+      - ./.step-ui-inventory.pending:/history-pending:ro
       - issuer:/state
       - escrow:/escrow
       - client:/client
@@ -63,7 +65,10 @@ services:
       SETTINGS_KEY_FILE: ${SETTINGS_KEY_FILE:-}
       INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
       INITIAL_ADMIN_PASSWORD_FILE: ${INITIAL_ADMIN_PASSWORD_FILE:-}
-    volumes: [ca-ui-data:/app/data, state:/app/state, client:/client:ro]
+    volumes:
+      - {type: volume, source: ca-ui-data, target: /app/data, volume: {nocopy: true}}
+      - {type: volume, source: state, target: /app/state, volume: {nocopy: true}}
+      - client:/client:ro
 volumes:
   ca-ui-data: {}
   ca-state: {}

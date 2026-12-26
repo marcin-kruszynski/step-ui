@@ -34,6 +34,38 @@ def render(*overlays, via_setup=False, **settings):
 
 
 class ComposeTests(unittest.TestCase):
+    def test_standalone_transition(self):
+        for kind in ("existing", "bundled-existing"):
+            for mode in ("files", "auto", "step-ca"):
+                with self.subTest(kind=kind, mode=mode), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    shutil.copyfile(ROOT / f"compose.{kind}.https.yml", root / "compose.yml")
+                    callback = "https://localhost:9345/api/auth/oidc/callback"
+                    old = "docker-compose.yml:docker-compose.https.yml"
+                    if kind.startswith("bundled"):
+                        old += ":docker-compose.ca.yml"
+                    config = (f"COMPOSE_FILE={old}\nSTEP_UI_TLS_MODE={mode}\n"
+                              f"STEP_UI_HTTPS_PORT=9345\nOIDC_REDIRECT_URL={callback}\n"
+                              "STEP_UI_UID=12345\nSTEP_UI_GID=12346\n")
+                    (root / ".env").write_text(config.replace(old, "compose.yml"))
+                    model = json.loads(subprocess.check_output(
+                        ["docker", "compose", "config", "--format", "json"], cwd=root,
+                        env={k: os.environ[k] for k in ("PATH","HOME","DOCKER_CONFIG") if k in os.environ}))
+                    services = model["services"]
+                    self.assertFalse({"frontend","backend","caddy"} & services.keys())
+                    ui = services["step-ui"]
+                    self.assertEqual(ui["user"], "12345:12346")
+                    port, = ui["ports"]
+                    self.assertEqual((port["target"],port["published"]), (8443,"9345"))
+                    env = ui["environment"]
+                    self.assertEqual(env["STEP_UI_TLS_MODE"],mode)
+                    self.assertEqual(env["STEP_UI_PUBLISHED_HTTPS"],"127.0.0.1:9345")
+                    self.assertEqual(env["OIDC_REDIRECT_URL"],callback)
+                    mounts = {v["target"]:v for v in ui["volumes"]}
+                    self.assertEqual(mounts[env["STEP_UI_TLS_DIR"]]["source"],"proxy-certs")
+                    self.assertTrue(mounts["/supplied"]["read_only"])
+                    self.assertTrue(mounts["/app/state"]["volume"]["nocopy"])
+
     def test_file_secrets(self):
         paths = {name + "_FILE": "/run/secrets/" + name.lower() for name in (
             "PROVISIONER_PASSWORD", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",

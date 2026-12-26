@@ -4,6 +4,8 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
 
+<a id="quick-start"></a>
+
 ## Quick start with Step CA
 
 **Local trial only. Version 4.0.0 was withdrawn.** Use the isolated trial registry on Linux AMD64 or ARM64 with Docker Engine 29, containerd and Compose 5.8.1. [English guide](docs/online.md) · [Instrukcja po polsku](docs/START-PL.md)
@@ -14,7 +16,7 @@ When both services are healthy, run `docker compose exec step-ui ./main admin cr
 
 **Next update** — Change only the version on the `x-ui` line and run `docker compose up -d`. Keep the same project, volumes and hidden `.step-ui` directory.
 
-**Existing panel** — Stop writes and run `docker compose down` once with the old file in its original project. Keep the configuration and secret mounts. Replace the service definitions with [existing bundled CA](compose.bundled-existing.yml) or [existing external CA and ./data](compose.existing.yml). Remove the obsolete CA overlay from COMPOSE_FILE. Run `docker compose up -d`. Keep the original volumes and the automated backup. [Storage and recovery](docs/online.md#existing-installations)
+**Existing panel** — Stop writes and run `docker compose down` once with the old file in its original project. Keep the configuration and secret mounts. Replace the service definitions with [existing bundled CA](compose.bundled-existing.yml) or [existing external CA and ./data](compose.existing.yml). For HTTPS choose [bundled HTTPS](compose.bundled-existing.https.yml) or [external HTTPS](compose.existing.https.yml) instead. Set COMPOSE_FILE to the single replacement file, removing both legacy overlays. Run `docker compose up -d`. Keep the original volumes and the automated backup. [Storage and recovery](docs/online.md#existing-installations)
 
 **Already running a CA elsewhere?** [Start only a new panel](docs/online.md#i-already-have-a-ca) with its trusted fingerprint and provisioner.
 
@@ -46,9 +48,9 @@ In **Inventory**, filter by **Active** and click **Expires** to bring the next c
 ## Guides
 
 - [Certificate downloads and renewal](docs/certificates.md) · PEM, PFX, terminal delivery and key rotation
-- [Deployment](docs/deployment.md) · scripted starts, Docker Compose, custom ports and TLS
+- [Deployment](docs/online.md) · bundled Step CA, automatic transition, HTTPS and external CA
 - [Administration](docs/administration.md) · accounts, single sign-on and notifications
-- [Operations and recovery](docs/operations.md) · backups, password recovery, prebuilt images and troubleshooting
+- [Operations and recovery](docs/operations.md) · current storage, backups, password recovery and rollback
 - [Migration from KyleMercer’s fork](docs/migration.md#migrate-from-kylemercers-fork) · accounts, history and rollback
 - [Local development](docs/development.md) · run from source, build and test
 

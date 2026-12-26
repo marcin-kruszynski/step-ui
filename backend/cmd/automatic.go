@@ -56,7 +56,7 @@ func absent(path string) bool {
 
 // Both mounts survive container replacement. An existing bind is never
 // eligible for initialization. Keep the old SQLite inode out of the server.
-func automatic(c *config.Config, state string, existing bool) (release func(), err error) {
+func startStore(c *config.Config, state string, existing bool, verify func(*config.Config, bool) error) (release func(), err error) {
 	src := filepath.Dir(c.DBPath)
 	var locks []func()
 	unlock := func() {
@@ -77,6 +77,18 @@ func automatic(c *config.Config, state string, existing bool) (release func(), e
 		locks = append(locks, done)
 	}
 	current, pending := state+"/current", state+"/prepared"
+	// Decide under both locks. A prepared copy never authorizes offline startup.
+	if e := verify(c, directory(current) && absent(pending)); e != nil {
+		return nil, e
+	}
+	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
+		managed, e := uitls.IsManaged(dir)
+		mode := os.Getenv("STEP_UI_TLS_MODE")
+		match := mode == "auto" || mode == "files" && !managed || mode == "step-ca" && managed
+		if e != nil || !match || !absent(dir+"/leaf/site.pem.pending") {
+			return nil, errors.New("restore the original TLS mode and reconcile pending issuance")
+		}
+	}
 	probe := func() error { return nil }
 	if existing {
 		check, done, e := freezeSource(c.DBPath)
@@ -151,6 +163,17 @@ func automatic(c *config.Config, state string, existing bool) (release func(), e
 		}
 		candidate := *c
 		candidate.DBPath = pending + "/store/data/certs.db"
+		dir := os.Getenv("STEP_UI_TLS_DIR")
+		store := pending + "/store"
+		if dir != "" {
+			host := os.Getenv("STEP_UI_TLS_HOST")
+			id, e := uitls.StorageID(dir, host, c.CARootFingerprint)
+			if e != nil || uitls.CheckCopies(dir, store+"/tls", "/supplied", store+"/supplied", host, c.CARootFingerprint, id) != nil {
+				return nil, copyFailed
+			}
+		} else if !absent(store + "/tls") {
+			return nil, restorePair
+		}
 		if e = validate(&candidate, ""); e != nil {
 			return nil, e
 		}
@@ -175,6 +198,9 @@ func automatic(c *config.Config, state string, existing bool) (release func(), e
 	}
 	candidate := *c
 	candidate.DBPath = current + "/store/data/certs.db"
+	if !absent(current+"/store/tls") && os.Getenv("STEP_UI_TLS_DIR") == "" {
+		return nil, restorePair
+	}
 	if inventoryAccess(candidate.DBPath) != nil || absent(keyPath(&candidate)) {
 		return nil, restorePair
 	}

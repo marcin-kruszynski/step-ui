@@ -7,6 +7,7 @@ import pty
 import secrets
 import select
 import socket
+import ssl
 import sqlite3
 import subprocess as sp
 import sys
@@ -88,10 +89,14 @@ def create_admin(password):
             proc.wait()
 
 
-def login(password, version, variant="fresh"):
-    origin = 'http://localhost:'+os.environ['STEP_UI_PORT']
+def login(password, version, variant="fresh", write=False):
+    migrated = variant in ('bundled','external','restored400')
+    origin = ('https' if migrated else 'http')+'://localhost:'+os.environ['STEP_UI_PORT']
     data = json.dumps(dict(username='operator',password=password)).encode()
-    client = http.build_opener(http.ProxyHandler({}))
+    handlers = [http.ProxyHandler({})]
+    if migrated:
+        handlers.append(http.HTTPSHandler(context=ssl.create_default_context(cafile='anchor.pem')))
+    client = http.build_opener(*handlers)
     req = http.Request(origin+'/api/auth/login',data,{'Origin':origin,'Content-Type':'application/json'})
     with client.open(req,timeout=30) as reply:
         require(reply.status==200 and reply.headers['Set-Cookie'],'first login')
@@ -104,16 +109,28 @@ def login(password, version, variant="fresh"):
     user = get('auth/me')
     require(user['authenticated'] and user['username']=='operator' and
             user['role']=='admin' and user['auth_source']=='local','identity or role changed')
-    if variant!='fresh':
+    if migrated:
         require(user['admin']['id']==45,'replaced account')
         cert = get('certs/fixture')['certificate']
         require(cert['id']=='fixture' and cert['serial']==SERIAL,'full serial changed')
         events = get('audit?q=fixture')['events']
         require(any((e['id'],e.get('cert_id'),e['action'],e['who'])==
                     (61,'fixture','issued','operator') for e in events),'audit entry changed')
-        require(get('settings/ca')['default_dns_suffix']=='s45.invalid','preference changed')
+        sso = get('settings/sso')
+        require(sso['enabled'] and sso['active'] and sso['admin_group']=='fixture-admin' and sso['client_secret']=='set' and
+                sso['redirect_url']==origin+'/api/auth/oidc/callback','OIDC callback or secret')
+        pref = get('settings/ca')
+        require(pref['default_dns_suffix']=='s45.invalid','preference changed')
+        if write:
+            require(not pref['append_dns_suffix'],'not the original preference')
+            data = json.dumps(dict(default_dns_suffix='s45.invalid',append_dns_suffix=True)).encode()
+            req = http.Request(origin+'/api/settings/ca',data,{'Origin':origin,'Cookie':cookie,
+                               'Content-Type':'application/json'},method='PUT')
+            with client.open(req,timeout=30) as reply:
+                require(reply.status==200,'update preference')
+        require(get('settings/ca')['append_dns_suffix'] is True,'post-import write lost')
     print('PASS active API',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,version,
-          'login, identity, role' + (', serial, audit, setting' if variant!='fresh' else ''),flush=True)
+          'login, identity, role' + (', serial, audit, original + new setting, OIDC' if migrated else ''),flush=True)
 
 
 def identity():
@@ -175,13 +192,26 @@ def seed(source, dest, fp, password, variant):
           'account, role, serial, audit, setting',flush=True)
 
 
+def https(mode):
+    port = os.environ['STEP_UI_PORT']
+    os.environ.update(STEP_UI_HTTPS_PORT=port,STEP_UI_TLS_MODE=mode,
+                      OIDC_ISSUER_URL='https://127.0.0.1:1',OIDC_CLIENT_ID='fixture',OIDC_ADMIN_GROUP='fixture-admin',
+                      OIDC_CLIENT_SECRET=secrets.token_urlsafe(24),
+                      OIDC_REDIRECT_URL='https://localhost:'+port+'/api/auth/oidc/callback')
+
+
+def manifest(cid, ref, expected):
+    image = json.loads(run('inspect','--format','{{json .ImageManifestDescriptor}}',cid))
+    require(image['digest']==expected and
+            run('inspect','--format','{{.Config.Image}}',cid)==ref,'wrong trial image')
+
+
 def old_pair(source, project, password):
     script = source/'init.sh'
     require(oci.sha(script.read_bytes())=='sha256:d8c80c40a89c87173d75e1bad4914a31596636c0c425afde15eae4bfe9f9f14a','old initializer')
-    pin = json.loads((ROOT/'scripts/issuer.json').read_text())['index']
-    ca = 'smallstep/step-ca:0.31.0@'+pin
+    ca = official()
     # Reserve the original volume names through Compose without fetching UI.
-    mounts = {'ca-state':'/state','ca-client':'/client','ca-ui-data':'/inventory'}
+    mounts = {'ca-state':'/state','ca-client':'/client','ca-ui-data':'/inventory','proxy-certs':'/managed'}
     model = dict(services=dict(seed=dict(image=ca,network_mode='none',
         volumes=[name+':'+path for name,path in mounts.items()])),volumes={name:{} for name in mounts})
     Path('seed.json').write_text(json.dumps(model))
@@ -207,8 +237,20 @@ kill -TERM "$pid";wait "$pid" || true
 rm -rf /state/pki/db
 cp -a /home/step/pki/db /state/pki/
 chown -R 1000:1000 /state/pki/db
+umask 077
+mkdir /managed/leaf
+cd /state/pki
+step certificate create localhost /tmp/site.crt /tmp/site.key --profile leaf --ca certs/intermediate_ca.crt --ca-key secrets/intermediate_ca_key --ca-password-file secrets/ca-password --no-password --insecure --curve P-384 --kty EC --not-after 8760h >/tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+cat /tmp/site.crt certs/intermediate_ca.crt /tmp/site.key >/managed/leaf/site.pem
+cp certs/root_ca.crt /managed/leaf/root.crt
+echo step-ca >/managed/mode
+chmod 0444 /managed/mode
+chown -R 12345:12346 /managed/leaf
 step certificate fingerprint /state/pki/certs/root_ca.crt
 """)
+    Path('anchor.pem').write_text(run(*args,ca,'-ec','cat /managed/leaf/root.crt')+'\n')
+    Path('tls').mkdir()
+    https('auto')
     seed(source,Path('synthetic'),fp,password,'bundled')
     run(*args,'-v',str(Path('synthetic').resolve())+':/fixture:ro',ca,'-ec',
         'cp -a /fixture/. /inventory/; chown -R 12345:12346 /inventory')
@@ -222,47 +264,224 @@ def verify_import(cid):
         'test "$(stat -c %u:%g:%a /client/connection.json)" = 12345:12346:400 && '
         'test "$(stat -c %u:%g:%a /app/state)" = 12345:12346:700 && '
         'cmp /app/data/certs.db /app/state/current/store/backup/certs.db && '
-        'cmp /app/data/settings.key /app/state/current/store/data/settings.key')
+        'cmp /app/data/settings.key /app/state/current/store/data/settings.key && '
+        'cmp /managed/leaf/site.pem /app/state/current/store/tls/leaf/site.pem && '
+        'test ! -e /managed/leaf/site.pem.pending')
     print('PASS 3.3.0 source, backup, client mode and custom inventory owner',flush=True)
 
 
-def external(project, source, ref, fp, password, version, first):
-    # Join only the synthetic CA network. This second project has no CA image.
-    root = Path('external')
-    if first:
-        root.mkdir()
-        seed(source,root/'data',fp,password,'external')
-        secret = json.loads(compose('exec','-T','step-ui','cat','/client/connection.json'))['password']
-        (root/'pw').write_text(secret)
+def remove_trials(refs):
+    for ref,index in refs.items():
+        if run('image','ls','-q',ref):
+            digests = json.loads(run('image','inspect','--format','{{json .RepoDigests}}',ref))
+            require(ref.rsplit(':',1)[0]+'@'+index in digests,'changed trial tag')
+            run('image','rm',ref)
+
+
+def rejected(*args, reason):
+    proc = sp.run(['docker','compose',*args],capture_output=True,timeout=120)
+    require(proc.returncode and reason in proc.stderr+proc.stdout,'unexpected refusal')
+
+
+def lost_volumes(service):
+    # Reuse a downloaded reference only after cold-pull checks. A different
+    # project has empty volumes but an old installation witness on the host.
+    project = 'lost'+secrets.token_hex(12)
+    root = Path(project)
+    root.mkdir()
+    (root/'compose.yml').write_bytes(Path('compose.yml').read_bytes())
+    args = ('-p',project,'-f',str(root/'compose.yml'))
+    try:
+        for name in ('.step-ui-inventory','.step-ui-inventory.pending'):
+            witness = root/name
+            if witness.is_dir():
+                witness.rmdir()
+            witness.write_text('old-project')
+            rejected(*args,'run','--rm','--no-deps',service,reason=b'Previous installation detected')
+            witness.unlink()
+        print('PASS missing volumes and both legacy markers',service,os.environ['DOCKER_DEFAULT_PLATFORM'],flush=True)
+    finally:
+        compose(*args,'down','-v')
+
+
+def external(project, source, candidate, arch, fp):
+    # A separate registry name keeps both pulls cold even on a shared daemon.
+    saved = dict(os.environ)
+    name = project+'ext'
+    password = secrets.token_urlsafe(34)
+    helper = run('inspect','--format','{{.Config.Image}}',compose('ps','-q','step-ui'))
+    secret = json.loads(compose('exec','-T','step-ui','cat','/client/connection.json'))['password']
+    Path('external').mkdir()
+    os.chdir('external')
+    refs = {}
+    try:
+        Path('pw').write_text(secret)
+        override = dict(networks=dict(default=dict(external=True,name=project+'_default')),
+                        services={'step-ui':dict(volumes=['./pw:/secret:ro'])})
+        Path('lab.json').write_text(json.dumps(override))
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0))
-            (root/'port').write_text(str(sock.getsockname()[1]))
-    text = (ROOT/'compose.existing.yml').read_text().replace('localhost/step-ui:0.0.0-trial.1',ref)
-    (root/'compose.yml').write_text(text)
-    override = dict(networks=dict(default=dict(external=True,name=project+'_default')),
-                    services={'step-ui':dict(volumes=['./pw:/secret:ro'])})
-    (root/'lab.json').write_text(json.dumps(override))
-    saved = dict(os.environ)
-    os.chdir(root)
-    try:
-        os.environ.update(COMPOSE_PROJECT_NAME=project+'ext',COMPOSE_FILE='compose.yml:lab.json',
-                          STEP_UI_UID=str(os.getuid()),STEP_UI_GID=str(os.getgid()),
-                          STEP_UI_PORT=Path('port').read_text(),CA_URL='https://step-ca:9000',
-                          CA_ROOT_FINGERPRINT=fp,PROVISIONER_NAME='step-ui',PROVISIONER_PASSWORD_FILE='/secret')
-        require(set(compose('config','--images').splitlines())=={ref},'unexpected issuer image')
-        try:
-            compose('up','-d')
-            cid = ready()
-            login(password,version,'external')
-            run('exec',cid,'cmp','/app/data/certs.db','/app/state/current/store/backup/certs.db')
-            print('PASS external 3.3.0 bind, file credential, UI only',version,flush=True)
-        finally:
-            if not first or sys.exc_info()[0]:
-                compose('down','-v')
+            os.environ.update(COMPOSE_PROJECT_NAME=name,COMPOSE_FILE='compose.yml:lab.json',
+                              STEP_UI_UID=str(os.getuid()),STEP_UI_GID=str(os.getgid()),
+                              STEP_UI_PORT=str(sock.getsockname()[1]),CA_URL='https://step-ca:9000',
+                              CA_ROOT_FINGERPRINT=fp,PROVISIONER_NAME='step-ui',PROVISIONER_PASSWORD_FILE='/secret')
+        variant = 'external' if source else 'fresh-external'
+        if source:
+            seed(source,Path('data'),fp,password,'external')
+            https('files')
+            Path('tls').mkdir()
+            sp.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-384',
+                    '-nodes','-days','30','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost',
+                    '-addext','basicConstraints=critical,CA:FALSE','-keyout','tls/privkey.pem',
+                    '-out','tls/cert.pem'],check=True,stderr=sp.DEVNULL)
+            Path('anchor.pem').write_bytes(Path('tls/cert.pem').read_bytes())
+        template = (ROOT/('compose.existing.https.yml' if source else 'compose.external.yml')).read_text()
+        with loopback(name) as (reg,base,log):
+            for number,product in [('1','previous'),('2','ui')]:
+                version = trial(number)['image'].split(':')[-1]
+                ref = base+':'+version
+                index,entries = graph(reg,candidate,product,version)
+                require(not run('image','ls','-q',ref),'occupied external image')
+                refs[ref] = index
+                text = template.replace('localhost/step-ui:0.0.0-trial.1',ref)
+                if number=='2':
+                    require(text==previous.replace('0.0.0-trial.1','0.0.0-trial.2'),'external update drift')
+                previous = text
+                Path('compose.yml').write_text(text)
+                require(set(compose('config','--images').splitlines())=={ref},'unexpected issuer image')
+                if source and number=='1':
+                    # Historical proxy-certs recorded files mode before Caddy started.
+                    legacy = dict(services=dict(init=dict(image=helper,network_mode='none',
+                        volumes=['proxy-certs:/managed'],user='0',entrypoint=['sh','-ec',
+                        'echo files >/managed/mode; chmod 0444 /managed/mode'])),volumes={'proxy-certs':{}})
+                    Path('legacy.json').write_text(json.dumps(legacy))
+                    compose('-f','legacy.json','run','--rm','--pull','never','init')
+                start = log.stat().st_size
+                compose('up','-d')
+                cid = ready()
+                endpoint = '/v2/'+name+'/manifests/'+version
+                traffic = log.read_text()[start:]
+                require(any(method+endpoint in traffic for method in ('GET ','HEAD ')),'external registry request')
+                expected = entries[arch]['digest']
+                manifest(cid,ref,expected)
+                if number=='1':
+                    if not source:
+                        create_admin(password)
+                    login(password,version,variant,write=bool(source))
+                    compose('restart','--no-deps','step-ui')
+                    cid = ready()
+                    manifest(cid,ref,expected)
+                login(password,version,variant)
+                if source:
+                    run('exec',cid,'sh','-ec',
+                        'cd /app/state/current/store; cmp /app/data/certs.db backup/certs.db; '
+                        'cmp /app/data/settings.key backup/settings.key; cmp /app/data/settings.key data/settings.key; '
+                        'cmp /supplied/privkey.pem supplied/privkey.pem; cmp /supplied/cert.pem supplied/cert.pem')
+                print('PASS Compose pull',variant,endpoint,index,arch,expected,'UI only',flush=True)
+            if not source:
+                lost_volumes('init-state')
+            compose('stop','step-ui')
+            rejected('run','--rm','--no-deps','-e','CA_URL=https://127.0.0.1:1','step-ui',
+                     reason=b'cannot verify live CA root')
+            print('PASS unavailable external CA',arch,variant,flush=True)
     finally:
-        os.chdir('..')
-        os.environ.clear()
-        os.environ.update(saved)
+        try:
+            if Path('compose.yml').exists():
+                compose('down','-v')
+            remove_trials(refs)
+        finally:
+            os.chdir('..')
+            os.environ.clear()
+            os.environ.update(saved)
+
+
+def official():
+    return 'smallstep/step-ca:0.31.0@'+json.loads((ROOT/'scripts/issuer.json').read_text())['index']
+
+
+def restore_four(project, ref, expected, original, password, version):
+    # A stopped schema-400 inventory is bound to this exact project. Use
+    # distinct volumes for every restored component, including root escrow.
+    compose('down')
+    model = json.loads(compose('config','--format','json'))
+    names = {k:project+'_restore_'+k for k in model['volumes']}
+    Path('restore').mkdir()
+    Path('restore/compose.yml').write_text(Path('compose.yml').read_text())
+    Path('restore/anchor.pem').write_bytes(Path('anchor.pem').read_bytes())
+    Path('restore/volumes.json').write_text(json.dumps(dict(volumes={
+        k:dict(name=v) for k,v in names.items()})))
+    os.chdir('restore')
+    os.environ['COMPOSE_FILE']='compose.yml:volumes.json'
+    os.environ['STEP_UI_TLS_MODE']='step-ca'
+    try:
+        compose('create','--pull','never')
+        args = ['run','--rm','--network','none','--pull','never','--log-driver','none','--user','0','--entrypoint','bash']
+        for k in ('issuer','client','state','escrow','proxy-certs'):
+            args.extend(['-v',project+'_'+k+':/saved/'+k+':ro'])
+        for k in ('ca-state','ca-client','ca-ui-data','ca-root-key','proxy-certs'):
+            args.extend(['-v',names[k]+':/'+k])
+        restore = r"""
+cp -a /saved/issuer/. /ca-state/
+cp -a /saved/client/. /ca-client/
+cp -a /saved/state/current/store/data/. /ca-ui-data/
+cp -a /saved/proxy-certs/. /proxy-certs/
+cp -a /saved/escrow/root_ca_key{,-password} /ca-root-key/
+for pair in issuer:ca-state client:ca-client state/current/store/data:ca-ui-data proxy-certs:proxy-certs; do
+    diff -r /saved/${pair%:*} /${pair#*:}
+done
+test ! -e /ca-state/pki/secrets/root_ca_key
+test "$(stat -c '%u:%g' /ca-ui-data)" = 12345:12346
+"""
+        run(*args,official(),'-ec',restore+'cp /ca-state/pki/secrets/ca-password /ca-root-key/root_ca_key-password')
+        # Reject the mixed key in disposable destinations, then retry with
+        # empty destinations and the intact stopped originals.
+        rejected('run','--rm','--no-deps','init-ca',reason=b'Incomplete or conflicting installation')
+        compose('down','-v')
+        compose('create','--pull','never')
+        run(*args,official(),'-ec',restore)
+        compose('up','-d','--wait','step-ca')
+        pending = '/proxy-certs/leaf/site.pem.pending'
+        run(*args,official(),'-ec','touch '+pending)
+        rejected('run','--rm','--no-deps','step-ui',reason=b'reconcile pending issuance')
+        run(*args,official(),'-ec','test -f '+pending+' && rm '+pending)
+        rejected('run','--rm','--no-deps','-e','CA_URL=https://127.0.0.1:1','step-ui',
+                 reason=b'cannot verify live CA root')
+        compose('run','--rm','--no-deps','step-ui','sh','-ec','test ! -e /app/state/current')
+        print('PASS pending preserved and offline first import refused',expected,flush=True)
+        # Simulate divergence after a refused import, on the disposable
+        # restored source only. The protected original stays read-only.
+        compose('stop','step-ca')
+        run(*args,official(),'-ec','set -C; echo changed >/ca-state/pki/db/extra')
+        rejected('run','--rm','--no-deps','init-ca',reason=b'Incomplete or conflicting installation')
+        run(*args,official(),'-ec','rm /ca-state/pki/db/extra; diff -r /saved/issuer /ca-state')
+        print('PASS same-root Badger drift refused',expected,flush=True)
+        compose('up','-d')
+        cid = ready()
+        manifest(cid,ref,expected)
+        verify_import(cid)
+        require(identity()[2:]==original[2:],'restore identity')
+        login(password,version,'restored400')
+        compose('stop','step-ui')
+        offline = compose('run','--rm','-d','--no-deps','-e','CA_URL=https://127.0.0.1:1','step-ui')
+        try:
+            manifest(offline,ref,expected)
+            for _ in range(60):
+                if sp.run(['docker','exec',offline,'./main','healthcheck'],capture_output=True,timeout=10).returncode==0:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError('cached restart failed')
+            print('PASS verified offline restart',expected,flush=True)
+        finally:
+            run('stop',offline)
+        print('PASS matching schema 400 volumes, separate escrow, mixed key refused',expected,flush=True)
+    finally:
+        try:
+            compose('down','-v')
+        finally:
+            os.chdir('..')
+            del os.environ['COMPOSE_FILE']
+            os.environ['STEP_UI_TLS_MODE']='auto'
 
 
 def exercise(candidate, arch, source=None):
@@ -292,7 +511,7 @@ def exercise(candidate, arch, source=None):
                 refs[ref] = index
                 text = release['body'].split('```yaml\n')[1].split('```')[0].replace('localhost/step-ui',base)
                 if source:
-                    text = (ROOT/'compose.bundled-existing.yml').read_text().replace(
+                    text = (ROOT/'compose.bundled-existing.https.yml').read_text().replace(
                         'localhost/step-ui:0.0.0-trial.1',ref)
                 if number=='2':
                     require(text==previous.replace('0.0.0-trial.1','0.0.0-trial.2'),'more than version changed')
@@ -304,37 +523,36 @@ def exercise(candidate, arch, source=None):
                 traffic = log.read_text()[start:]
                 endpoint = '/v2/'+project+'/manifests/'+version
                 require(any(method+endpoint in traffic for method in ('GET ','HEAD ')),'no registry request')
-                image = json.loads(run('inspect','--format','{{json .ImageManifestDescriptor}}',cid))
-                require(image['digest']==entries[arch]['digest'] and
-                        run('inspect','--format','{{.Config.Image}}',cid)==ref,'wrong trial image')
+                expected = entries[arch]['digest']
+                manifest(cid,ref,expected)
                 if source:
                     verify_import(cid)
                     require(identity()[2]==old_fp,'replaced old root')
                 if number=='1':
                     if not source:
                         create_admin(password)
-                    login(password,version,'bundled' if source else 'fresh')
+                    login(password,version,'bundled' if source else 'fresh',write=bool(source))
                     original = identity()
                     compose('restart','--no-deps','step-ui')
-                    ready()
+                    cid = ready()
+                    manifest(cid,ref,expected)
+                    if source:
+                        verify_import(cid)
                 login(password,version,'bundled' if source else 'fresh')
-                if source:
-                    external(project,source,ref,old_fp,password,version,number=='1')
                 require(original==identity(),'issuer, key or process changed')
-                print('PASS Compose pull',endpoint,index,arch,image['digest'],'login, same CA and key, zero attachments',flush=True)
+                print('PASS Compose pull',endpoint,index,arch,expected,'login, same CA and key, zero attachments',flush=True)
+            if not source:
+                lost_volumes('init-ca')
+            external(project,source,candidate,arch,original[2])
+            require(original==identity(),'external checks disrupted CA')
+            if source:
+                restore_four(project,ref,expected,original,password,version)
         finally:
-            if Path('external/lab.json').exists():
-                # Clean a first-version external stack if the second pull failed.
-                compose('-p',project+'ext','-f','external/compose.yml','-f','external/lab.json','down','-v')
             if Path('compose.yml').exists():
                 compose('down','-v')
             elif Path('seed.json').exists():
                 compose('-f','seed.json','down','-v')
-            for ref,index in refs.items():
-                if run('image','ls','-q',ref):
-                    digests = json.loads(run('image','inspect','--format','{{json .RepoDigests}}',ref))
-                    require(base+'@'+index in digests,'changed trial tag')
-                    run('image','rm',ref)
+            remove_trials(refs)
 
 
 if __name__=='__main__':

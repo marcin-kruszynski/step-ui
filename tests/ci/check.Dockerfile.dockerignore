@@ -39,3 +39,4 @@
 !scripts/distribution/material.py
 !scripts/distribution/transport.py
 !compose.trial.yml
+!compose.*existing.https.yml

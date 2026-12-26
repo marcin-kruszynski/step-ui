@@ -15,7 +15,18 @@ prepare_volume() {
         exit 1
     }
 }
+# Compose creates empty directories only for absent short bind sources.
+# A legacy witness is a file, including an interrupted empty file.
+check_history() {
+    for witness in /history /history-pending; do
+        [ -d "$witness" ] && entries=$(ls -A "$witness") && [ -z "$entries" ] || {
+            echo 'Previous installation detected. Restore the original project and volumes.' >&2
+            exit 1
+        }
+    done
+}
 if [ "$#" -gt 0 ]; then
+    if [ "$1" = auto ]; then check_history; fi
     prepare_volume /app/state
     if [ "$1" = auto ]; then
         entries=$(ls -A /external)
