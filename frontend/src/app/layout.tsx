@@ -1,3 +1,4 @@
+import BuildWarning from './build-warning'
 import type { Metadata } from 'next'
 import Footer from './footer'
 import { NavigationGuardProvider } from '@/lib/navigation-guard'
@@ -30,6 +31,7 @@ export default function RootLayout({
             <AuthGate>
               <Navigation>
                 <div className="workspace">
+                  <BuildWarning />
                   <main id="content" tabIndex={-1}><CertificateAccess>{children}</CertificateAccess></main>
                   <Footer />
                 </div>

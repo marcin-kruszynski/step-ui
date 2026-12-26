@@ -110,6 +110,7 @@ type OIDCOptions struct {
 }
 
 type OIDCAuth struct {
+	lifetime      context.Context
 	opts          OIDCOptions
 	trust         *catrust.Fetcher
 	frontendURL   string
@@ -139,6 +140,7 @@ func NewOIDCAuth(opts OIDCOptions, frontendURL string, trust *catrust.Fetcher) *
 		opts.Scopes = []string{"openid", "profile", "email"}
 	}
 	return &OIDCAuth{
+		lifetime:      context.Background(),
 		opts:          opts,
 		trust:         trust,
 		frontendURL:   strings.TrimRight(frontendURL, "/"),
@@ -172,8 +174,8 @@ func (o *OIDCAuth) ensureRuntime(ctx context.Context) (*oidcRuntime, error) {
 	// Deliberately NOT the request's own context: go-oidc keeps this
 	// context for fetching the provider's signing keys later, so it must
 	// outlive the request that happened to trigger discovery. The HTTP
-	// client's 15-second timeout bounds the discovery request itself.
-	discoveryCtx := oidc.ClientContext(context.Background(), client)
+	// client's 12-second timeout bounds the discovery request itself.
+	discoveryCtx := oidc.ClientContext(o.lifetime, client)
 	provider, err := oidc.NewProvider(discoveryCtx, o.opts.IssuerURL)
 	if err != nil {
 		if warn != nil {
@@ -220,8 +222,8 @@ func (o *OIDCAuth) ensureRuntime(ctx context.Context) (*oidcRuntime, error) {
 
 // Probe tries discovery once at startup, purely to put a clear success or
 // failure line in the backend log for troubleshooting.
-func (o *OIDCAuth) Probe() {
-	if _, err := o.ensureRuntime(context.Background()); err != nil {
+func (o *OIDCAuth) Probe(ctx context.Context) {
+	if _, err := o.ensureRuntime(ctx); err != nil {
 		log.Print("WARNING: OIDC discovery failed. SSO will retry on demand.")
 		return
 	}

@@ -1,0 +1,10 @@
+set -eu
+export HOME=/tmp PATH=/tools:$PATH COSIGN_PASSWORD=''
+cd /tmp
+cosign generate-key-pair
+cp cosign.pub /trust/receipt.pub
+cd /work
+test ! -e BLOCKED
+printf 'PASS linux/amd64 linux/arm64 %s\n' "$(sha256sum SHA256SUMS | cut -d' ' -f1)" >ACCEPTED
+cosign sign-blob --key /tmp/cosign.key --tlog-upload=false --output-signature ACCEPTED.sig ACCEPTED
+cosign verify-blob --offline --insecure-ignore-tlog --key /trust/receipt.pub --signature ACCEPTED.sig ACCEPTED

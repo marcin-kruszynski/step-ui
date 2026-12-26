@@ -21,6 +21,7 @@ import (
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/settings"
 	"step-ca-webui/internal/uitls"
+	"step-ca-webui/internal/web"
 )
 
 func main() {
@@ -29,12 +30,34 @@ func main() {
 		_ = godotenv.Load("../.env")
 	}
 
-	// Administrator CLI commands run independently of the HTTP server
-	// and do not require a connection to Step CA.
-	if len(os.Args) > 1 {
+	if len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		dir, mode := os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_MODE")
+		if dir != "" || config.Port() == 8443 || mode == "files" || mode == "step-ca" || os.Getenv("STEP_UI_PUBLISHED_HTTPS") != "" {
+			if dir != "/managed" || config.Port() != 8443 || mode == "off" || os.Getenv("STEP_UI_TLS_HOST") == "" {
+				log.Fatal("Inconsistent HTTPS listener configuration")
+			}
+		}
+	}
+
+	// Installation admin commands use the running server over a private socket.
+	initialize := len(os.Args) == 2 && os.Args[1] == "initialize" && os.Getenv("STEP_UI_WEB") == "1"
+	if len(os.Args) > 1 && !initialize {
 		if os.Args[1] == "healthcheck" {
-			client := http.Client{Timeout: 3 * time.Second}
-			response, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", config.Port()))
+			client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			scheme := "http"
+			if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
+				identity, err := remoteAdmin(adminRequest{Action: "active-tls"})
+				if err != nil {
+					log.Fatal(err)
+				}
+				tr, err := uitls.HealthTransport(identity.Leaf, identity.Anchor)
+				if err != nil {
+					log.Fatal(err)
+				}
+				client.Transport = tr
+				scheme = "https"
+			}
+			response, err := client.Get(fmt.Sprintf("%s://127.0.0.1:%d/readyz", scheme, config.Port()))
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -64,8 +87,88 @@ func main() {
 		log.Fatal(err)
 	}
 
+	installed := os.Getenv("STEP_UI_WEB") == "1"
+	if _, e := os.Stat("/app/web.sha256"); e == nil && !installed {
+		log.Fatal("Keep STEP_UI_WEB enabled in the installation image")
+	}
+	if installed && os.Getenv("STEP_UI_SOURCE") != "" {
+		log.Fatal("Use doctor and migrate on a copy before regular startup")
+	}
+	fresh := false
+	var verified os.FileInfo
+	if installed {
+		if err = verifyConfig(cfg); err != nil {
+			log.Fatal(err)
+		}
+		if initialize {
+			if err = checkFresh(cfg); err != nil {
+				log.Fatal(err)
+			}
+			fresh = true
+		} else {
+			verified, err = os.Lstat(cfg.DBPath)
+			if err != nil {
+				log.Fatal("Restore the stopped inventory")
+			}
+			release, e := lockExisting(cfg.DBPath)
+			if e != nil {
+				log.Fatal(e)
+			}
+			defer release()
+			if e = inventoryAccess(cfg.DBPath); e != nil {
+				log.Fatal(e)
+			}
+			if e = validate(cfg, ""); e != nil {
+				log.Fatal(e)
+			}
+		}
+	}
+	var export web.Export
+	if os.Getenv("STEP_UI_WEB") == "1" {
+		if err := preflight(cfg); err != nil {
+			log.Fatal(err)
+		}
+		export, err = web.Load("/app/web", "/app/web.sha256", "/app/web.required")
+		if err != nil {
+			log.Fatalf("Invalid web export: %v", err)
+		}
+	}
+
+	unlock, err := lockInventory(cfg.DBPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer unlock()
+	// A previous successful open is durable even if Compose never finished
+	// waiting for an optional service. Do not silently recreate a lost DB.
+	opened := filepath.Join(filepath.Dir(cfg.DBPath), ".step-ui-owner", "opened")
+
+	if installed {
+		if _, err := os.Stat(opened); err == nil {
+			if info, err := os.Stat(cfg.DBPath); err != nil || info.Size() == 0 {
+				log.Fatal("Inventory is missing. Restore the matching database.")
+			}
+		} else if !os.IsNotExist(err) {
+			log.Fatal(err)
+		}
+	}
 	var database *db.Database
-	if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+	if fresh {
+		if _, e := os.Lstat(cfg.DBPath); !os.IsNotExist(e) {
+			log.Fatal("Inventory appeared during initialization")
+		}
+		var pin *string
+		if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
+			pin = &cfg.CARootFingerprint
+		}
+		database, err = db.Install(cfg.DBPath, pin, stamp(cfg))
+	} else if installed {
+		if !sameInventory(cfg.DBPath, verified) {
+			log.Fatal("Inventory replaced during startup")
+		}
+		cfg.SettingsKeyFile = keyPath(cfg)
+		database, err = db.Restart(cfg.DBPath)
+	} else if os.Getenv("BUNDLED_CA_CONNECTION") != "" {
 		database, err = db.NewBundledDatabase(cfg.DBPath, cfg.CARootFingerprint)
 	} else {
 		database, err = db.NewDatabase(cfg.DBPath)
@@ -74,6 +177,27 @@ func main() {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 
+	if installed {
+		if fresh {
+			release, e := lockExisting(cfg.DBPath)
+			if e != nil {
+				log.Fatal(e)
+			}
+			defer release()
+		}
+		if err := os.Mkdir(opened, 0700); err != nil && !os.IsExist(err) {
+			log.Fatal(err)
+		}
+	}
+
+	if fresh {
+		pool, e := database.DB.DB()
+		if e != nil || pool.Close() != nil {
+			log.Fatal("Cannot close initialized database")
+		}
+		fmt.Println("Initialized schema 400. Start the server in restart mode.")
+		return
+	}
 	if err := bootstrapAdmin(database, cfg); err != nil {
 		log.Fatalf("Bootstrap local administrator: %v", err)
 	}
@@ -83,23 +207,24 @@ func main() {
 
 	// Setup Gin router
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
 	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}), gin.Recovery())
 
 	// Do not trust client-supplied forwarding headers.
 	// Proxy trust must be explicitly configured before using
 	// forwarded client addresses for security decisions.
 	// Proxy headers are untrusted unless a specific proxy IP is configured.
-	// The trusted address must identify Caddy's direct TCP connection.
+	// The trusted address must identify the proxy's direct TCP connection.
 	var trustedProxies []string
-	var caddyIP net.IP
+	var proxyIP net.IP
 
 	if proxy := os.Getenv("STEP_UI_TRUSTED_PROXY"); proxy != "" {
-		caddyIP = net.ParseIP(proxy)
-		if caddyIP == nil {
+		proxyIP = net.ParseIP(proxy)
+		if proxyIP == nil {
 			log.Fatalf("Invalid STEP_UI_TRUSTED_PROXY: expected an IP address")
 		}
 
-		trustedProxies = []string{caddyIP.String()}
+		trustedProxies = []string{proxyIP.String()}
 	}
 
 	if err := r.SetTrustedProxies(trustedProxies); err != nil {
@@ -130,6 +255,8 @@ func main() {
 	r.GET("/root.cer", serveRoots)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var workers []func()
+	handlers.MonitorIssuer(ctx, trust)
 	var extensions []api.RouteExtension
 	store, err := settings.Open(database.DB, cfg.SettingsKeyFile, filepath.Dir(cfg.DBPath))
 	if err != nil {
@@ -140,28 +267,69 @@ func main() {
 		}
 		sso := api.NewSSOManager(store, trust, trustedOrigin)
 		sso.Reload()
+		workers = append(workers, sso.Stop)
 		handlers.SetSSO(sso)
 		notifications, err := alerts.New(database, store, trust, trustedOrigin)
 		if err != nil {
 			log.Fatalf("Open certificate alerts: %v", err)
 		}
 		notifications.Start(ctx)
+		workers = append(workers, notifications.Wait)
 		database.OnCertificate = notifications.Notify
 		database.OnSSOAvailability = notifications.NotifySSO
 		extensions = append(extensions, notifications.Routes())
 	}
+	var https *uitls.Manager
 	if dir := os.Getenv("STEP_UI_TLS_DIR"); dir != "" {
 		manager, err := uitls.Start(ctx, dir, os.Getenv("STEP_UI_TLS_HOST"), stepClient, trust, store)
 		if err != nil {
 			log.Fatalf("Prepare UI HTTPS: %v", err)
 		}
-		handlers.SetUITLS(manager, caddyIP)
+		if manager != nil {
+			handlers.SetUITLS(manager)
+		}
+		https = manager
+		if https == nil {
+			https, err = uitls.Files(ctx)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		handlers.SetUITLS(https)
+		workers = append(workers, https.Wait)
 	}
 	api.SetupRoutes(r, handlers, trustedOrigin, extensions...)
+	pool, err := database.DB.DB()
+	if err != nil {
+		log.Fatal(err)
+	}
+	web.Register(r, export, pool.Ping)
 
+	var gate admission
+	stopAdmin := func() {}
+	if os.Getenv("STEP_UI_WEB") == "1" {
+		stopAdmin, err = startAdmin(database.DB, &gate, adminSocket, https)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	// Start server
 	log.Printf("Starting server on port %d", cfg.Port)
-	if err := newServer(fmt.Sprintf(":%d", cfg.Port), r).ListenAndServe(); err != nil {
-		log.Fatalf("Failed to start server: %v", err)
+	server := newServer(fmt.Sprintf(":%d", cfg.Port), r)
+	if https != nil {
+		server.TLSConfig = https.Config()
 	}
+	err = serve(server, 70*time.Second, &gate)
+	cancel()
+	stopAdmin()
+	for _, wait := range workers {
+		wait()
+	}
+	if closeErr := pool.Close(); closeErr != nil {
+		log.Print(closeErr)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Print("HTTP stopped, workers stopped and database closed")
 }

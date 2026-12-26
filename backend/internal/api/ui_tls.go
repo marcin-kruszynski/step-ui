@@ -2,7 +2,6 @@ package api
 
 import (
 	"log"
-	"net"
 	"net/http"
 
 	"step-ca-webui/internal/uitls"
@@ -10,22 +9,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (h *Handlers) SetUITLS(manager *uitls.Manager, caddyIP net.IP) {
+func (h *Handlers) SetUITLS(manager *uitls.Manager) {
 	h.uiTLS = manager
-	h.caddyIP = caddyIP
 }
 
 func (h *Handlers) managesRequestHTTPS(c *gin.Context) bool {
-	// Only the built-in proxy can attest that it terminated TLS for this request.
-	// ClientIP contains the forwarded client address, so use the TCP peer.
-	return h.uiTLS != nil && h.caddyIP != nil &&
-		h.caddyIP.Equal(net.ParseIP(c.RemoteIP())) &&
-		c.GetHeader("X-Forwarded-Proto") == "https"
+	return h.uiTLS != nil && h.uiTLS.Managed() && c.Request.TLS != nil
 }
 
 func (h *Handlers) UpdateUITLS(c *gin.Context) {
 	if !h.managesRequestHTTPS(c) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Open Step UI through its managed HTTPS proxy to change certificate validity"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "Open Step UI over managed HTTPS to change certificate validity"})
 		return
 	}
 	if !h.uiTLS.Status().CanEdit {

@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+a=$1
+ui=${2:?verified UI image ID required}
+[[ $ui =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ $a == amd64 || $a == arm64 ]]
+img=smallstep/step-ca@$(jq -er --arg a "$a" '.[$a].manifest' scripts/issuer.json)
+docker image inspect --platform linux/"$a" "$img" >/dev/null || docker pull --platform linux/"$a" "$img"
+PYTHONPATH=scripts python3 -B - "$a" "$img" <<'PYPROBE'
+import preflight,sys
+item=dict(image=sys.argv[2],platform="linux/"+sys.argv[1])
+print("Verified official config and layers",preflight.issuer({"step-ca":item,"init-ca":item}))
+PYPROBE
+id=s42$(openssl rand -hex 12)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sed 's@ --with-ca-url https://step-ca:9000 @ --with-ca-url https://step-ca:9000 --acme @' scripts/init-step-ca.sh > "$tmp/init"
+for k in ec-p384 ml-dsa-65; do
+    echo "$img $a $k"
+    mkdir "$tmp/$k"
+    docker run --rm --pull never --network none --label "s42.owner=$id" --platform "linux/$a" --log-driver none \
+        -v "$tmp/$k:/proof" -e PROOF_OWNER="$(id -u):$(id -g)" --tmpfs /home/step --tmpfs /state --tmpfs /client --tmpfs /inventory --tmpfs /escrow -v "$tmp/init:/init:ro" \
+        -v "$PWD/tests/ci/issuer-matrix:/matrix:ro" -u 0 -e BUNDLED_CA_HOST=localhost -e BUNDLED_CA_KEY_TYPE="$k" \
+        -e STEP_UI_UID=1000 -e STEP_UI_GID=1000 --entrypoint bash "$img" -ec '
+        bash /init
+        cp -a /state/pki/. /home/step/pki/
+        export STEPPATH=/home/step/pki
+        step-ca "$STEPPATH/config/ca.json" --password-file "$STEPPATH/secrets/ca-password" >/tmp/server.log 2>&1 &
+        for i in {1..30}; do step ca health --root "$STEPPATH/certs/root_ca.crt" --ca-url https://localhost:9000 && break; sleep 1; done
+        step certificate inspect https://localhost:9000 --roots "$STEPPATH/certs/root_ca.crt" | grep "Curve: P-256"
+        sh /matrix'
+    docker run --rm --pull never --network none --label "s42.owner=$id" --platform "linux/$a" --log-driver none \
+        --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp -v "$tmp/$k:/proof:ro" \
+        -v "$PWD/tests/ci/pfx-check:/check:ro" --entrypoint sh "$ui" /check
+done

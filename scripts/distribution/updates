@@ -1,0 +1,10 @@
+# Read-only report of direct dependencies. No write-back or PR creation.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp frontend/package*.json backend/go.{mod,sum} "$tmp/"
+docker run --rm -v "$tmp:/src:ro" -w /src node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f \
+  npm outdated --package-lock-only --ignore-scripts --json >"$tmp/npm.json" || [[ $? == 1 ]]
+jq -e 'if has("error") then error("npm") else . end' "$tmp/npm.json"
+docker run --rm -v "$tmp:/src:ro" -w /src golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e \
+  go list -mod=readonly -m -u all

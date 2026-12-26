@@ -58,6 +58,9 @@ func defaultSSOSettings() SSOSettings {
 // SSOManager owns the current SSO configuration and the OIDCAuth built
 // from it, swapping in a new one whenever the settings are saved.
 type SSOManager struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	probes      sync.WaitGroup
 	store       *settings.Store
 	trust       *catrust.Fetcher
 	frontendURL string
@@ -67,7 +70,8 @@ type SSOManager struct {
 }
 
 func NewSSOManager(store *settings.Store, trust *catrust.Fetcher, frontendURL string) *SSOManager {
-	return &SSOManager{store: store, trust: trust, frontendURL: frontendURL}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &SSOManager{ctx: ctx, cancel: cancel, store: store, trust: trust, frontendURL: frontendURL}
 }
 
 func (m *SSOManager) load() (SSOSettings, bool, error) {
@@ -128,9 +132,17 @@ func (m *SSOManager) Reload() {
 		return
 	}
 	o := NewOIDCAuth(opts, m.frontendURL, m.trust)
+	o.lifetime = m.ctx
 	m.set(o)
 	log.Printf("SSO on: issuer=%s, redirect=%s, admin group=%q, viewer group=%q", s.IssuerURL, s.RedirectURL, s.AdminGroup, s.ViewerGroup)
-	go o.Probe()
+	m.probes.Add(1)
+	go func() { defer m.probes.Done(); o.Probe(m.ctx) }()
+}
+
+// Stop is called after HTTP handlers (including settings reloads) drain.
+func (m *SSOManager) Stop() {
+	m.cancel()
+	m.probes.Wait()
 }
 
 func (m *SSOManager) set(o *OIDCAuth) {

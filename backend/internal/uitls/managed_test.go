@@ -7,11 +7,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -26,6 +28,11 @@ import (
 
 func testPEM(t *testing.T, now time.Time) (root, bundle []byte, fp string) {
 	t.Helper()
+	return testPEMWithCurve(t, now, elliptic.P256())
+}
+
+func testPEMWithCurve(t *testing.T, now time.Time, curve elliptic.Curve) (root, bundle []byte, fp string) {
+	t.Helper()
 	cakey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +45,7 @@ func testPEM(t *testing.T, now time.Time) (root, bundle []byte, fp string) {
 	}
 	sum := sha256.Sum256(der)
 	root = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,5 +190,163 @@ func TestManagedValidityFallbackRequiresCARefusal(t *testing.T) {
 		if !slices.Equal(calls, want) {
 			t.Errorf("%v: requested validity %v, want %v", failure, calls, want)
 		}
+	}
+}
+
+func TestIntermediateExpiryBlocksActiveAndHealth(t *testing.T) {
+	now := time.Now()
+	makeCert := func(serial int64, ca bool, until time.Time, parent *x509.Certificate, signer *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if e != nil {
+			t.Fatal(e)
+		}
+		spec := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: fmt.Sprint(serial)}, BasicConstraintsValid: true, IsCA: ca, NotBefore: now.Add(-time.Hour), NotAfter: until, KeyUsage: x509.KeyUsageDigitalSignature}
+		if ca {
+			spec.KeyUsage |= x509.KeyUsageCertSign
+		} else {
+			spec.DNSNames = []string{"localhost"}
+		}
+		if parent == nil {
+			parent = spec
+			signer = key
+		}
+		der, e := x509.CreateCertificate(rand.Reader, spec, parent, &key.PublicKey, signer)
+		if e != nil {
+			t.Fatal(e)
+		}
+		cert, e := x509.ParseCertificate(der)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return cert, key
+	}
+	root, rk := makeCert(1, true, now.Add(time.Hour), nil, nil)
+	intermediate, ik := makeCert(2, true, now.Add(3*time.Second), root, rk)
+	leaf, key := makeCert(3, false, now.Add(time.Hour), intermediate, ik)
+	m := Manager{host: "localhost", anchor: root.Raw, pair: &tls.Certificate{Certificate: [][]byte{leaf.Raw, intermediate.Raw}, Leaf: leaf, PrivateKey: key}}
+	if _, _, err := m.Public(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(intermediate.NotAfter) + time.Millisecond*50)
+	if _, err := m.Config().GetCertificate(nil); err == nil {
+		t.Fatal("served expired chain")
+	}
+	if _, _, err := m.Public(); err == nil {
+		t.Fatal("healthy with expired intermediate")
+	}
+}
+
+func TestPersistentSigningReservation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.pem")
+	original := Manager{path: path}
+	if err := original.reserve(); err != nil {
+		t.Fatal(err)
+	}
+	restart := Manager{path: path, lastError: uncertain}
+	if err := restart.reserve(); err == nil {
+		t.Fatal("signed twice")
+	}
+	if err := restart.SetValidity(2, "admin"); err == nil {
+		t.Fatal("reset unresolved request")
+	}
+}
+
+func TestExpiredManagedRestart(t *testing.T) {
+	now := time.Now()
+	root, data, fp := testPEM(t, now.Add(-2*time.Hour))
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "leaf"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, b := range map[string][]byte{"mode": []byte("step-ca"), "leaf/root.crt": root, "leaf/site.pem": data} {
+		if err := os.WriteFile(filepath.Join(dir, file), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const host = "ui.example.test"
+	if Cached(dir, host, fp) || !Restartable(dir, host, fp) || Restartable(dir, "elsewhere.example.test", fp) || Restartable(dir, host, "invalid") {
+		t.Fatal("expired leaf recovery identity")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "leaf/site.pem.pending"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if Restartable(dir, host, fp) {
+		t.Fatal("recovery while pending")
+	}
+}
+func TestSuppliedCopyCommitment(t *testing.T) {
+	dir, backup, live, saved := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("STEP_UI_TLS_CERT_FILE", "server.crt")
+	t.Setenv("STEP_UI_TLS_KEY_FILE", "server.key")
+	write := func(dir, n string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, n), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{dir, backup} {
+		write(p, "mode", []byte("files"))
+	}
+	pair := func(p string, root, data []byte) {
+		cert, key := pem.Decode(data)
+		write(p, "server.crt", append(pem.EncodeToMemory(cert), root...))
+		write(p, "server.key", key)
+	}
+	root, data, _ := testPEM(t, time.Now())
+	pair(live, root, data)
+	pair(saved, root, data)
+	const host = "ui.example.test"
+	id, e := storageID(dir, live, host, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	check := func() error { return checkCopies(dir, backup, live, saved, host, "", id) }
+	if e = check(); e != nil {
+		t.Fatal(e)
+	}
+	if checkCopies(dir, backup, live, live, host, "", id) == nil {
+		t.Fatal("alias")
+	}
+	other, second, _ := testPEM(t, time.Now())
+	pair(live, other, second)
+	if check() == nil {
+		t.Fatal("changed working pair")
+	}
+	pair(saved, other, second)
+	if check() == nil {
+		t.Fatal("both pairs substituted")
+	}
+	pair(live, root, data)
+	if check() == nil {
+		t.Fatal("changed backup")
+	}
+}
+
+func TestRenewalDefaultSuccessAndPublicFailure(t *testing.T) {
+	root, data, fp := testPEMWithCurve(t, time.Now(), elliptic.P384())
+	pool := x509.NewCertPool()
+	pool.AddCert(pinnedRoot(root, fp))
+	var calls []int
+	m := Manager{host: "ui.example.test", keyType: step.DefaultKeyType, roots: pool, path: filepath.Join(t.TempDir(), "site.pem"), policy: validityPolicy{Days: 2}}
+	m.issue = func(_ context.Context, days int) ([]byte, error) {
+		calls = append(calls, days)
+		if days > 0 {
+			return nil, &step.ValidityError{Days: days, Maximum: "restricted-policy"}
+		}
+		return data, nil
+	}
+	if e := m.replace(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	r := m.Renewal()
+	if !slices.Equal(calls, []int{2, 0}) || !r.UsedDefault || r.Pending || r.Error != "" || !m.Status().UsedDefault || !r.NotAfter.Equal(m.leaf.NotAfter) {
+		t.Fatal(calls, r)
+	}
+	if e := m.replace(t.Context()); e == nil {
+		t.Fatal("expected actual refusal while prior leaf is fresh")
+	}
+	r = m.Renewal()
+	if r.UsedDefault || r.Error == "" || r.Stopped || r.Error == m.Status().Error {
+		t.Fatal("did not separate private failure", r)
 	}
 }

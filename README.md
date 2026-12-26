@@ -4,10 +4,10 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
 
-- **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Choose this if you’re starting from scratch.
+- **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Restricted to isolated tests pending upstream fixes.
 - **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
 
-**Step UI 3.3.0** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
+**Working version 4.0.0-dev** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
 
 **Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
 
@@ -15,39 +15,43 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ## Quick start
 
-**Run the UI and Step CA together on your computer.** You need Docker running with Compose 2.24.4 or newer. Download and unpack this repository, or clone it with Git.
+[Local distribution rehearsal](docs/distribution.md) · Linux AMD64 and ARM64, no release.
+
+This checkout is for isolated testing. No 4.0 release image is available. Keep existing installations on their current version. Read the [migration checks](docs/migration.md) before changing any configuration.
+
+Use Docker with Compose 5.8.1 (minimum tested), Python 3.10+ (python3 on Unix, py -3 on Windows) and preloaded local images. To prepare them from a clean Git checkout on a build host, run the following commands. Use an external test CA. See [Polish instructions](docs/START-PL.md).
 
 ```sh
-git clone https://github.com/marcin-kruszynski/step-ui.git
-cd step-ui
+bash scripts/build.sh
 ```
-
+ Keep the project name fixed.
+For offline use, transfer only the UI image with Docker save/load. Keep the scripts, Compose files and private data together under one project name.
 From the project directory, start the wizard for your platform.
 
 | Linux or macOS | Windows (PowerShell) |
 | --- | --- |
-| `./setup.sh --with-ca configure` | `.\setup.bat --with-ca configure` |
+| `./setup.sh new` | `.\setup.bat new` |
 
-1. Press **Enter** to accept the local defaults, including **Run a bundled Step CA?** Confirm **Save .env and start these services?** to start the stack.
+1. Type **NEW** to confirm the first installation. Then press **Enter** to accept the local defaults, choosing an external CA and entering its HTTPS URL, root fingerprint and provisioner credentials. Confirm **Save .env and start these services?** to start the stack.
 2. When prompted, create your UI administrator and choose a password of at least 12 characters.
 3. Open **http://localhost:3000** on the same computer and sign in. If you changed the port, use the address printed by setup.
 
 ### Choose another setup
 
-Pick a command for your **first start**. Each opens the wizard with the corresponding defaults. On Windows, replace `./setup.sh` with `.\setup.bat` and keep the arguments.
+Use `new` only for a **first start**. Type `NEW` to confirm an empty inventory. Enter cancels. For 3.x, preserve the configuration and run [doctor and migrate on separate copies](docs/migration.md). Each opens the wizard with the corresponding defaults. On Windows, replace `./setup.sh` with `.\setup.bat` and keep the arguments.
 
 | Where will you open the UI? | Start a Step CA container with the UI | Use your existing Step CA |
 | --- | --- | --- |
-| This computer · HTTP | `./setup.sh --with-ca --loopback configure` | `./setup.sh --loopback configure` |
-| This computer · HTTPS | `./setup.sh --with-ca --loopback --https configure` | `./setup.sh --loopback --https configure` |
-| Another device on the LAN · HTTP | `./setup.sh --with-ca --lan configure` | `./setup.sh --lan configure` |
-| Another device on the LAN · HTTPS | `./setup.sh --with-ca --https --lan configure` | `./setup.sh --https --lan configure` |
+| This computer · HTTP | `./setup.sh --with-ca --loopback new` | `./setup.sh --loopback new` |
+| This computer · HTTPS | `./setup.sh --with-ca --loopback --https new` | `./setup.sh --loopback --https new` |
+| Another device on the LAN · HTTP | `./setup.sh --with-ca --lan new` | `./setup.sh --lan new` |
+| Another device on the LAN · HTTPS | `./setup.sh --with-ca --https --lan new` | `./setup.sh --https --lan new` |
 
 **Using your own Step CA?** Answer **No** to **Run a bundled Step CA?** Enter your instance’s HTTPS URL (reachable from the UI backend container), trusted root fingerprint, and JWK provisioner name and password. [Find your Step CA settings](docs/deployment.md#connect-an-existing-step-ca).
 
-**LAN access.** Enter the name or LAN IP you’ll open in the browser, such as `192.168.1.50`. The CA port can stay local. With HTTPS enabled, Caddy uses your TLS files or gets a certificate from Step CA. For the latter, follow the printed command to copy the public root, verify its fingerprint and install it on the client. [HTTPS and client trust](docs/deployment.md#https-with-caddy).
+**LAN access.** Enter the name or LAN IP you’ll open in the browser, such as `192.168.1.50`. The CA port can stay local. With HTTPS enabled, Step UI uses your TLS files or gets a certificate from Step CA. For the latter, follow the printed command to copy the public root, verify its fingerprint and install it on the client. [HTTPS and client trust](docs/deployment.md#native-https).
 
-Setup saves your choices in `.env`. Check the stack with `./setup.sh status`, stop it with `./setup.sh down` (data is preserved), and start it again with `./setup.sh`. Rerun `configure` to change settings.
+Setup validates your choices before saving `.env`. Keep `.step-ui-inventory` with it after startup. Use a separate project and directory for another CA. Check the stack with `./setup.sh status`, stop it with `./setup.sh down` (data is preserved), and [bring the existing issuer online](docs/operations.md) before restarting with `./setup.sh`. Use `configure` only with a stopped, intact 4.x panel. Restore the complete set if any data is missing.
 
 ## Issue your first certificate
 

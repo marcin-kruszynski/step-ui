@@ -10,18 +10,24 @@ function choice(days: number) {
   return days === 0 ? 'default' : 'custom'
 }
 
-export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStatus; canEdit: boolean }) {
+export default function UITLSSettings({ initial, canEdit, available }: { initial: UITLSStatus; canEdit: boolean; available: boolean }) {
   const { admin } = useAuth()
   const [status, setStatus] = useState(initial)
   const [mode, setMode] = useState(choice(initial.days))
   const [days, setDays] = useState(initial.days > 0 ? String(initial.days) : '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const editable = canEdit && status.can_edit
+  const editable = !status.stopped && !status.files && canEdit && status.can_edit && available
+  useEffect(() => {
+    setStatus(previous => initial.files ? initial : {
+      ...previous, used_default: initial.used_default, not_after: initial.not_after, error: initial.error, stopped: initial.stopped,
+      pending: initial.pending, can_edit: initial.can_edit,
+    })
+  }, [initial])
   const requestedDays = mode === 'max' ? -1 : mode === 'default' ? 0 : Number(days)
 
   useEffect(() => {
-    if (!status.pending && !status.error) return
+    if (status.stopped || status.files || (!status.pending && !status.error)) return
     let cancelled = false
     const refresh = async () => {
       try {
@@ -50,7 +56,7 @@ export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStat
     }
     const timer = window.setInterval(() => { void refresh() }, 5000)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [status.pending, status.error, admin?.auth_source])
+  }, [status.stopped, status.files, status.pending, status.error, admin?.auth_source])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -71,7 +77,7 @@ export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStat
       <div className="border-b border-line px-4 py-2.5">
         <h2 id="ui-tls-heading" className="text-base font-semibold text-ink">HTTPS certificate</h2>
         <p className="mt-1 text-sm text-subtle">
-          Step UI issues the certificate for <strong>{status.host}</strong> and reloads Caddy automatically.
+          {status.files ? 'Supplied certificate' : 'Managed certificate'} for <strong>{status.host}</strong>.
         </p>
       </div>
       <div className="space-y-3 p-4">
@@ -80,6 +86,9 @@ export default function UITLSSettings({ initial, canEdit }: { initial: UITLSStat
         </p>
         <p className="text-sm text-subtle" role="status">
           {saving ? 'Saving validity…' : status.error ? status.error :
+            status.files ? 'Replace both PEM files to renew. Step UI checks them every five seconds.' :
+            status.used_default && !status.pending ? 'Certificate renewed with the CA default validity. The CA declined the requested validity.' :
+            !available ? 'Renewal is waiting for Step CA.' :
             status.pending ? 'Issuing a replacement certificate…' : 'Automatic renewal is enabled.'}
         </p>
         {editable && (

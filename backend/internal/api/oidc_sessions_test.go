@@ -26,6 +26,7 @@ import (
 	"step-ca-webui/internal/catrust"
 	"step-ca-webui/internal/db"
 	"step-ca-webui/internal/settings"
+	"step-ca-webui/internal/web"
 )
 
 func TestOIDCGroupEvidence(t *testing.T) {
@@ -131,6 +132,7 @@ func TestOIDCCallbackLifecycle(t *testing.T) {
 		RedirectURL: origin + "/api/auth/oidc/callback", AdminGroup: "ops", ViewerGroup: "read"}, origin, catrust.New("", "")))
 	h.SetSSO(mgr)
 	SetupRoutes(router, h, origin)
+	web.Register(router, nil, nil)
 	app.Start()
 	defer app.Close()
 
@@ -159,6 +161,16 @@ func TestOIDCCallbackLifecycle(t *testing.T) {
 		}
 		if resp.StatusCode != 302 || resp.Header.Get("Location") != target {
 			t.Fatalf("expected login result %q", want)
+		}
+		if want != "" {
+			redirect, err := c.Get(target)
+			if err != nil {
+				t.Fatal("login error redirect failed")
+			}
+			redirect.Body.Close()
+			if redirect.StatusCode != 302 || redirect.Header.Get("Location") != "/?sso_error="+url.QueryEscape(want) {
+				t.Fatal("incorrect return to local login")
+			}
 		}
 		return c
 	}

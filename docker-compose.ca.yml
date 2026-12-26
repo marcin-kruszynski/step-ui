@@ -1,15 +1,41 @@
 # Optional local issuer. Its inventory stays paired with this CA.
-x-ca-ui-data: &ca-ui-data ca-ui-data:/app/data
+x-ca-ui-data: &ca-ui-data
+  type: volume
+  source: ca-ui-data
+  target: /app/data
+  volume:
+    nocopy: true
 
 services:
   init-data:
+    image: "${STEP_UI_IMAGE:-step-ui:local}"
+    user: "0:0"
+    network_mode: none
+    read_only: true
     volumes:
       - *ca-ui-data
+    # Block upgrades even with a prebuilt backend that predates the startup check.
+    environment:
+      - &retired_api_token STEP_UI_RETIRED_API_TOKEN=${API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -n "$$STEP_UI_RETIRED_API_TOKEN" ]; then
+          echo "Shared API token removed. Restrict backend access before removing API_AUTH_TOKEN, NEXT_PUBLIC_API_AUTH_TOKEN and their _FILE variants. See docs/migration.md#api-auth-token" >&2
+          exit 1
+        fi
+        if [ -z "$$(ls -A /app/data)" ]; then
+          chown "$$1" /app/data
+          chmod 0700 /app/data
+          # Bind an unused volume to its new CA before either service runs.
+          cat /proc/sys/kernel/random/uuid > /app/data/.step-ui-bootstrap
+        fi
+      - init-data
+      - "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
 
   init-ca:
-    build:
-      context: ./ca
-      target: bootstrap
+    image: &issuer "smallstep/step-ca:0.31.0@sha256:6ff9152b060fda4002b866be24f483d2ec306e73ddcf5be7a6b0dea0c4da296a"
     user: "0:0"
     network_mode: none
     read_only: true
@@ -33,9 +59,12 @@ services:
       - ca-state:/state
       - ca-client:/client
       - ca-ui-data:/inventory:ro
+      # Only the initializer ever sees the root key. Neither the running CA
+      # nor the panel mounts this volume.
+      - ca-root-key:/escrow
 
   step-ca:
-    build: ./ca
+    image: *issuer
     entrypoint: ["/usr/local/bin/step-ca"]
     command: ["/home/step/pki/config/ca.json", "--password-file", "/home/step/pki/secrets/ca-password"]
     environment:
@@ -58,7 +87,7 @@ services:
       retries: 12
     restart: unless-stopped
 
-  backend:
+  step-ui:
     environment:
       CA_URL: https://step-ca:9000
       CA_PUBLIC_URL: "https://${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}:${BUNDLED_CA_PORT:-9000}"
@@ -75,7 +104,7 @@ services:
       - ca_egress
     depends_on:
       step-ca:
-        condition: service_healthy
+        condition: service_started
 
 networks:
   ca_egress:
@@ -85,3 +114,6 @@ volumes:
   ca-state:
   ca-client:
   ca-ui-data:
+  # Root private key and its own password. Back it up separately from the
+  # ordinary data copies; see docs/operations.md#root-key-escrow.
+  ca-root-key:

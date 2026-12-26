@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+version=$1
+service=$2
+root=$PWD/$version
+image=$project-$version-$service
+file=$root/$service/Dockerfile
+args=()
+if [[ ($service == backend || $service == previous) && $version == current ]]; then
+  file=$root/Dockerfile
+  revision=$tree
+  if [[ $service == previous ]]; then revision=$tree-A; fi
+  args=(--build-arg "SOURCE_TREE=$revision" --build-arg "APP_VERSION=$(cat "$root/VERSION")")
+fi
+if [[ $service == frontend && $version != control ]]; then
+  (cd current/tests/ci; python3 -B -c 'from inputs import registry; from pathlib import Path; import sys; registry(Path(sys.argv[1]))' "$root")
+fi
+if [[ $service == ca ]]; then root=$root/ca; fi
+if [[ $service == ca && $version == current ]]; then
+  arch=$(docker version --format "{{.Server.Arch}}")
+  docker pull "smallstep/step-ca@$(jq -er --arg a "$arch" '.[$a].manifest' current/scripts/issuer.json)"
+  exit 0
+elif [[ $service != ca && $file == "$root/Dockerfile" ]]; then
+  cmp "$file.dockerignore" "$root/.dockerignore"
+  # Only the enumerated dependency retrieval commands may use networking.
+  if grep '^RUN ' "$file" | grep -vxF -e 'RUN if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then apt-get update && apt-get --download-only install -y --no-install-recommends gcc-aarch64-linux-gnu=4:12.2.0-3 libc6-dev-arm64-cross=2.36-8cross1 && cd /var/cache/apt/archives && sha256sum *.deb | cmp - /cross.lock; fi' -e 'RUN mkdir /cache && apk --cache-dir /cache update && apk --cache-dir /cache cache download openssl' -e 'RUN npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org' -e 'RUN GOPROXY=https://proxy.golang.org go mod download' | grep -v '^RUN --network=none '; then exit 1; fi
+  adapter=$file
+else
+# Use a sibling adapter and its own Dockerfile-specific ignore file.
+adapter=$file.ci
+if [[ $service == ca ]]; then
+  echo '**' > "$adapter.dockerignore"
+else
+  cp "$file.dockerignore" "$adapter.dockerignore"
+fi
+# Network exceptions are only for dependency retrieval. Fail closed on new RUNs.
+sed -e 's/^RUN /RUN --network=none /' \
+    -e 's/^RUN --network=none npm ci$/RUN npm ci --ignore-scripts --no-audit --registry=https:\/\/registry.npmjs.org\nRUN --network=none npm rebuild --offline/' \
+    -e 's/^RUN --network=none go mod download$/RUN GOPROXY=https:\/\/proxy.golang.org go mod download/' \
+    -e 's/^RUN --network=none apk add /RUN apk add /' \
+    -e 's/^RUN --network=none apt-get update/RUN apt-get update/' \
+    -e '/^RUN --network=none --mount=type=cache,target=\/go\/pkg\/mod/c RUN GOPROXY=https://proxy.golang.org go mod download\nRUN --network=none \\' \
+    -e 's/--mount=type=cache,target=\/root\/.cache\/go-build //g' \
+    -e 's@mkdir -p /build-info@test ! -e /source/ci-denied \&\& mkdir -p /build-info@' "$file" > "$adapter"
+fi
+touch "$root/ci-denied"
+python3 -IB current/tests/ci/resources.py "$image" "${args[@]}" -f "$adapter" "$root"
+if [[ $version == current && $service != ca ]]; then
+  test "$(docker image inspect -f '{{index .Config.Labels "io.step-ui.tree"}}' "$image")" = "$revision"
+  echo "IMAGE $service $revision $(docker image inspect -f '{{.Id}}' "$image")"
+fi

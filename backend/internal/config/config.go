@@ -78,6 +78,11 @@ func Port() int {
 func DBPath() string { return getEnv("DB_PATH", "./data/certs.db") }
 
 func Load() (*Config, error) {
+	for _, key := range []string{"STEP_UI_LEGACY", "STEP_UI_API_PORT", "STEP_UI_BACKEND_IMAGE", "STEP_UI_FRONTEND_IMAGE", "INTERNAL_BACKEND_URL", "NEXT_PUBLIC_API_URL", "API_URL"} {
+		if os.Getenv(key) != "" {
+			return nil, fmt.Errorf("obsolete %s: check old API clients and use STEP_UI_ORIGIN and STEP_UI_IMAGE", key)
+		}
+	}
 	// Compose signals presence only. Also check native installs and old overlays
 	// before opening any secret files or starting the API.
 	for _, name := range []string{

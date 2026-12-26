@@ -1,0 +1,39 @@
+set -eu
+cd /tmp
+umask 077
+head -c 32 /dev/urandom | base64 >/proof/password
+root=/home/step/pki/certs/root_ca.crt
+pw=/home/step/pki/secrets/provisioner-password
+for key in P-256 P-384 RSA2048 RSA3072 ML-DSA-44 ML-DSA-65 ML-DSA-87; do
+ case "$key" in
+ P-*) set -- --kty EC --curve "$key";;
+ RSA*) set -- --kty RSA --size "${key#RSA}";;
+ *) set -- --kty "$key";;
+ esac
+ step ca certificate localhost "$key.pem" "$key.key" "$@" --root "$root" --provisioner step-ui --provisioner-password-file "$pw" --ca-url https://localhost:9000
+ step certificate verify "$key.pem" --roots "$root"
+ detail=$(step certificate inspect "$key.pem")
+ case "$key" in
+ P-*) echo "$detail" | grep -F "Curve: $key" ;;
+ RSA*) echo "$detail" | grep -F 'Public Key Algorithm: RSA'
+       echo "$detail" | grep -F "Public-Key: (${key#RSA} bit)" ;;
+ *) echo "$detail" | grep -F "Public Key Algorithm: $key" ;;
+ esac
+ step certificate create localhost "$key.csr" "$key.csr.key" --csr --password-file "$pw" "$@"
+ step ca sign "$key.csr" "$key.csr.pem" --root "$root" --ca-url https://localhost:9000 --provisioner step-ui --provisioner-password-file "$pw"
+ step certificate verify "$key.csr.pem" --roots "$root"
+ step ca renew "$key.pem" "$key.key" --force --root "$root" --ca-url https://localhost:9000
+ step certificate verify "$key.pem" --roots "$root"
+ step ca revoke --cert "$key.pem" --key "$key.key" --root "$root" --ca-url https://localhost:9000
+ if step ca renew "$key.pem" "$key.key" --force --root "$root" --ca-url https://localhost:9000 > refusal 2>&1; then exit 1; fi
+ grep -Ei 'revoked|lacked necessary authorization|unauthorized|forbidden' refusal
+ step certificate p12 "/proof/$key.p12" "$key.pem" "$key.key" --password-file /proof/password
+ cp "$key.pem" "/proof/$key.pem"
+ test -s "/proof/$key.p12"
+ echo PASS "$key"
+done
+step ca certificate localhost acme.crt acme.key --root "$root" --ca-url https://localhost:9000 --provisioner acme --standalone
+step certificate verify acme.crt --roots "$root"
+cp acme.crt /proof/other.pem
+chown "$PROOF_OWNER" /proof/*
+echo PASS-ACME

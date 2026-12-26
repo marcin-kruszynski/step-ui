@@ -1,4 +1,4 @@
-// Both next.config.js (build/dev) and the standalone server check their own environment.
+// Build and development must reject retired settings before Next can inline them.
 module.exports = function retiredApiTokenError() {
   const name = [
     'API_AUTH_TOKEN', 'API_AUTH_TOKEN_FILE',

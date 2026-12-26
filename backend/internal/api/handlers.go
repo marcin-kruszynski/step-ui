@@ -25,7 +25,16 @@ import (
 	"github.com/google/uuid"
 )
 
+// Authority isolates operations with external side effects from local packaging.
+type Authority interface {
+	IssueCertificate(context.Context, string, []string, int, string) (*step.CertBundle, error)
+	SignCSR(context.Context, string, int) (*step.CertBundle, error)
+	RevokeCertificate(context.Context, string) error
+}
+
 type Handlers struct {
+	issuer           issuerHealth
+	authority        Authority
 	running          sync.Map
 	checks           oidcChecks
 	oidcMu           sync.Mutex
@@ -34,7 +43,6 @@ type Handlers struct {
 	sso              *SSOManager
 	uiTLS            *uitls.Manager
 	plainHTTPSession bool
-	caddyIP          net.IP
 	db               *db.Database
 	stepClient       *step.StepClient
 }
@@ -43,6 +51,7 @@ func NewHandlers(database *db.Database, stepClient *step.StepClient) *Handlers {
 	return &Handlers{
 		db:         database,
 		stepClient: stepClient,
+		authority:  stepClient,
 	}
 }
 
@@ -250,7 +259,7 @@ func (h *Handlers) issueCertificate(c *gin.Context, req IssueRequest, source *db
 	defer release()
 	// A parsed leaf means issuance succeeded, even if step could not provide the key.
 	ctx := c.Request.Context()
-	bundle, deliveryErr := h.stepClient.IssueCertificate(signCtx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
+	bundle, deliveryErr := h.authority.IssueCertificate(signCtx, req.CN, req.SANs, req.NotAfterDays, req.KeyType)
 	names, _ := json.Marshal(req.SANs)
 	if !h.signed(c, id, bundle, deliveryErr, "ca_issue", db.Certificate{CN: req.CN, SANs: string(names), RequestedValidityDays: req.NotAfterDays, KeyType: req.KeyType, KeyStrategy: "server"}) {
 		return
@@ -396,7 +405,7 @@ func (h *Handlers) SignCSR(c *gin.Context) {
 	}
 	defer release()
 	// Sign CSR using step CLI
-	bundle, err := h.stepClient.SignCSR(signCtx, req.CSRPEM, req.NotAfterDays)
+	bundle, err := h.authority.SignCSR(signCtx, req.CSRPEM, req.NotAfterDays)
 	meta := db.Certificate{KeyStrategy: "csr", RequestedValidityDays: req.NotAfterDays}
 	if bundle != nil {
 		names, _ := json.Marshal(bundle.SANs)
@@ -631,7 +640,7 @@ func (h *Handlers) RevokeCertificate(c *gin.Context) {
 		return
 	}
 	evidence := targetEvidence(h.db.DB, cert, serial, db.RootID(h.stepClient.CARootFingerprint))
-	if err := h.stepClient.RevokeCertificate(ctx, serial); err != nil {
+	if err := h.authority.RevokeCertificate(ctx, serial); err != nil {
 		var uncertain *step.UnconfirmedRevocation
 		c.Set("certificateFailureReason", "ca_revoke")
 		status := stepErrorStatus(err, 502)
@@ -688,16 +697,14 @@ func (h *Handlers) respondCASettings(c *gin.Context, preferences *db.CASettings)
 		"default_validity_days": preferences.DefaultValidityDays,
 		"ca_url":                h.stepClient.PublicURL,
 		"root_fingerprint":      h.stepClient.CARootFingerprint,
-		"acme_directories": []string{
-			h.stepClient.PublicURL + "/acme/acme/directory",
-		},
-		"default_dns_suffix":  preferences.DefaultDNSSuffix,
-		"append_dns_suffix":   preferences.AppendDNSSuffix,
-		"retain_certificates": preferences.RetainCertificates,
-		"retain_private_keys": false,
+		"ca_available":          h.issuer.available.Load(),
+		"default_dns_suffix":    preferences.DefaultDNSSuffix,
+		"append_dns_suffix":     preferences.AppendDNSSuffix,
+		"retain_certificates":   preferences.RetainCertificates,
+		"retain_private_keys":   false,
 	}
 
-	if h.managesRequestHTTPS(c) {
+	if h.uiTLS != nil && c.Request.TLS != nil {
 		settings["ui_tls"] = h.uiTLS.Status()
 	}
 
@@ -763,7 +770,16 @@ func (h *Handlers) UpdateCASettings(c *gin.Context) {
 
 // Health check endpoint
 func (h *Handlers) Health(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "healthy", "timestamp": time.Now().UTC(), "ca_root_fingerprint_configured": h.stepClient != nil && h.stepClient.CARootFingerprint != ""})
+	if h.uiTLS != nil && c.Request.TLS != nil {
+		if h.uiTLS.Managed() {
+			// Public polling must not renew an idle OIDC session or expose policy.
+			c.JSON(http.StatusOK, gin.H{"status": "healthy", "ca_available": h.issuer.available.Load(), "renewal": h.uiTLS.Renewal()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "healthy", "ca_available": h.issuer.available.Load(), "ui_tls": h.uiTLS.Status()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "healthy", "ca_available": h.issuer.available.Load(), "timestamp": time.Now().UTC(), "ca_root_fingerprint_configured": h.stepClient != nil && h.stepClient.CARootFingerprint != ""})
 }
 
 // 2026-10-24: List certificates manually moved into the archive.

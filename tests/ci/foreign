@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+expected=$(bash tests/ci/tree)
+foreign=$(mktemp ./s38-untracked.XXXXXXXX)
+trap 'rm -f -- "$foreign"' EXIT
+python3 -c 'import uuid; print(uuid.uuid4())' > "$foreign"
+blob=$(git hash-object "$foreign")
+absent() { if git cat-file -e "$blob" 2>/dev/null; then exit 1; fi; }
+absent
+actual=$(bash tests/ci/tree)
+test "$actual" != "$expected"
+absent
+rc=0
+result=$(bash tests/ci/run guard "$expected" 2>&1) || rc=$?
+[[ $rc == 1 && $result == "Tree mismatch $actual" ]]
+absent
+rm -f -- "$foreign"
+trap - EXIT
+test "$(bash tests/ci/tree)" = "$expected"
+echo 'PASS untracked input rejected before Docker, blob absent before and after both snapshots'

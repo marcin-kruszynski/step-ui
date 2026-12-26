@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+mkdir -p "$HOME/control/frontend"
+cd "$HOME/control/frontend"
+cat > package.json <<'JSON'
+{"name":"network-check","version":"1.0.0","scripts":{"postinstall":"node check.cjs install","build":"node check.cjs compile"}}
+JSON
+echo '{"name":"network-check","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"network-check","version":"1.0.0","hasInstallScript":true}}}' > package-lock.json
+cat > check.cjs <<'JS'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+assert.deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo'])
+assert(!fs.existsSync('/source/ci-denied'))
+fs.writeFileSync('/'+process.argv[2], 'offline')
+JS
+cat > Dockerfile <<'DOCKER'
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+WORKDIR /source
+COPY . .
+WORKDIR /source/frontend
+RUN npm ci
+RUN test -f /install && npm run build && test -f /compile
+DOCKER
+printf '**\n!frontend/**\n' > Dockerfile.dockerignore
+cd "$HOME"
+bash current/tests/ci/build control frontend
+echo 'PASS isolated install and compile, excluded input'

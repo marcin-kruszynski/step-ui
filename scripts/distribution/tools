@@ -1,0 +1,41 @@
+set -euo pipefail
+umask 077
+mkdir "$1"
+case $(uname -m) in
+ x86_64) filter='amd64|x86_64|64bit';;
+ aarch64) filter='arm64|ARM64';;
+ *) exit 1;;
+esac
+while read -r hash url; do
+  [[ $url =~ $filter ]] || continue
+  file="$1/${url##*/}"
+  cached="$(dirname "$(dirname "$1")")/tools/${url##*/}"
+  if [[ -f $cached ]]; then
+    cp "$cached" "$file"
+  else
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "$url" -o "$file"
+  fi
+  echo "${hash#*:}  $file"|sha256sum -c -
+  case $url in
+    */cosign-*) install "$file" "$1/cosign";;
+    */go-containerregistry_*) tar -C "$1" -xf "$file" crane;;
+    */trivy_*) tar -C "$1" -xf "$file" trivy;;
+  esac
+done < "$(dirname "$0")/tools.lock"
+if [[ $DOCKER_HOST != unix:///var/run/docker.sock ]]; then
+  mkdir -p "$DOCKER_CONFIG/cli-plugins"
+  case $(uname -m) in
+    x86_64) arch=amd64; bx=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
+            compose=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359;;
+    aarch64) arch=arm64; bx=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8
+             compose=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce;;
+  esac
+  plugin(){
+    local file="$DOCKER_CONFIG/cli-plugins/docker-$1"
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 "$3" -o "$file"
+    echo "$2  $file" | sha256sum -c -
+    chmod 700 "$file"
+  }
+  plugin buildx "$bx" "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-$arch"
+  plugin compose "$compose" "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$(uname -m)"
+fi

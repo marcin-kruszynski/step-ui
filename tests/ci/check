@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+job=$1
+image=$project-$job
+echo "Building $job dependencies"
+python3 -IB tests/ci/resources.py "$image" -f tests/ci/check.Dockerfile --target "$job" .
+if [[ $job == browser ]]; then exit 0; fi
+run=(docker run --sig-proxy=false --rm --pull never --label "s37.owner=$owner" --network none --log-driver none "$image")
+negative() {
+  local expected=$1 status=0
+  "${run[@]}" sh -ec "$2" >/dev/null 2>&1 || status=$?
+  test "$status" = "$expected"
+  echo "PASS rejected $3"
+}
+case $job in
+ server) negative 41 'rm /usr/local/bin/step; sh /checks/server' 'missing Step CLI' ;;
+ installers)
+  negative 41 'rm /bin/bash; python suites.py launcher' 'missing Bash'
+  negative 43 'rm tests/test_wizard.py; python suites.py wizard' 'missing wizard suite' ;;
+esac
+echo "Testing $job offline"
+"${run[@]}" 2>/dev/null | python3 -IB tests/ci/count.py "$job"

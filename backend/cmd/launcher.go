@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+
 	"fmt"
 	"os"
 	"os/signal"
@@ -37,6 +38,30 @@ func configuredStepClient(cfg *config.Config) (*step.StepClient, error) {
 
 func runCommand(args []string) error {
 	switch {
+	case len(args) == 1 && args[0] == "tls-id":
+		c, err := config.Load()
+		if err != nil {
+			return err
+		}
+		if _, err = configuredStepClient(c); err != nil {
+			return err
+		}
+		id, err := uitls.StorageID(os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_HOST"), c.CARootFingerprint)
+		if err != nil {
+			return err
+		}
+		fmt.Println(id)
+		return nil
+	case len(args) == 1 && args[0] == "identify":
+		return identify()
+	case len(args) == 1 && (args[0] == "doctor" || args[0] == "migrate"):
+		return doctor(args[0] == "migrate")
+	case len(args) == 1 && args[0] == "check-tls":
+		_, err := uitls.Supplied()
+		if err != nil {
+			return fmt.Errorf("invalid TLS certificate or private key")
+		}
+		return nil
 	case args[0] == "admin":
 		return runAdminCLI(args[1:])
 	case len(args) == 1 && args[0] == "setup":
@@ -66,7 +91,7 @@ func runCommand(args []string) error {
 					return err
 				}
 				fmt.Println("To trust the UI on another device, copy the public CA root from the Docker host:")
-				fmt.Printf("  docker compose cp backend:%s/leaf/root.crt ./step-ui-root.crt\n", dir)
+				fmt.Printf("  docker compose cp step-ui:%s/leaf/root.crt ./step-ui-root.crt\n", dir)
 				fmt.Printf("Verify its SHA-256 fingerprint (%s) before importing it into the client's trust store.\n", client.CARootFingerprint)
 			}
 		}
@@ -86,7 +111,7 @@ func runCommand(args []string) error {
 		}
 		if args[0] == "fingerprint" {
 			if client.CARootFingerprint == "" {
-				return fmt.Errorf("the backend has no configured root fingerprint")
+				return fmt.Errorf("step-ui has no configured root fingerprint")
 			}
 			fmt.Printf("CA_ROOT_FINGERPRINT=%s\n", client.CARootFingerprint)
 			return nil

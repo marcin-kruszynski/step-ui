@@ -26,6 +26,8 @@ import (
 )
 
 // cacheFor: how long a fetched root is reused before fetching again.
+var ErrUnavailable = errors.New("CA root temporarily unavailable")
+
 const cacheFor = 24 * time.Hour
 
 type Fetcher struct {
@@ -77,9 +79,10 @@ func (f *Fetcher) fetch(ctx context.Context) ([]byte, error) {
 	}
 	// The root can't be verified by TLS before we have it -- that's the
 	// point of the fingerprint check below.
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 10 * time.Second, Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // verified by fingerprint below
 	}}
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.caURL+"/root/"+f.fp, nil)
 	if err != nil {
 		return nil, err
@@ -91,6 +94,9 @@ func (f *Fetcher) fetch(ctx context.Context) ([]byte, error) {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= 500 {
+			return nil, ErrUnavailable
+		}
 		return nil, fmt.Errorf("fetching CA root: HTTP %d", resp.StatusCode)
 	}
 	var body struct {

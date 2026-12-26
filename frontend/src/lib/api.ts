@@ -2,33 +2,18 @@
 // 2026-11-14: Add retained PEM availability and authenticated download API methods.
 import axios from 'axios'
 
-let cachedApiUrl: Promise<string> | undefined
-function runtimeApiUrl(): Promise<string> {
-  cachedApiUrl ??= fetch('/config', { cache: 'no-store' }).then(async response => {
-    if (!response.ok) throw new Error('Cannot read API configuration')
-    const { apiUrl } = await response.json()
-    return apiUrl || '/'
-  }).catch(error => {
-    cachedApiUrl = undefined
-    throw error
-  })
-  return cachedApiUrl
-}
-
 export async function publicApiEndpoint(path: string) {
-  const base = new URL(await runtimeApiUrl(), window.location.origin)
-  const prefix = base.pathname.endsWith('/') ? base.pathname.slice(0, -1) : base.pathname
-  return new URL(prefix + path, base.origin).href
+  const relative = path.startsWith('/') ? path : '/' + path
+  const url = new URL(relative, window.location.origin)
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) throw new Error('Invalid API path')
+  return url.href
 }
 
 const api = axios.create({
+  baseURL: '/',
+  allowAbsoluteUrls: false,
   withCredentials: true,
   headers: { 'Content-Type': 'application/json' },
-})
-
-api.interceptors.request.use(async config => {
-  config.baseURL ??= await runtimeApiUrl()
-  return config
 })
 
 export interface Certificate {
@@ -83,6 +68,9 @@ export interface CertBundle {
 }
 
 export interface UITLSStatus {
+  used_default?: boolean
+  stopped?: boolean
+  files: boolean
   host: string
   not_after: string
   days: number
@@ -97,7 +85,7 @@ export interface CASettings extends UpdateCASettingsRequest {
   max_validity_days?: number
   ca_url: string
   root_fingerprint: string
-  acme_directories: string[]
+  ca_available: boolean
 }
 
 export interface UpdateCASettingsRequest {
@@ -183,14 +171,6 @@ export interface VersionInfo {
   commit: string
   build_date: string
   go_version?: string
-}
-
-export interface FrontendSystemInfo {
-  version: string
-  commit: string
-  build_date: string
-  node_version: string
-  next_version: string
 }
 
 export type OperationHeaders = { 'Idempotency-Key': string, 'X-Step-Session': string }
@@ -331,14 +311,6 @@ export const accountsApi = {
   deleteUser: async (id: number): Promise<void> => {
     await api.delete(`/api/users/${id}`)
   },
-}
-
-export const getFrontendSystemInfo = async (): Promise<FrontendSystemInfo> => {
-  const response = await fetch('/system-info')
-  if (!response.ok) {
-    throw new Error(`system-info request failed: ${response.status}`)
-  }
-  return response.json()
 }
 
 export default api

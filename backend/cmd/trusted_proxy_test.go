@@ -19,7 +19,7 @@ func TestTrustedProxyClientIP(t *testing.T) {
 		wantIP     string
 	}{
 		{
-			name:       "trusted Caddy proxy",
+			name:       "trusted Proxy proxy",
 			trusted:    []string{"172.30.50.2"},
 			remoteAddr: "172.30.50.2:54321",
 			forwarded:  "192.0.2.25",

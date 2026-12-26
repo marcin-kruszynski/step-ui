@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { guardHistory, guardUnload, trackHistory } from './guard-history'
 
 // Pages register one message for pending downloads or unsaved settings.
 interface NavigationGuardContextValue {
@@ -12,27 +13,43 @@ const NavigationGuardContext = createContext<NavigationGuardContextValue | null>
 
 export function NavigationGuardProvider({ children }: { children: React.ReactNode }) {
   const [message, setMessage] = useState<string | null>(null)
-  useEffect(() => {
-    if (!message) return
-    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+  const prompt = useRef<HTMLDialogElement>(null)
+  const traversal = useRef<((event: PopStateEvent) => void) | null>(null)
+  useLayoutEffect(() => trackHistory(traversal), [])
+  useLayoutEffect(() => {
+    const dialog = prompt.current
+    if (!message || !dialog) return
+    const unload = guardUnload()
+    const stopHistory = guardHistory(dialog, traversal)
     const beforeLink = (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest('a') : null
       if (!link || link.hasAttribute('download') || link.target === '_blank' || event.button !== 0 ||
           event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.href === location.href) return
       if (link.hash && link.origin === location.origin && link.pathname === location.pathname &&
           link.search === location.search) return
-      if (!window.confirm(message)) { event.preventDefault(); event.stopPropagation() }
+      event.preventDefault()
+      event.stopPropagation()
+      if (window.confirm(message)) unload.leave(link.href, false)
     }
-    window.addEventListener('beforeunload', beforeUnload)
     document.addEventListener('click', beforeLink, true)
     return () => {
-      window.removeEventListener('beforeunload', beforeUnload)
+      stopHistory()
+      dialog.close()
+      unload.dispose()
       document.removeEventListener('click', beforeLink, true)
     }
   }, [message])
   return (
     <NavigationGuardContext.Provider value={{ message, setMessage }}>
       {children}
+      {message && <dialog ref={prompt} className="modal" aria-labelledby="leave-title" aria-describedby="leave-description">
+        <h2 id="leave-title" className="font-semibold">Leave this page?</h2>
+        <p id="leave-description" className="my-3 break-words">{message}</p>
+        <form method="dialog" className="flex flex-wrap gap-3">
+          <button value="stay" className="record-action bg-action text-white">Stay on page</button>
+          <button value="leave" className="record-action border border-control">Leave page</button>
+        </form>
+      </dialog>}
     </NavigationGuardContext.Provider>
   )
 }
@@ -52,7 +69,7 @@ export function useNavigationGuardMessage() {
 export function useRegisterNavigationGuard(message: string | null) {
   const { setMessage } = useNavigationGuardContext()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMessage(message)
     return () => setMessage(null)
   }, [message, setMessage])

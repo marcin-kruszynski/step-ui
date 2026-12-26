@@ -40,19 +40,31 @@ type Database struct {
 }
 
 func NewDatabase(dbPath string) (*Database, error) {
-	return openDatabase(dbPath, nil)
+	return openDatabase(dbPath, nil, nil, false)
 }
 
 // NewBundledDatabase checks the CA in the migration transaction. A mismatched
 // volume must not commit schema changes or invalidate legacy sessions.
 func NewBundledDatabase(dbPath, fingerprint string) (*Database, error) {
-	return openDatabase(dbPath, &fingerprint)
+	return openDatabase(dbPath, &fingerprint, nil, false)
 }
 
-func openDatabase(dbPath string, bundledFingerprint *string) (*Database, error) {
+// Install commits the installation identity in the schema transaction.
+func Install(path string, pin *string, stamp func(*gorm.DB) error) (*Database, error) {
+	return openDatabase(path, pin, stamp, false)
+}
+
+// Restart opens only a validated installation, with no create or import path.
+func Restart(path string) (*Database, error) {
+	return openDatabase(path, nil, nil, true)
+}
+
+func openDatabase(dbPath string, bundledFingerprint *string, stamp func(*gorm.DB) error, restart bool) (*Database, error) {
 	// Ensure directory exists
 	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if restart {
+		dbPath = "file:" + dbPath + "?mode=rw"
+	} else if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
 
@@ -64,13 +76,20 @@ func openDatabase(dbPath string, bundledFingerprint *string) (*Database, error) 
 	}
 
 	var policy sessionPolicy
-	if err = backupBeforeMigration(db, dbPath); err == nil {
+	if restart {
+		err = db.First(&policy, 1).Error
+	} else if err = backupBeforeMigration(db, dbPath); err == nil {
 		err = db.Transaction(func(tx *gorm.DB) error {
 			if err := migrate(tx); err != nil {
 				return err
 			}
 			if bundledFingerprint != nil {
 				if err := bindBundledCA(tx, *bundledFingerprint); err != nil {
+					return err
+				}
+			}
+			if stamp != nil {
+				if err := stamp(tx); err != nil {
 					return err
 				}
 			}

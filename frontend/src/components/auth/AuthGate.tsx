@@ -3,13 +3,13 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { type ReactNode } from 'react'
-import { canAccessPage } from '@/lib/page-access'
+import { canAccessPage, panelPath } from '@/lib/page-access'
 import { useAuth } from '@/contexts/AuthContext'
 import ThemeToggle from '@/components/ThemeToggle'
 import { LoginScreen } from './LoginScreen'
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const path = usePathname().replace(/\/+$/, '')
+  const path = panelPath(usePathname())
   const { status, refresh, logout, admin, signingMask, verifySigning } = useAuth()
 
   if (status === 'loading') {

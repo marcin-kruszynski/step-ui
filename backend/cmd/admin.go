@@ -24,35 +24,36 @@ func runAdminCLI(args []string) error {
 		return errors.New("usage: main admin create [--if-missing] | main admin reset-password [username]")
 	}
 
-	database, err := db.NewDatabase(config.DBPath())
-	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+	call := adminCall(remoteAdmin)
+	if os.Getenv("STEP_UI_WEB") != "1" {
+		unlock, err := lockInventory(config.DBPath())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		database, err := db.NewDatabase(config.DBPath())
+		if err != nil {
+			return err
+		}
+		pool, err := database.DB.DB()
+		if err != nil {
+			return err
+		}
+		defer pool.Close()
+		call = localAdmin(database.DB)
 	}
-
-	sqlDB, err := database.DB.DB()
-	if err != nil {
-		return err
+	if create {
+		return createAdmin(call, ifMissing)
 	}
-	defer sqlDB.Close()
-
-	switch args[0] {
-	case "create":
-		return createAdmin(database.DB, ifMissing)
-	case "reset-password":
-		return resetAdminPassword(database.DB, args[1:]...)
-	}
-
-	return nil
+	return resetAdminPassword(call, args[1:]...)
 }
 
-func createAdmin(database *gorm.DB, ifMissing bool) error {
-	var count int64
-
-	if err := database.Model(&db.AdminUser{}).Count(&count).Error; err != nil {
+func createAdmin(call adminCall, ifMissing bool) error {
+	result, err := call(adminRequest{Action: "exists"})
+	if err != nil {
 		return err
 	}
-
-	if count != 0 {
+	if result.Exists {
 		if ifMissing {
 			fmt.Println("Administrator already configured.")
 			return nil
@@ -84,7 +85,7 @@ func createAdmin(database *gorm.DB, ifMissing bool) error {
 		return err
 	}
 
-	err = insertAdmin(database, username, hash)
+	_, err = call(adminRequest{Action: "create", Username: username, Hash: hash})
 
 	if err != nil {
 		return err
@@ -122,23 +123,18 @@ func insertAdmin(database *gorm.DB, username, hash string) error {
 	})
 }
 
-func resetAdminPassword(database *gorm.DB, username ...string) error {
-	var admins []db.AdminUser
-
-	query := database.Where("role = ? AND auth_source = ?", db.RoleAdmin, db.AuthSourceLocal)
+func resetAdminPassword(call adminCall, username ...string) error {
+	q := adminRequest{Action: "find"}
 	if len(username) > 0 {
-		query = query.Where("username = ?", username[0])
+		if username[0] == "" {
+			return errors.New("administrator username cannot be empty")
+		}
+		q.Username = username[0]
 	}
-	if err := query.Limit(2).Find(&admins).Error; err != nil {
+	admin, err := call(q)
+	if err != nil {
 		return err
 	}
-
-	if len(admins) != 1 {
-		return errors.New("password recovery requires exactly one administrator; specify a local administrator username")
-	}
-
-	admin := admins[0]
-
 	fmt.Printf("Resetting password for administrator: %s\n", admin.Username)
 
 	password, err := promptPassword()
@@ -151,7 +147,7 @@ func resetAdminPassword(database *gorm.DB, username ...string) error {
 		return err
 	}
 
-	if err := updateAdminPassword(database, admin.ID, hash); err != nil {
+	if _, err := call(adminRequest{Action: "reset", ID: admin.ID, Hash: hash}); err != nil {
 		return err
 	}
 
@@ -164,7 +160,7 @@ func resetAdminPassword(database *gorm.DB, username ...string) error {
 func updateAdminPassword(database *gorm.DB, adminID uint, hash string) error {
 	return database.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&db.AdminUser{}).
-			Where("id = ?", adminID).
+			Where("id = ? AND role = ? AND auth_source = ?", adminID, db.RoleAdmin, db.AuthSourceLocal).
 			Update("password_hash", hash)
 
 		if result.Error != nil {

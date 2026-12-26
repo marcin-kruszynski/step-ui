@@ -1,0 +1,20 @@
+#!/bin/bash
+# Keep the snapshot alive through archive, but never add unverified blobs to
+# the checkout. The caller owns a fresh private directory and its cleanup.
+snapshot() {
+  local objects
+  objects=$(git rev-parse --path-format=absolute --git-path objects)
+  mkdir "$1/objects"
+  export GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
+  export GIT_OBJECT_DIRECTORY="$1/objects" GIT_INDEX_FILE="$1/index"
+  git read-tree HEAD
+  git add -A -- .
+  git write-tree
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  set -euo pipefail
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  snapshot "$tmp"
+fi

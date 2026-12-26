@@ -1,0 +1,6 @@
+sha256:8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e	https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz
+sha256:1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75	https://github.com/aquasecurity/trivy/releases/download/v0.69.3/trivy_0.69.3_Linux-64bit.tar.gz
+sha256:064954c5d8c7e3b28188eee5b1727b31c411550bc5fefd41aa672d3c761d103a	https://github.com/sigstore/cosign/releases/download/v2.6.1/cosign-linux-amd64
+sha256:b04ee6e4904d9219c76383f5b73521a63f69ecc93c0b1840846eebfd071a6355 https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_arm64.tar.gz
+sha256:7e3924a974e912e57b4a99f65ece7931f8079584dae12eb7845024f97087bdfd https://github.com/aquasecurity/trivy/releases/download/v0.69.3/trivy_0.69.3_Linux-ARM64.tar.gz
+sha256:56a16480bdd56ec789abaa65924402f6b92c0041f06885995853c05567b76f34 https://github.com/sigstore/cosign/releases/download/v2.6.1/cosign-linux-arm64

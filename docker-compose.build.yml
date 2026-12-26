@@ -1,0 +1,9 @@
+services:
+  step-ui:
+    build:
+      context: .
+      args:
+        APP_VERSION: "${APP_VERSION:?use scripts/build.sh}"
+        GIT_SHA: "${GIT_SHA:-uncommitted}"
+        SOURCE_TREE: "${SOURCE_TREE:-unknown}"
+        BUILD_DATE: "${BUILD_DATE:-unknown}"

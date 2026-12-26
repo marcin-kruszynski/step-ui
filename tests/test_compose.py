@@ -39,10 +39,8 @@ class ComposeTests(unittest.TestCase):
             "PROVISIONER_PASSWORD", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",
         )}
         services = render(**paths)["services"]
-        frontend = services["frontend"]["environment"]
         for key, path in paths.items():
-            self.assertEqual(services["backend"]["environment"][key], path)
-            self.assertNotIn(key, frontend)
+            self.assertEqual(services["step-ui"]["environment"][key], path)
 
     def test_retired_tokens_signal_migration_without_forwarding_values(self):
         for overlays in [(), ("docker-compose.https.yml",)]:
@@ -53,9 +51,9 @@ class ComposeTests(unittest.TestCase):
                         settings[key] = "/private/test-value"
                     services = render(*overlays, **settings)["services"]
                     self.assertNotIn("/private/test-value", json.dumps(services))
-                    for name in ("backend", "frontend"):
+                    for name in ("step-ui",):
                         self.assertTrue(RETIRED.isdisjoint(services[name]["environment"]))
-                    for name in ("init-data", "backend"):
+                    for name in ("step-ui",):
                         self.assertEqual(services[name]["environment"]["STEP_UI_RETIRED_API_TOKEN"],
                                          "1" if key else "")
 
@@ -75,20 +73,20 @@ class ComposeTests(unittest.TestCase):
 
     def test_example_secret_mounts(self):
         services = render("docker-compose.provisioner.example.yml", PROVISIONER_PASSWORD="old")["services"]
-        self.assertFalse(services["frontend"].get("secrets"))
-        self.assertEqual([item["source"] for item in services["backend"]["secrets"]], ["provisioner_password"])
-        backend = services["backend"]["environment"]
+        self.assertFalse(any(s.get("secrets") for n,s in services.items() if n!="step-ui"))
+        self.assertEqual([item["source"] for item in services["step-ui"]["secrets"]], ["provisioner_password"])
+        backend = services["step-ui"]["environment"]
         self.assertEqual(backend["PROVISIONER_PASSWORD"], "")
         self.assertEqual(backend["PROVISIONER_PASSWORD_FILE"], "/run/secrets/provisioner_password")
 
     def test_local_ports_use_loopback(self):
         services = render()["services"]
-        self.assertEqual(set(services), {"init-data", "backend", "frontend"})
-        for name, port in [("backend", 8080), ("frontend", 3000)]:
+        self.assertEqual(set(services), {"step-ui"})
+        for name, port in [("step-ui", 3000)]:
             (binding,) = services[name]["ports"]
             self.assertEqual(
                 (binding["host_ip"], int(binding["published"]), binding["target"]),
-                ("127.0.0.1", port, port),
+                ("127.0.0.1", port, 8080),
             )
 
     def test_fork_runtime_configuration(self):
@@ -100,33 +98,28 @@ class ComposeTests(unittest.TestCase):
             INITIAL_ADMIN_USERNAME="owner", INITIAL_ADMIN_PASSWORD="test-bootstrap-password",
             OIDC_ISSUER_URL="https://identity.example.test",
         )["services"]
-        frontend = services["frontend"]
-        backend = services["backend"]["environment"]
-        self.assertEqual(frontend["environment"]["API_URL"], api_url)
+        backend = services["step-ui"]["environment"]
+        self.assertTrue(backend["STEP_UI_LEGACY"])
         self.assertEqual(backend["STEP_UI_ORIGIN"], origin)
         self.assertEqual(backend["OIDC_ISSUER_URL"], "https://identity.example.test")
         self.assertEqual(backend["INITIAL_ADMIN_USERNAME"], "owner")
-        self.assertNotIn("INITIAL_ADMIN_PASSWORD", frontend["environment"])
-        self.assertNotIn("PROVISIONER_PASSWORD", frontend["environment"])
-        self.assertEqual(frontend["depends_on"]["backend"]["condition"], "service_healthy")
-
     def test_custom_http_ports_drive_both_browser_addresses(self):
         services = render(STEP_UI_PORT="3131", STEP_UI_API_PORT="8181")["services"]
-        for name, internal, published in [("frontend", 3000, 3131), ("backend", 8080, 8181)]:
+        for name, internal, published in [("step-ui", 8080, 3131)]:
             (port,) = services[name]["ports"]
             self.assertEqual((port["host_ip"], port["target"], int(port["published"])),
                              ("127.0.0.1", internal, published))
-        self.assertEqual(services["frontend"]["environment"]["API_URL"], "http://localhost:8181")
-        self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], "http://localhost:3131")
+        self.assertTrue(services["step-ui"]["environment"]["STEP_UI_LEGACY"])
+        self.assertEqual(services["step-ui"]["environment"]["STEP_UI_ORIGIN"], "http://localhost:3131")
 
     def test_https_port_and_legacy_binding(self):
         for extra, expected in [({}, "9443"), ({"STEP_UI_HTTPS_BIND": "127.0.0.1:8343"}, "8343")]:
             services = render("docker-compose.https.yml", STEP_UI_HOST="ui.example.test",
                               STEP_UI_HTTPS_PORT="9443", **extra)["services"]
-            (published,) = services["caddy"]["ports"]
+            (published,) = services["step-ui"]["ports"]
             self.assertEqual(str(published["published"]), expected)
-            self.assertEqual(published["target"], 443)
-            self.assertEqual(services["backend"]["environment"]["STEP_UI_PUBLISHED_HTTPS"],
+            self.assertEqual(published["target"], 8443)
+            self.assertEqual(services["step-ui"]["environment"]["STEP_UI_PUBLISHED_HTTPS"],
                              extra.get("STEP_UI_HTTPS_BIND", "127.0.0.1:" + expected))
 
     def test_explicit_browser_urls_take_precedence(self):
@@ -136,44 +129,35 @@ class ComposeTests(unittest.TestCase):
             ({"API_URL": "/", "NEXT_PUBLIC_API_URL": "https://legacy.example.test"}, "/"),
         ]:
             services = render(STEP_UI_ORIGIN=explicit, STEP_UI_API_PORT="8989", **overrides)["services"]
-            self.assertEqual(services["frontend"]["environment"]["API_URL"], expected)
-            self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], explicit)
+            self.assertTrue(services["step-ui"]["environment"]["STEP_UI_LEGACY"])
+            self.assertEqual(services["step-ui"]["environment"]["STEP_UI_ORIGIN"], explicit)
         settings = render("docker-compose.https.yml", STEP_UI_HOST="internal.example.test",
                           STEP_UI_ORIGIN=explicit, STEP_UI_HTTPS_PORT="9443")
-        self.assertEqual(settings["services"]["backend"]["environment"]["STEP_UI_ORIGIN_EXPLICIT"], "1")
+        self.assertEqual(settings["services"]["step-ui"]["environment"]["STEP_UI_ORIGIN_EXPLICIT"], "1")
 
     def test_https_proxy_and_isolation(self):
         config = render(
             "docker-compose.https.yml",
             STEP_UI_HOST="ui.example.test",
-            STEP_UI_PROXY_PREFIX="10.99.42",
         )
         services = config["services"]
-        self.assertEqual({name for name, svc in services.items() if svc.get("ports")}, {"caddy"})
-        (port,) = services["caddy"]["ports"]
-        self.assertEqual((int(port["published"]), port["target"]), (443, 443))
-        api = services["backend"]
-        ui = services["frontend"]
-        self.assertEqual(ui["environment"]["API_URL"], "/")
+        self.assertEqual({name for name, svc in services.items() if svc.get("ports")}, {"step-ui"})
+        (port,) = services["step-ui"]["ports"]
+        self.assertEqual((int(port["published"]), port["target"]), (443, 8443))
+        api = services["step-ui"]
         self.assertEqual(api["environment"]["STEP_UI_ORIGIN"], "https://ui.example.test")
         self.assertEqual(api["environment"]["STEP_UI_ORIGIN_EXPLICIT"], "")
         self.assertEqual(api["environment"]["STEP_UI_PUBLISHED_HTTPS"], "127.0.0.1:443")
-        self.assertEqual(set(api["networks"]), {"proxy_net", "ca_egress"})
-        self.assertEqual(set(ui["networks"]), {"frontend_net"})
-        proxy = services["caddy"]["networks"]
-        self.assertEqual(set(proxy), {"frontend_net", "proxy_net"})
-        address = proxy["proxy_net"]["ipv4_address"]
-        self.assertEqual(address, api["environment"]["STEP_UI_TRUSTED_PROXY"])
-        (pool,) = config["networks"]["proxy_net"]["ipam"]["config"]
-        self.assertIn(ipaddress.ip_address(address), ipaddress.ip_network(pool["subnet"]))
-        self.assertNotIn(ipaddress.ip_address(address), ipaddress.ip_network(pool["ip_range"]))
+        self.assertNotIn("STEP_UI_TRUSTED_PROXY", api["environment"])
+        self.assertEqual(set(services), {"init-tls","step-ui"})
+        self.assertEqual(api["environment"]["PORT"], "8443")
 
     def test_release_images_and_custom_port(self):
         refs = {
             name: f"registry.example.test/{name}:saved"
-            for name in ("backend", "frontend", "caddy")
+            for name in ("step-ui",  )
         }
-        images = {f"STEP_UI_{name.upper()}_IMAGE": ref for name, ref in refs.items()}
+        images = {"STEP_UI_IMAGE": refs["step-ui"]}
         origin = "https://ui.example.test:8443"
         services = render(
             "docker-compose.https.yml",
@@ -184,27 +168,26 @@ class ComposeTests(unittest.TestCase):
         )["services"]
         for name, ref in refs.items():
             self.assertEqual(services[name]["image"], ref)
-        (published,) = services["caddy"]["ports"]
+        (published,) = services["step-ui"]["ports"]
         self.assertEqual((published["host_ip"], int(published["published"])), ("127.0.0.1", 8443))
-        self.assertEqual(services["backend"]["environment"]["STEP_UI_ORIGIN"], origin)
+        self.assertEqual(services["step-ui"]["environment"]["STEP_UI_ORIGIN"], origin)
 
     def test_default_https_uses_localhost_and_managed_tls(self):
         services = render("docker-compose.https.yml")["services"]
-        self.assertEqual(services["caddy"]["environment"]["STEP_UI_HOST"], "localhost")
-        self.assertEqual(services["caddy"]["ports"][0]["host_ip"], "127.0.0.1")
-        self.assertEqual(services["backend"]["depends_on"]["init-tls"]["condition"],
+        self.assertEqual(services["step-ui"]["environment"]["STEP_UI_TLS_HOST"], "localhost")
+        self.assertEqual(services["step-ui"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(services["step-ui"]["depends_on"]["init-tls"]["condition"],
                          "service_completed_successfully")
-        self.assertTrue(next(v for v in services["caddy"]["volumes"] if v["source"] == "proxy-certs")["read_only"])
+        self.assertTrue(next(v for v in services["step-ui"]["volumes"] if v["target"] == "/supplied")["read_only"])
         self.assertEqual(services["init-tls"]["network_mode"], "none")
 
     def test_lan_bind_with_bundled_ca_inherits_ui_host(self):
         services = render("docker-compose.https.yml", "docker-compose.ca.yml",
                           STEP_UI_BIND_ADDRESS="0.0.0.0", STEP_UI_HOST="192.0.2.10")["services"]
-        for name in ("step-ca", "caddy"):
+        for name in ("step-ca", "step-ui"):
             self.assertEqual(services[name]["ports"][0]["host_ip"], "0.0.0.0")
-        for name in ("frontend", "backend"):
-            self.assertFalse(services[name].get("ports"))
-        self.assertEqual(services["backend"]["environment"]["CA_PUBLIC_URL"], "https://192.0.2.10:9000")
+        self.assertEqual([p["target"] for p in services["step-ui"]["ports"]],[8443])
+        self.assertEqual(services["step-ui"]["environment"]["CA_PUBLIC_URL"], "https://192.0.2.10:9000")
 
     def test_https_backend_origin_inputs(self):
         explicit = "https://public.example.test"
@@ -212,9 +195,7 @@ class ComposeTests(unittest.TestCase):
                           {"STEP_UI_ORIGIN": explicit, "CORS_ALLOWED_ORIGIN": "https://legacy.example.test"}]:
             services = render("docker-compose.https.yml", STEP_UI_HOST="internal.example.test",
                               STEP_UI_HTTPS_PORT="9443", **overrides)["services"]
-            frontend, backend = (services[name]["environment"] for name in ("frontend", "backend"))
-            for key in ["STEP_UI_ORIGIN", "STEP_UI_ORIGIN_EXPLICIT", "STEP_UI_PUBLISHED_HTTPS"]:
-                self.assertNotIn(key, frontend)
+            backend = services["step-ui"]["environment"]
             self.assertEqual(backend["STEP_UI_ORIGIN"], explicit if overrides else "https://internal.example.test")
             self.assertEqual(bool(backend["STEP_UI_ORIGIN_EXPLICIT"]), bool(overrides))
             self.assertEqual(backend["STEP_UI_PUBLISHED_HTTPS"], "127.0.0.1:9443")
@@ -223,7 +204,7 @@ class ComposeTests(unittest.TestCase):
     def test_setup_renders_https_with_a_site_override_from_outside_project(self):
         with tempfile.TemporaryDirectory() as directory:
             override = Path(directory) / "private CA.yml"
-            override.write_text("services:\n  backend:\n    extra_hosts:\n      - 'ca.example.test:192.0.2.10'\n")
+            override.write_text("services:\n  step-ui:\n    extra_hosts:\n      - 'ca.example.test:192.0.2.10'\n")
             self.assertEqual(
                 render(override, via_setup=True, STEP_UI_HOST="ui.example.test"),
                 render("docker-compose.https.yml", override, STEP_UI_HOST="ui.example.test"),
@@ -238,8 +219,8 @@ class ComposeTests(unittest.TestCase):
         )
         services = config["services"]
         ca = services["step-ca"]
-        backend = services["backend"]
-        self.assertEqual(backend["depends_on"]["step-ca"]["condition"], "service_healthy")
+        backend = services["step-ui"]
+        self.assertEqual(backend["depends_on"]["step-ca"]["condition"], "service_started")
         self.assertEqual(ca["depends_on"]["init-ca"]["condition"], "service_completed_successfully")
         self.assertEqual(services["init-ca"]["network_mode"], "none")
         self.assertEqual(backend["environment"]["CA_URL"], "https://step-ca:9000")
@@ -251,6 +232,13 @@ class ComposeTests(unittest.TestCase):
         self.assertTrue(mounts["ca-client"]["read_only"])
         self.assertEqual(mounts["ca-ui-data"]["target"], "/app/data")
         self.assertEqual(ca["volumes"][0]["source"], "ca-state")
+        # The root key escrow belongs to the initializer alone.
+        escrow = {v["source"]: v["target"] for v in services["init-ca"]["volumes"]}
+        self.assertEqual(escrow["ca-root-key"], "/escrow")
+        self.assertEqual(set(config["volumes"]), {"ca-state", "ca-client", "ca-ui-data", "ca-root-key"})
+        for name, service in services.items():
+            if name != "init-ca":
+                self.assertNotIn("ca-root-key", {v["source"] for v in service.get("volumes", [])})
         (port,) = ca["ports"]
         self.assertEqual((port["host_ip"], int(port["published"])), ("127.0.0.1", 9000))
 
@@ -266,13 +254,12 @@ class ComposeTests(unittest.TestCase):
         ]:
             with self.subTest(overlays=overlays):
                 services = render(*overlays, **flags)["services"]
-                backend = services["backend"]
+                backend = services["step-ui"]
                 self.assertEqual(backend["environment"]["CA_PUBLIC_URL"], "https://ca.example.test:9443")
-                self.assertEqual(set(backend["networks"]), {"proxy_net", "ca_egress"})
+                self.assertEqual(set(backend["networks"]), {"default", "ca_egress"})
                 self.assertEqual(set(services["step-ca"]["networks"]), {"ca_egress"})
-                self.assertEqual(set(services["frontend"]["networks"]), {"frontend_net"})
                 published = {name for name, svc in services.items() if svc.get("ports")}
-                self.assertEqual(published, {"caddy", "step-ca"})
+                self.assertEqual(published, {"step-ui", "step-ca"})
 
 
 if __name__ == "__main__":

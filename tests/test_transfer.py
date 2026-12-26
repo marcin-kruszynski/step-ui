@@ -1,0 +1,239 @@
+"""Check the platform handoff inventory against the installers the kit delivers."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "scripts" / "distribution"
+ENV = dict(RUN_ID="regression-transfer", TREE="synthetic-tree", REV="synthetic-revision")
+ARCH = "amd64"
+
+
+def package(root):
+    """A synthetic package that carries exactly the directories kit.install writes."""
+    sys.path.insert(0, str(DIST))
+    import kit
+    import transfer
+    records = {}
+    for product in kit.products:
+        records[product] = dict(product=product, arch=ARCH, tree=kit.tree, revision=kit.rev, run=kit.run,
+                                config="sha256:" + "0" * 64, labels={"io.step-ui.run": kit.run})
+        for suffix in (".tar", ".build.json", ".cdx.json", ".scan.json"):
+            (root / (product + suffix)).write_text("synthetic\n")
+        (root / (product + ".provenance.json")).write_text(json.dumps(records[product], sort_keys=True))
+    for name in ("db.json", "dependencies.json", "findings.tsv", "scan-proof.json"):
+        (root / name).write_text("synthetic\n")
+    (root / "issuer-proof.json").write_text(json.dumps(transfer.issuer_result(ARCH), sort_keys=True))
+    kit.install(root, ARCH, records)
+    return kit, transfer
+
+
+def refused(call, reason):
+    try:
+        call()
+    except ValueError as error:
+        if str(error) != reason:
+            raise SystemExit("unexpected refusal " + str(error))
+        return
+    raise SystemExit("accepted " + reason)
+
+
+def accepted(root):
+    kit, transfer = package(root)
+    record = transfer.inventory(root, ARCH, "pending")
+    delivered = {folder + "/images.json" for folder, _, _ in kit.INSTALLERS}
+    if not delivered <= set(record["files"]):
+        raise SystemExit("inventory missed a delivered installer")
+
+
+def unknown(root):
+    _, transfer = package(root)
+    (root / "unexpected").write_text("synthetic\n")
+    refused(lambda: transfer.inventory(root, ARCH, "pending"), "unexpected input paths")
+    (root / "unexpected").unlink()
+    (root / "unexpected").mkdir()
+    refused(lambda: transfer.inventory(root, ARCH, "pending"), "unexpected input paths")
+
+
+def missing(root):
+    kit, transfer = package(root)
+    for folder, _, _ in kit.INSTALLERS:
+        copy = root.parent / ("without-" + folder)
+        shutil.copytree(root, copy)
+        shutil.rmtree(copy / folder)
+        refused(lambda: transfer.inventory(copy, ARCH, "pending"), "unexpected input paths")
+
+
+def record(root):
+    _, transfer = package(root)
+    command = [sys.executable, "-B", str(DIST / "transfer.py")]
+    sealed = subprocess.run([*command, "seal", str(root), ARCH, "pending"], cwd=ROOT,
+                            env=dict(os.environ, **ENV), capture_output=True, text=True)
+    if sealed.returncode:
+        raise SystemExit("seal failed " + sealed.stderr)
+    verified = subprocess.run([*command, "verify", str(root), ARCH, "pending", sealed.stdout.strip()], cwd=ROOT,
+                              env=dict(os.environ, **ENV), capture_output=True, text=True)
+    if verified.returncode:
+        raise SystemExit("verify failed " + verified.stderr)
+    if json.loads((root / "transfer").read_text()) != transfer.inventory(root, ARCH, "pending"):
+        raise SystemExit("transfer record changed between seal and verify")
+
+
+DOC_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+DELIVERED = ("setup.sh", "setup.bat", "docker-compose.yml", "docker-compose.https.yml",
+             "docker-compose.ca.yml", "docker-compose.provisioner.example.yml",
+             "scripts/preflight.py", "scripts/switch-ui.py", "scripts/configure.py",
+             "scripts/init-tls.sh", "scripts/init-step-ca.sh", "scripts/check-return.py")
+DELETE = re.compile(r"(?m)^\s*rm\s")
+DELETE_KEY = re.compile(r"(?m)^\s*rm\s+[^\n]*root_ca_key")
+
+
+def references_of(folder):
+    """Every file a delivered package points at, with the anchor it names.
+
+    The start instruction and the delivered scripts must find every file they
+    name. A shipped document may also point at documentation the package does
+    not carry; such a target only has to resolve when it is inside the package.
+    """
+    found = []
+    for doc in sorted((folder / "docs").glob("*.md")):
+        required = doc.name == "START-PL.md"
+        for target in DOC_LINK.findall(doc.read_text()):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            name, _, anchor = target.partition("#")
+            found.append((doc.parent, name, anchor, required))
+    for script in DELIVERED:
+        path = folder / script
+        if path.is_file():
+            for name in re.findall(r"docs/[A-Za-z0-9._-]+\.md", path.read_text()):
+                found.append((folder, name, "", True))
+    return found
+
+
+def anchors(path):
+    found = set()
+    for line in path.read_text().splitlines():
+        if line.startswith("#"):
+            text = re.sub(r"[^\w\s-]", "", line.lstrip("#").strip().lower())
+            found.add(re.sub(r"\s+", "-", text))
+    return found
+
+
+def references(root):
+    """Every package carries the files its own instructions and scripts name."""
+    kit, _ = package(root)
+    for folder, _, _ in kit.INSTALLERS:
+        delivered = root / folder
+        manifest = json.loads((delivered / "files.json").read_text())["files"]
+        instructions = delivered / "docs/operations.md"
+        if "docs/operations.md" not in manifest or not instructions.is_file():
+            raise SystemExit(folder + " does not deliver docs/operations.md")
+        digest = hashlib.sha256(instructions.read_bytes()).hexdigest()
+        if manifest["docs/operations.md"] != digest:
+            raise SystemExit(folder + " authenticates a different docs/operations.md")
+        for base, name, anchor, required in references_of(delivered):
+            target = base / name
+            inside = target.is_file() and delivered.resolve() in target.resolve().parents
+            if not inside:
+                if required:
+                    raise SystemExit(folder + " references a missing file " + name)
+                continue
+            if anchor and anchor not in anchors(target):
+                raise SystemExit(folder + " references a missing section " + name + "#" + anchor)
+
+
+def escrow(root):
+    """The delivered migration removes the original only after offline proof."""
+    kit, _ = package(root)
+    for folder, _, _ in kit.INSTALLERS:
+        delivered = root / folder
+        instructions = delivered / "docs/operations.md"
+        if not instructions.is_file():
+            raise SystemExit(folder + " does not deliver docs/operations.md")
+        section = instructions.read_text().split("## Root key escrow", 1)[1].split("\n## ", 1)[0]
+        if "docker compose exec" in section or "/state:ro" not in section or "/escrow:ro" not in section:
+            raise SystemExit("escrow verification still needs a running CA")
+        # A pipe would report success even when a read fails.
+        for line in section.splitlines():
+            if "step crypto key public" in line and line.rstrip().endswith("|"):
+                raise SystemExit("a key read is piped and masks its own failure")
+        reads = section.count("step crypto key public")
+        if section.count("test -s") < reads:
+            raise SystemExit("not every key read is checked for a non-empty result")
+        migration = section.split("**Older installations.**", 1)[1]
+        blocks = re.findall(r"^[ \t]*```sh\n(.*?)^[ \t]*```", migration, re.S | re.M)
+        verified = [index for index, block in enumerate(blocks)
+                    if "/state:ro" in block and "/escrow:ro" in block and "cmp -s" in block]
+        if not verified:
+            raise SystemExit("migration has no offline read-only comparison of both keys")
+        first = verified[0]
+        if any(DELETE.search(block) for block in blocks[:first + 1]):
+            raise SystemExit("migration deletes the original before the offline verification")
+        if "ls -A /escrow" not in blocks[0]:
+            raise SystemExit("migration does not require an empty destination volume")
+        if "--out" not in blocks[0] or "change-pass" not in blocks[0]:
+            raise SystemExit("migration does not write the escrow copy without a terminal")
+        if not any("tar " in block and "step crypto key public" in block for block in blocks[:first]):
+            raise SystemExit("migration removes without a verified separate backup")
+        for name in ("/state/pki/secrets/root_ca_key", "/escrow/root_ca_key",
+                     "/tmp/restored/root_ca_key", "/state/pki/certs/root_ca.crt"):
+            if name not in blocks[first]:
+                raise SystemExit("migration does not compare " + name)
+        removal = [block for block in blocks if DELETE_KEY.search(block)]
+        if len(removal) != 1 or blocks.index(removal[0]) != len(blocks) - 1:
+            raise SystemExit("the original must be removed once, in the last step")
+        if "cmp -s" not in removal[0] or "/escrow:ro" not in removal[0] or "/backup:ro" not in removal[0]:
+            raise SystemExit("the removal is not guarded by the escrow and the verified backup")
+        for name in ("docs/START-PL.md", "docs/migration.md", "scripts/init-step-ca.sh"):
+            path = delivered / name
+            if path.is_file() and DELETE_KEY.search(path.read_text()):
+                raise SystemExit(name + " repeats the unsafe removal order")
+
+
+SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record,
+                 references=references, escrow=escrow)
+
+
+class TransferTests(unittest.TestCase):
+    def check(self, scenario):
+        result = subprocess.run([sys.executable, "-IB", str(ROOT / "tests" / "test_transfer.py"), scenario],
+                                cwd=ROOT, env=dict(os.environ, **ENV), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS " + scenario, result.stdout)
+
+    def test_delivered_installers_pass_the_inventory(self):
+        self.check("accepted")
+
+    def test_unknown_path_is_rejected(self):
+        self.check("unknown")
+
+    def test_missing_installer_is_rejected(self):
+        self.check("missing")
+
+    def test_sealed_record_survives_verification(self):
+        self.check("record")
+
+    def test_every_package_carries_the_files_it_references(self):
+        self.check("references")
+
+    def test_escrow_migration_removes_only_after_offline_verification(self):
+        self.check("escrow")
+
+
+if __name__ == "__main__":
+    scenario = sys.argv[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "package"
+        root.mkdir()
+        SCENARIOS[scenario](root)
+    print("PASS", scenario)
