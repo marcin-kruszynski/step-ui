@@ -490,7 +490,7 @@ def issuer(services):
     if image["Architecture"] != arch or image["RootFS"]["Layers"] != expected["layers"]:
         sys.exit("Official Step CA layers changed.")
     print("Local CA: official smallstep/step-ca 0.31.0 from Docker Hub, index "+lock["index"]
-          +", "+arch+" manifest "+expected["manifest"],flush=True)
+          +", "+arch+" manifest "+expected["manifest"],file=sys.stderr,flush=True)
     return verified_id("ca","step-ca",(ref,expected["config"]),arch)
 
 

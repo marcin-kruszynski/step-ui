@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-from kit import products,check_install,read,save,tree,run,rev,require
+from kit import products,check_install,read,save,tree,run,rev,require,INSTALLERS
 from proof import digest
 
 
@@ -19,7 +19,7 @@ def inventory(root,arch,status):
     expected={'issuer-proof.json','db.json','dependencies.json','findings.tsv','scan-proof.json'}
     expected.update(p+s for p in products for s in ('.tar','.build.json','.cdx.json','.scan.json','.provenance.json'))
     require(root.is_dir() and not root.is_symlink(),'input directory')
-    require({p.name for p in root.iterdir()}-{'transfer'}==expected|{'install','fixture'},'unexpected input paths')
+    require({p.name for p in root.iterdir()}-{'transfer'}==expected|{folder for folder,_,_ in INSTALLERS},'unexpected input paths')
     for f in root.rglob('*'):
         require(not f.is_symlink() and (f.is_dir() or (f.is_file() and f.stat().st_nlink==1)),'unsafe input type')
     records={p:read(root/(p+'.provenance.json')) for p in products}
