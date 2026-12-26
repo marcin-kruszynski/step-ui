@@ -57,7 +57,7 @@ def check_run(args, owned, network, anchor):
                 and index+1<len(args), 'unknown or incomplete Docker option')
         value = args[index+1]
         if option == '--tmpfs':
-            require(value in ('/tmp','/home/step'), 'unsafe tmpfs')
+            require(value in ('/tmp','/home/step','/escrow'), 'unsafe tmpfs')
         if option == '--entrypoint':
             require(value == '/bin/bash', 'unsafe entrypoint')
         if option == '--user':
@@ -109,6 +109,8 @@ if __name__ == '__main__':
     check_run(['-v', 'data:/state:ro', '-e', 'CA_URL='+POLICY['ca'],
                '-e', 'OIDC_ISSUER_URL='+LOCAL_OIDC['OIDC_ISSUER_URL'], 'image'],
               {'data'}, 'container:local', 'local')
+    for path in ('/tmp', '/home/step', '/escrow'):
+        check_run(['--tmpfs', path, 'image'], set(), 'none', None)
     for args, network, reason in [
             (['-v', '/:/host', 'image'], 'none', 'unsafe mount'),
             (['-v', 'foreign:/state', 'image'], 'none', 'unsafe mount'),
@@ -120,6 +122,7 @@ if __name__ == '__main__':
             (['--volume', '/:/x', 'image'], 'none', 'unknown or incomplete Docker option'),
             (['-e', 'CA_URL=https://remote.invalid', 'image'], 'none', 'unsafe CA'),
             (['-e', 'OIDC_ISSUER_URL=https://remote.invalid', 'image'], 'none', 'unsafe login'),
+            (['--tmpfs', '/etc', 'image'], 'none', 'unsafe tmpfs'),
             (['image'], 'bridge', 'unsafe network'),
             (['-i'], 'none', 'missing image')]:
         try:
