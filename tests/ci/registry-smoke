@@ -43,6 +43,7 @@ for arch in amd64 arm64; do
 done
 PYTHONPATH=scripts/distribution python3 -B - <<'PY'
 from online_lab import *
+from resources import verify_container
 root=Path.home()
 index=oci.export(root,root/'oci','smoke','smoke','smoke')
 _,configs=oci.validate(index,lambda d,k:(root/'oci'/oci.blob(d)).read_bytes(),VERSION)
@@ -60,10 +61,9 @@ for platform in oci.ARCHES:
                 require(oci.sha(tar.extractfile(name).read())==desc['digest'],'crane layer')
         cid=docker('create','--network','none','--pull','never','--platform','linux/'+platform,ref)
         try:
-            actual,=json.loads(docker('inspect',cid))
-            require(selected==entry and entry.items() <= actual['ImageManifestDescriptor'].items(),'runtime platform manifest')
+            require(selected==entry,'runtime platform manifest')
+            verify_container(docker,cid,'smoke',oci.sha(index),ref,'none',entry)
             print('PASS platform manifest',platform,selected['digest'])
-            require(actual['Image']==oci.sha(index) and actual['Config']['Image']==ref,'container identity')
             out=docker('start','-a',cid)
             require(out=='S44 loopback','start failed')
         finally:

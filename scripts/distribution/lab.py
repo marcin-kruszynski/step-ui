@@ -317,7 +317,7 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                 ids=docker('ps','-aq','--filter','label='+label,'--filter','label=com.docker.compose.project='+project,
                            '--filter','label=com.docker.compose.service='+service).split()
                 require(len(ids)==1,'resource count '+service)
-                obj,=json.loads(docker('inspect',ids[0].decode()))
+                manifest=None
                 journal=Path.home()/(s['image']+'.iid')
                 if not journal.exists() and service=='step-ui':
                     journal=Path.home()/'peer'/journal.name
@@ -331,16 +331,14 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                             'unverified issuer image')
                     if delivered:
                         expected=lock['index']
-                        require(obj['ImageManifestDescriptor']['digest']==pin['manifest'],'runtime issuer manifest')
+                        manifest={'digest':pin['manifest']}
                 elif online and s['image']==online[0]:
                     expected=online[0].split('@')[1]
-                    require(online[1].items() <= obj['ImageManifestDescriptor'].items(),'runtime platform manifest')
+                    manifest=online[1]
                 else:
                     expected=journal.read_text()
                 selected=expected if switched and service=='step-ui' else s['image']
-                require(obj['Image']==expected and obj['Config']['Image']==selected and
-                        not obj['HostConfig']['PortBindings'] and obj['HostConfig']['NetworkMode']==s['network_mode'],
-                        'runtime identity '+service)
+                resources.verify_container(docker,ids[0].decode(),service,expected,selected,s['network_mode'],manifest)
                 print('Verified',service,expected,flush=True)
         try:
             if mode=='bundled-auto':
@@ -584,9 +582,9 @@ s.serve_forever()""")
                 print('PASS root key escrow isolated, read-only and matched to the published root',flush=True)
             docker('exec','-i',anchor,'sh','-c','cat >/tmp/root',data=(first_cert+new_cert if files else cert+b'\n'))
             def identity():
-                current,=json.loads(docker('inspect',issuer))
-                return (current['Id'],current['Image'],current['Mounts'],current['State']['StartedAt'],
-                        current['RestartCount'],root_cert(),
+                current=resources.container_fields(docker,issuer,'.Id','.Image','.Mounts','.State.StartedAt','.RestartCount')
+                require(all(value is not None for value in current),'incomplete issuer identity')
+                return (*current,root_cert(),
                         docker('exec',issuer,'sha256sum','/home/step/pki/config/ca.json',
                                '/home/step/pki/secrets/intermediate_ca_key'),
                         docker('exec',issuer,'sh','-ec','test ! -e /home/step/pki/secrets/root_ca_key && echo absent'))

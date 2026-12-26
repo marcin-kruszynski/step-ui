@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,6 +203,73 @@ def escrow(root):
 
 SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record,
                  references=references, escrow=escrow)
+
+
+class ContainerInspectionTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, 'path', [str(DIST), *sys.path]):
+            import resources
+        self.resources = resources
+
+    def test_runtime_fields_and_platform(self):
+        image = 'sha256:'+'1'*64
+        ref = 'local/ui@'+image
+        network = 'container:anchor'
+        fields = '{{json .Image}},{{json .Config.Image}},{{json .HostConfig.PortBindings}},{{json .HostConfig.NetworkMode}}'
+        docker = Mock()
+        def verify(row, manifest=None):
+            docker.reset_mock()
+            docker.return_value = json.dumps(row).encode()
+            self.resources.verify_container(docker,'cid','step-ui',image,ref,network,manifest)
+            suffix = ',{{json .ImageManifestDescriptor}}' if manifest is not None else ''
+            docker.assert_called_once_with('container','inspect','--format','['+fields+suffix+']','cid')
+
+        base = [image,ref,{},network]
+        verify(base)  # Local images need no registry descriptor.
+        for arch in ('amd64','arm64'):
+            entry = dict(digest='sha256:'+'2'*64, mediaType='manifest', size=123,
+                         platform=dict(os='linux',architecture=arch))
+            verify([image,ref,None,network,entry],entry)
+            verify(base+[entry],{'digest':entry['digest']})  # Pinned issuer.
+            for idx,bad in enumerate(('other','other',{'80/tcp':[]},'bridge',dict(entry,platform={}))):
+                row = base+[entry]
+                row[idx] = bad
+                with self.subTest(arch=arch,field=idx), self.assertRaises(ValueError):
+                    verify(row,entry)
+            for bad in (None, {}, dict(entry,digest='other')):
+                with self.assertRaises(ValueError):
+                    verify(base+[bad],{'digest':entry['digest']})
+            for bad in (base,base+[entry,{}],{'Image':image}):
+                with self.assertRaises(ValueError):
+                    verify(bad,entry)
+
+    def test_cleanup_inspects_only_id_and_owner(self):
+        name = 's40'+'a'*20
+        cid = 'b'*64
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.resources,'home',Path(tmp)):
+            intent = Path(tmp)/('owner-'+name)
+            intent.touch()
+            for ident,owner in [('other',name),(cid,'foreign'),(cid,name)]:
+                removed = []
+                def docker(*args):
+                    if args[1]=='ls':
+                        return cid if args[0]=='container' and not removed else ''
+                    if args[0]=='rm':
+                        removed.append(args)
+                        return ''
+                    self.assertEqual(args,('container','inspect','--format',
+                        '[{{json .Id}},{{json (index .Config.Labels "s40.owner")}}]',cid))
+                    return json.dumps([ident,owner])
+                with patch.object(self.resources,'docker',docker):
+                    if (ident,owner)==(cid,name):
+                        self.resources.sweep(name)
+                        self.assertEqual(removed,[('rm','-fv',cid)])
+                        self.assertFalse(intent.exists())
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.resources.sweep(name)
+                        self.assertFalse(removed)
+                        self.assertTrue(intent.exists())
 
 
 class TransferTests(unittest.TestCase):
