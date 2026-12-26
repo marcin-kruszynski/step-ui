@@ -202,7 +202,7 @@ case $mode in
     cp "$S/verify" "$trust/verify"
     for a in amd64 arm64; do
       mkdir "$pack/$a"
-      cp -r "$work/$a"/{install,fixture,*.json,findings.tsv,previous.tar} "$pack/$a/"
+      cp -r "$work/$a"/{install,install-ca,fixture,*.json,findings.tsv,previous.tar} "$pack/$a/"
     done
     if [[ $mode == diagnostic ]]; then echo 'BLOCKED - local test only' >"$pack/BLOCKED"; fi
     id=$(container registry -v "$work/amd64:/inputs/amd64:ro" -v "$work/arm64:/inputs/arm64:ro")

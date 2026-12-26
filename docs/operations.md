@@ -9,9 +9,12 @@ account. A verified, unexpired managed pair and a pinned cached root permit rest
 
 **Persistence and backup.** Keep the same Compose project name across restarts.
 Back up the matching `ca-state`, `ca-ui-data` and `ca-client` project volumes
-with the stack stopped. They hold the CA keys and issuance database, the UI
-database, and the UI provisioner connection, respectively. Protect the backup
-because the CA state includes the passwords required for unattended startup. Restore
+with the stack stopped. They hold the intermediate issuer key, its password and
+the issuance database, the UI database, and the UI provisioner connection,
+respectively. Protect the backup
+because the CA state includes the passwords required for unattended startup.
+The root private key is not in these volumes; back it up separately as described
+under [Root key escrow](#root-key-escrow). Restore
 the volumes together. For managed HTTPS, also protect the `proxy-certs` volume,
 which holds the UI server's private key. **`down -v` deletes the bundled PKI and inventory.**
 
@@ -30,6 +33,64 @@ Restore the original files and volumes if a check fails. Direct Compose
 and raw Compose commands bypass some launcher protections.
 
 Copy `.step-ui-inventory`, `.env`, supplied TLS files and any separately mounted secrets to protected backup storage. Keep `settings.key` with the database to preserve encrypted alert and SSO credentials.
+
+## Root key escrow
+
+The bundled CA keeps its root private key and that key's own password in a
+separate project volume, `ca-root-key`. Only the one-shot initializer mounts
+it, at `/escrow`. The running CA, the panel and their ordinary data copies
+(`ca-state`, `ca-client`, `ca-ui-data`, `proxy-certs`, `./data`) never mount
+it, and the published state carries only the public root certificate and the
+intermediate issuer. Both escrow files are owned by root with mode `0400`.
+
+**Separate protection.** Back the escrow up on its own, offline, and never
+together with the ordinary volumes, a report, a log or a package. With the
+stack stopped, copy it to protected storage using the same pinned official CA
+image:
+
+```sh
+docker run --rm --network none --user 0 \
+  -v <project>_ca-root-key:/escrow:ro -v "$PWD/escrow:/backup" <pinned-ca-image> \
+  sh -ec 'cd /escrow && tar -cf /backup/root-key.tar root_ca_key root_ca_key-password'
+```
+
+**Verification.** The escrowed key must belong to the published root. Both
+commands print only a digest of public material:
+
+```sh
+docker run --rm --network none --user 0 -v <project>_ca-root-key:/escrow:ro <pinned-ca-image> \
+  sh -ec 'step crypto key public /escrow/root_ca_key --password-file /escrow/root_ca_key-password | sha256sum'
+docker compose exec step-ca step crypto key public /home/step/pki/certs/root_ca.crt | sha256sum
+```
+
+**Recovery.** Restore the escrow volume from that separate backup before
+starting the stack. An empty escrow does not stop issuance; the initializer
+reports it on stderr because the CA can no longer sign a new intermediate. A
+restored escrow that does not match the published root, or an escrow missing
+its password, stops the start without changing anything. To sign a new
+intermediate, stop the CA, use the escrowed key and its own password with the
+`step` CLI from the pinned image, publish the result into `ca-state` and verify
+the fingerprint before starting again. Never copy the root key back into
+`ca-state`.
+
+**Older installations.** A state that still holds `secrets/root_ca_key` stops
+the start and stays unchanged. Move it deliberately:
+
+```sh
+docker run --rm --network none --user 0 \
+  -v <project>_ca-state:/state:ro -v <project>_ca-root-key:/escrow <pinned-ca-image> sh -ec '
+    cp /state/pki/secrets/root_ca_key /escrow/root_ca_key
+    step crypto rand 64 --format hex > /escrow/root_ca_key-password
+    chmod 0400 /escrow/root_ca_key /escrow/root_ca_key-password
+    step crypto change-pass /escrow/root_ca_key \
+      --password-file /state/pki/secrets/ca-password \
+      --new-password-file /escrow/root_ca_key-password'
+docker run --rm --network none --user 0 -v <project>_ca-state:/state <pinned-ca-image> \
+  rm /state/pki/secrets/root_ca_key
+```
+
+Verify the digests above, then start the stack. The intermediate issuer keeps
+its own password in `ca-state` and is not affected.
 
 ## Recover an administrator account
 

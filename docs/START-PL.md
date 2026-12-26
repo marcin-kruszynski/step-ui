@@ -1,6 +1,6 @@
 # Step UI 4.0.0-dev na localhost
 
-Tylko do prób z osobnym, testowym Step CA. Wariant dołączony jest zablokowany przez skan. Nie używaj danych ani kluczy produkcyjnych.
+Tylko do prób z osobnym, testowym Step CA. Nie używaj danych ani kluczy produkcyjnych. Wskazania samego obrazu smallstep/step-ca:0.31.0 są rozliczane osobno i nie blokują Step UI.
 
 ## Sprawdzenie archiwum
 
@@ -36,8 +36,19 @@ esac
    bash setup.sh new
    ```
 
-3. Wpisz NEW. Kreator obsługuje wyłącznie zewnętrzny CA. Wybierz dostęp lokalny i HTTP na porcie 3000. Podaj adres HTTPS osiągalny z kontenera, potwierdzony odcisk SHA-256 korzenia, nazwę i hasło wystawcy JWK. Utwórz administratora w terminalu. Otwórz http://localhost:3000 i zaloguj się.
+3. Wpisz NEW. W katalogu `install` kreator obsługuje wyłącznie zewnętrzny CA. Wybierz dostęp lokalny i HTTP na porcie 3000. Podaj adres HTTPS osiągalny z kontenera, potwierdzony odcisk SHA-256 korzenia, nazwę i hasło wystawcy JWK. Utwórz administratora w terminalu. Otwórz http://localhost:3000 i zaloguj się.
 4. Zatrzymaj panel poleceniem `bash setup.sh stop`. Dane zostają. Wznów go przez `bash setup.sh up`. Zachowaj ścieżkę wypisaną przez pwd, nazwę projektu i ukryte pliki. Chroń .env jak hasło.
+
+## Wybór urzędu certyfikacji
+
+Paczka dostarcza dwa katalogi. Wybierz jeden przed pierwszym startem.
+
+- `install` — własny, zewnętrzny CA. Obraz producenta nie jest ani pobierany, ani uruchamiany. `setup.sh --with-ca` kończy się odmową.
+- `install-ca` — oficjalny, niezależny obraz `smallstep/step-ca:0.31.0` z Docker Hub, przypięty sumą indeksu. Przy wyborze lokalnego CA instalator wypisuje pochodzenie i wersję obrazu oraz sprawdza indeks, platformę i zawartość. Obraz pobierz samodzielnie, także przed pracą offline. Step UI nie buduje ani nie podpisuje CA.
+
+W obu wariantach dostarczone pliki Compose, skrypty i dane identyfikujące oczekiwany obraz są uwierzytelnione wykazem `files.json`. Zmiana któregokolwiek z nich zatrzymuje start.
+
+W wariancie lokalnym prywatny klucz główny i jego osobne hasło pozostają w wolumenie `ca-root-key`, którego nie montuje ani działający CA, ani panel. Zabezpiecz i odzyskuj ten wolumen oddzielnie, zgodnie z [instrukcją](operations.md#root-key-escrow).
 
 ## HTTPS i odnowienie
 

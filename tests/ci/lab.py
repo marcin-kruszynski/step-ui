@@ -104,7 +104,7 @@ def lab(prefix, scenario):
             run('-v', initial[2]+':/data', browser, 'sh', '-ec', 'chown '+uid+':'+gid+' /data; chmod 700 /data')
         if scenario in ('browser','dev'):
             run('-v',initial[2]+':/data',browser,'sh','-ec','node -p "crypto.randomUUID()" >/data/.step-ui-bootstrap')
-        run('-i', '--user', '0', '--entrypoint', '/bin/bash', '--tmpfs', '/home/step',
+        run('-i', '--user', '0', '--entrypoint', '/bin/bash', '--tmpfs', '/home/step', '--tmpfs', '/escrow',
             '-v', initial[0]+':/state', '-v', initial[1]+':/client', '-v', initial[2]+':/inventory:ro',
             '-e', 'BUNDLED_CA_HOST=localhost', '-e', 'STEP_UI_UID='+uid, '-e', 'STEP_UI_GID='+gid,
             ca, '-s', data=((HERE.parents[2]/NEW if secure else HERE.parents[1])/'scripts/init-step-ca.sh').read_bytes())

@@ -78,7 +78,7 @@ LAN HTTP supports local accounts. HTTP sends passwords, sessions and downloads w
 
 After an unattended start, run the launcher with the same flags and the `admin` action in a terminal, or [configure an initial administrator](administration.md#accounts-and-single-sign-on) before startup. Missing configuration requires restoration. Do not initialize a replacement inventory.
 
-Network flags alone retain the saved file list. Repeat explicit CA and HTTPS overlays together. The external package refuses --with-ca.
+Network flags alone retain the saved file list. Repeat explicit CA and HTTPS overlays together. A delivered package offers the choice explicitly: the `install` directory refuses --with-ca and never pulls or runs the vendor image, while the `install-ca` directory allows the pinned official image with the same isolation checks.
 A launch without mode flags reuses the wizard's saved Compose files, including
 HTTPS if selected. Starting a different
 variant removes its deselected optional containers from the same project and
@@ -124,8 +124,8 @@ For an operator proxy, omit the HTTPS overlay. Forward every path to the same lo
 
 ## Bundled Step CA container
 
-With `--with-ca`, Docker Compose runs the pinned official Smallstep 0.31.0 image as the `step-ca` service alongside the UI. On first start, setup creates a root certificate, an intermediate certificate, a JWK provisioner for the UI. ACME is confined to lab tests. It generates
-separate random passwords for its keys and the UI provisioner. The backend
+With `--with-ca`, Docker Compose runs the pinned official Smallstep 0.31.0 image from Docker Hub as the `step-ca` service alongside the UI. The installer prints the pinned index and platform manifest it verified before the first start, and refuses to build or sign any CA image itself. On first start, setup creates a root certificate, an intermediate certificate, a JWK provisioner for the UI. ACME is confined to lab tests. It generates
+separate random passwords for its keys and the UI provisioner. The root private key and its own password stay in the separate `ca-root-key` volume that only the initializer mounts; see [Root key escrow](operations.md#root-key-escrow). The backend
 uses the local root fingerprint and reaches the CA at `https://step-ca:9000`.
 On the host, the CA listens at **https://localhost:9000**. To obtain the public
 root for a client, copy it from the running CA and display the fingerprint
@@ -145,7 +145,7 @@ prompt. Use a DNS name or IPv4 address they can reach. The corresponding
 settings are `BUNDLED_CA_PORT`, `BUNDLED_CA_BIND` and `BUNDLED_CA_HOST`.
 The CA initializes with its selected hostname and adds a newly selected name
 to its TLS configuration on later starts, preserving its original root.
-The bundled CA keeps its keys on the Docker host.
+The bundled CA keeps its intermediate issuer key on the Docker host, and its root private key in a separate escrow volume that the running CA and the panel never mount.
 
 The bundled CA allows certificates issued through Step UI to last up to **365
 days** on a new installation. Choosing **CA default** still requests the CA's

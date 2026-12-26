@@ -4,12 +4,17 @@ umask 077
 
 state=/state/pki
 connection=/client/connection.json
+escrow=/escrow
+root_key="$escrow/root_ca_key"
+root_password="$escrow/root_ca_key-password"
 fail() {
     printf 'Step CA: %s\n' "$*" >&2
     exit 1
 }
 [[ "$BUNDLED_CA_HOST" =~ ^[[:alnum:]][[:alnum:].-]*$ ]] ||
     fail "Use a DNS hostname or IPv4 address for BUNDLED_CA_HOST. Set its port separately with BUNDLED_CA_PORT."
+[[ -d "$escrow" ]] ||
+    fail "The root key escrow volume is not mounted at /escrow. Add ca-root-key to init-ca only."
 
 # Publish a complete PKI in one rename. step writes absolute paths into ca.json,
 # so initialize in tmpfs at the path the running CA will use.
@@ -33,10 +38,18 @@ if [[ ! -d "$state" ]]; then
             *) fail "Unrecognized CA volume layout. Restore the matching ca-state volume." ;;
         esac
     done
+    # Never replace an escrow key. An interrupted initialization leaves one
+    # behind; the administrator decides whether to keep or remove it.
+    if [[ -e "$root_key" || -e "$root_password" ]]; then
+        fail "The root key escrow already holds material. Restore the matching ca-root-key volume, or remove it deliberately before initializing a new CA."
+    fi
     export STEPPATH=/home/step/pki
     mkdir -p "$STEPPATH/secrets"
     step crypto rand 64 --format hex > "$STEPPATH/secrets/ca-password"
     step crypto rand 64 --format hex > "$STEPPATH/secrets/provisioner-password"
+    # The root key gets its own password and never enters the CA state.
+    step crypto rand 64 --format hex > "$root_password"
+    chmod 0400 "$root_password"
     dns=(--dns "$BUNDLED_CA_HOST")
     for host in step-ca localhost 127.0.0.1; do
         [[ "$host" == "$BUNDLED_CA_HOST" ]] || dns+=(--dns "$host")
@@ -47,10 +60,10 @@ if [[ ! -d "$state" ]]; then
         *) fail "BUNDLED_CA_KEY_TYPE must be ec-p384 or ml-dsa-65." ;;
     esac
     password="$STEPPATH/secrets/ca-password"
-    root_key="$STEPPATH/secrets/root_ca_key"
     step certificate create "Step UI CA Root CA" /tmp/root.crt "$root_key" \
-        --profile root-ca "${ca_key[@]}" --password-file "$password"
-    step ca init --root /tmp/root.crt --key "$root_key" --key-password-file "$password" --deployment-type standalone --name "Step UI CA" \
+        --profile root-ca "${ca_key[@]}" --password-file "$root_password"
+    chmod 0400 "$root_key"
+    step ca init --root /tmp/root.crt --key "$root_key" --key-password-file "$root_password" --deployment-type standalone --name "Step UI CA" \
         "${dns[@]}" \
         --address :9000 --with-ca-url https://step-ca:9000 \
         --provisioner step-ui --provisioner-password-file "$STEPPATH/secrets/provisioner-password" \
@@ -58,7 +71,7 @@ if [[ ! -d "$state" ]]; then
     # ca init creates a P-256 intermediate. Replace it before publishing this new PKI.
     step certificate create "Step UI CA Intermediate CA" "$STEPPATH/certs/intermediate_ca.crt" \
         "$STEPPATH/secrets/intermediate_ca_key" --profile intermediate-ca "${ca_key[@]}" \
-        --ca /tmp/root.crt --ca-key "$root_key" --ca-password-file "$password" --password-file "$password" --force
+        --ca /tmp/root.crt --ca-key "$root_key" --ca-password-file "$root_password" --password-file "$password" --force
 
     # JOSE enrollment tokens use ES384 even for an ML-DSA certificate hierarchy.
     step crypto jwk create /tmp/provisioner.pub /tmp/provisioner.jwe --kty EC --crv P-384 --alg ES384 \
@@ -72,6 +85,8 @@ if [[ ! -d "$state" ]]; then
     stage=$(mktemp -d /state/.bootstrap.XXXXXXXX)
     trap 'rm -rf -- "$stage"' EXIT
     cp -a "$STEPPATH/." "$stage/"
+    [[ ! -e "$stage/secrets/root_ca_key" ]] ||
+        fail "The root private key must never reach the CA state. Nothing was published."
     # A fresh CA and inventory share a non-secret identifier. Never
     # reconstruct it from a replacement volume on subsequent starts.
     if [[ -f /inventory/.step-ui-bootstrap && ! -L /inventory/.step-ui-bootstrap ]]; then
@@ -87,6 +102,24 @@ for file in config/ca.json certs/root_ca.crt certs/intermediate_ca.crt \
             secrets/intermediate_ca_key secrets/ca-password secrets/provisioner-password; do
     [[ -s "$state/$file" ]] || fail "Incomplete CA state ($file is missing). Restore the ca-state volume."
 done
+# An older state still exposes the root key to the running CA and to every
+# ordinary backup. Refuse without touching it; the administrator moves it.
+if [[ -e "$state/secrets/root_ca_key" ]]; then
+    fail "This CA state still holds the root private key. Stop the CA, move secrets/root_ca_key into the ca-root-key volume with its own password as described in docs/operations.md#root-key-escrow, then start again. Nothing was changed."
+fi
+if [[ -e "$root_key" || -e "$root_password" ]]; then
+    [[ -s "$root_key" && -s "$root_password" ]] ||
+        fail "Incomplete root key escrow. Restore the matching ca-root-key volume."
+    step crypto key public "$root_key" --password-file "$root_password" > /tmp/escrow.pub ||
+        fail "The root key escrow cannot be opened. Restore the matching ca-root-key volume."
+    step crypto key public "$state/certs/root_ca.crt" > /tmp/state.pub ||
+        fail "Cannot read the public root certificate. Restore the ca-state volume."
+    cmp -s /tmp/escrow.pub /tmp/state.pub ||
+        fail "The root key escrow belongs to a different CA. Restore the matching ca-root-key volume."
+    rm -f /tmp/escrow.pub /tmp/state.pub
+else
+    printf 'Step CA: the root key escrow is empty. This CA keeps issuing, but it cannot sign a new intermediate. Restore ca-root-key from its separate backup.\n' >&2
+fi
 if [[ -d "$state/db" && -n "$(ls -A "$state/db")" && ! -s /inventory/certs.db ]]; then
     # step-ca creates its own database before step-ui can open SQLite.
     # Retry only on the matching, never-opened inventory.

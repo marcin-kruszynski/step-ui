@@ -44,7 +44,7 @@ services:
       - BUNDLED_CA_MAX_CERT_DAYS
       - STEP_UI_UID
       - STEP_UI_GID
-    volumes: ['./init-step-ca.sh:/init.sh:ro', 'ca-state:/state', 'ca-client:/client', 'ca-ui-data:/inventory:ro']
+    volumes: ['./init-step-ca.sh:/init.sh:ro', 'ca-state:/state', 'ca-client:/client', 'ca-ui-data:/inventory:ro', 'ca-root-key:/escrow']
   step-ca:
     <<: *safe
     environment: [STEPPATH=/home/step/pki]
@@ -53,6 +53,7 @@ volumes:
   ca-state: {labels: *owned}
   ca-client: {labels: *owned}
   ca-ui-data: {labels: *owned}
+  ca-root-key: {labels: *owned}
 YAML
 echo 'services: {}' > docker-compose.ca.yml
 # Replace broad Compose teardown with the common owner sweep and check

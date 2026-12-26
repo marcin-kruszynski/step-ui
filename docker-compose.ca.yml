@@ -59,6 +59,9 @@ services:
       - ca-state:/state
       - ca-client:/client
       - ca-ui-data:/inventory:ro
+      # Only the initializer ever sees the root key. Neither the running CA
+      # nor the panel mounts this volume.
+      - ca-root-key:/escrow
 
   step-ca:
     image: *issuer
@@ -111,3 +114,6 @@ volumes:
   ca-state:
   ca-client:
   ca-ui-data:
+  # Root private key and its own password. Back it up separately from the
+  # ordinary data copies; see docs/operations.md#root-key-escrow.
+  ca-root-key:

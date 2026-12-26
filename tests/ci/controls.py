@@ -14,7 +14,7 @@ from resources import build, cleanup, docker, image_id, journal, owner, reserve,
 
 def preflight(name):
     require(not occupied(name), 'project collision')
-    for suffix in ('ca-state', 'ca-client', 'ca-ui-data'):
+    for suffix in ('ca-state', 'ca-client', 'ca-ui-data', 'ca-root-key'):
         require(not docker('volume','ls','-q','--filter','name=^'+name+'_'+suffix+'$'), 'volume collision')
 
 

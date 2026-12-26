@@ -28,6 +28,7 @@ import (
 
 type Manager struct {
 	switchReady         bool
+	spent               bool
 	workers             sync.WaitGroup
 	host, path, keyType string
 	roots               *x509.CertPool
@@ -82,7 +83,7 @@ func Start(ctx context.Context, dir, host string, client *step.StepClient, trust
 	firstSwitch := false
 	if _, stateErr := os.Lstat(filepath.Join(base, ".issue")); !os.IsNotExist(stateErr) {
 		if _, siteErr := os.Lstat(filepath.Join(dir, "site.pem")); os.IsNotExist(siteErr) {
-			if !BeforeSign(base, strings.ToLower(strings.ReplaceAll(strings.TrimSpace(client.CARootFingerprint), ":", "")), trust) {
+			if !ResumeBeforeSign(base, strings.ToLower(strings.ReplaceAll(strings.TrimSpace(client.CARootFingerprint), ":", "")), trust) {
 				return nil, errors.New(uncertain)
 			}
 			firstSwitch = true
@@ -142,7 +143,11 @@ func Start(ctx context.Context, dir, host string, client *step.StepClient, trust
 		bundle, err := client.IssueWithReservation(ctx, host, []string{host}, days, keyType, m.reserve)
 		var denied *step.ValidityError
 		if errors.As(err, &denied) {
-			if e := m.release(); e != nil {
+			// The CA refused this request and signed nothing. Settle the
+			// reservation into a durable refusal marker and give the one-time
+			// switch consent back, so an interruption before the next
+			// successful signature can still be completed after a restart.
+			if e := m.settle(); e != nil {
 				return nil, e
 			}
 		}
@@ -312,6 +317,9 @@ func (m *Manager) replace(ctx context.Context) error {
 		if err == nil {
 			err = m.release()
 		}
+		if err == nil {
+			m.clearRefusal()
+		}
 	}
 	if err != nil {
 		m.usedDefault = false
@@ -455,10 +463,52 @@ func (m *Manager) reserve() error {
 		if err = m.spendSwitch(); err != nil {
 			return err
 		}
-		m.switchReady = false
+		m.switchReady, m.spent = false, true
 	}
 	return nil
 }
+
+// settle records a definite CA refusal. Renaming the reservation into a
+// refusal marker is atomic, so every state after it can be resumed: the
+// marker proves the CA signed nothing, and the consent an interrupted
+// settlement left spent is given back here.
+func (m *Manager) settle() error {
+	pending, denied := m.path+".pending", m.path+".denied"
+	if err := os.Rename(pending, denied); err != nil {
+		return err
+	}
+	if err := syncDir(pending); err != nil {
+		return err
+	}
+	if !m.spent {
+		return nil
+	}
+	dir := filepath.Dir(filepath.Dir(m.path))
+	state := filepath.Join(dir, ".issue")
+	link, spent := filepath.Join(state, "ready"), filepath.Join(state, "spent")
+	if err := os.Rename(spent, link); err != nil {
+		return err
+	}
+	if err := syncDir(link); err != nil {
+		return err
+	}
+	if !readyLink(dir) {
+		return errors.New(uncertain)
+	}
+	m.switchReady, m.spent = true, false
+	return nil
+}
+
+// clearRefusal removes a stale refusal marker after a confirmed publication.
+// The marker only matters while no certificate exists, so a leftover never
+// authorizes another first signature.
+func (m *Manager) clearRefusal() {
+	path := m.path + ".denied"
+	if os.Remove(path) == nil {
+		_ = syncDir(path)
+	}
+}
+
 func (m *Manager) release() error {
 	path := m.path + ".pending"
 	if err := os.Remove(path); err != nil {

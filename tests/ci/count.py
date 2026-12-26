@@ -20,7 +20,10 @@ if suite == 'server':
         sys.exit('Missing required Step CLI cases')
     for name in ('TestProgressionAndRenewal','TestTerminalDownloadExpiryAndCapacity','TestSuppliedCopyCommitment','TestRenewalDefaultSuccessAndPublicFailure','TestExpiredManagedRestart','TestIntermediateExpiryBlocksActiveAndHealth','TestPersistentSigningReservation','TestWorkingCopyCommitment', 'TestDelayedSQLiteWriter', 'TestSourceCommitment', 'TestDoctorPilot', 'TestDoctorWAL', 'TestInterruptedInstall', 'TestOIDCCallbackLifecycle', 'TestOIDCRotationAndConcurrentRequests',
                  'TestOperationConcurrentReplay', 'TestRecoveryJournalSerialConflict',
-                 'TestAuthorityFailureAndStatus', 'TestVerifiedExport', 'TestRedirectAndReadiness'):
+                 'TestAuthorityFailureAndStatus', 'TestVerifiedExport', 'TestRedirectAndReadiness',
+                 'TestRefusedFirstSwitchResumesAfterInterruption', 'TestUnresolvedReservationStopsRefusedSwitch',
+                 'TestRefusalMarkerWithoutSpentConsentStops', 'TestStartResumesRefusedSwitch',
+                 'TestConfirmedPublicationClearsRefusalMarker'):
         if name not in {test for _, test in passed}:
             sys.exit('Missing required '+name)
         print('PASS', name)

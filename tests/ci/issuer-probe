@@ -20,7 +20,7 @@ for k in ec-p384 ml-dsa-65; do
     echo "$img $a $k"
     mkdir "$tmp/$k"
     docker run --rm --pull never --network none --label "s42.owner=$id" --platform "linux/$a" --log-driver none \
-        -v "$tmp/$k:/proof" -e PROOF_OWNER="$(id -u):$(id -g)" --tmpfs /home/step --tmpfs /state --tmpfs /client --tmpfs /inventory -v "$tmp/init:/init:ro" \
+        -v "$tmp/$k:/proof" -e PROOF_OWNER="$(id -u):$(id -g)" --tmpfs /home/step --tmpfs /state --tmpfs /client --tmpfs /inventory --tmpfs /escrow -v "$tmp/init:/init:ro" \
         -v "$PWD/tests/ci/issuer-matrix:/matrix:ro" -u 0 -e BUNDLED_CA_HOST=localhost -e BUNDLED_CA_KEY_TYPE="$k" \
         -e STEP_UI_UID=1000 -e STEP_UI_GID=1000 --entrypoint bash "$img" -ec '
         bash /init

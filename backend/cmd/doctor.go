@@ -422,7 +422,7 @@ func doctor(write bool) error {
 			// The host journal, a live issuer and the unspent mode link
 			// are independent prerequisites for a first signature.
 			if write || os.Getenv("STEP_UI_RESUME_BEFORE_SIGN") != "1" || os.Getenv("STEP_UI_TLS_MODE") != "step-ca" ||
-				!uitls.BeforeSign(dir, c.CARootFingerprint, catrust.New(c.CAURL, c.CARootFingerprint)) {
+				!uitls.ResumeBeforeSign(dir, c.CARootFingerprint, catrust.New(c.CAURL, c.CARootFingerprint)) {
 				return errors.New("restore the matching managed TLS identity before restart")
 			}
 		}

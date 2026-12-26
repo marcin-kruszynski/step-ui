@@ -81,10 +81,34 @@ else:
 '''
 
 
+def packaged_choice(kit):
+    """The delivered CA choice authenticates its own Compose files and scripts."""
+    ca=kit/'install-ca'
+    for name in ('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json','files.json','images.json'):
+        require((ca/name).is_file(),'missing packaged CA choice '+name)
+    require('EXTERNAL_ONLY = False' in (ca/'scripts/preflight.py').read_text(),'packaged CA choice blocks the issuer')
+    external=kit/'install'
+    require(not (external/'docker-compose.ca.yml').exists() and not (external/'scripts/issuer.json').exists(),
+            'issuer material inside external package')
+    verify="import sys; sys.path.insert(0,'scripts'); import preflight; preflight.delivered_files()"
+    sp.run(['python3','-IB','-c',verify],cwd=ca,check=True,env=dict(PATH=os.environ['PATH']),stdout=sp.DEVNULL)
+    with tempfile.TemporaryDirectory() as work:
+        damaged=Path(work)/'install-ca'
+        shutil.copytree(ca,damaged)
+        with (damaged/'docker-compose.ca.yml').open('a') as stream:
+            stream.write('\n')
+        result=sp.run(['python3','-IB','-c',verify],cwd=damaged,capture_output=True,text=True,
+                      env=dict(PATH=os.environ['PATH']))
+        require(result.returncode and 'Delivered package file changed: docker-compose.ca.yml' in result.stderr,
+                'changed delivered Compose file accepted')
+    print('PASS packaged CA choice authenticates delivered files and refuses a changed one',flush=True)
+
+
 def test(kit, arch, bundled, tls, key, files=False, mode=""):
     proxy=mode.endswith("proxy")
     ml=mode.endswith("ml")
     print("Scenario",mode,flush=True)
+    packaged_choice(kit)
     name = 's40'+secrets.token_hex(10)
     print('Testing', name, arch, bundled, tls, key, flush=True)
     uid, gid = os.getuid(), os.getgid()
@@ -118,10 +142,13 @@ def test(kit, arch, bundled, tls, key, files=False, mode=""):
             recipe=recipe.replace('./scripts/init-step-ca.sh',str(fixture/'scripts/init-step-ca.sh'))
         else:
             # Only create a source-based rehearsal installation in this temporary directory.
+            # The substituted files are deliberately not the delivered ones.
             for f in ('setup.sh','setup.bat','scripts/configure.py'):
                 shutil.copyfile(f,root/f)
             script=root/'scripts/preflight.py'
-            script.write_text(script.read_text().replace('EXTERNAL_ONLY = True','EXTERNAL_ONLY = False'))
+            text=script.read_text().replace('EXTERNAL_ONLY = True','EXTERNAL_ONLY = False')
+            script.write_text('\n'.join('FILES_HASH = None' if line.startswith('FILES_HASH = ') else line
+                                         for line in text.splitlines())+'\n')
         (fixture/'docker-compose.ca.yml').write_text(recipe)
         previous=tag('previous',arch)
         if baseline:
@@ -195,7 +222,7 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
             if https:
                 roles.update({'init-tls':'ui'})
             require(set(m['services'])==set(roles) and m['name']==project,'service set')
-            require(set(m.get('volumes',{}))==({'ca-state','ca-client','ca-ui-data'} if with_ca else set()) |
+            require(set(m.get('volumes',{}))==({'ca-state','ca-client','ca-ui-data','ca-root-key'} if with_ca else set()) |
                     ({'proxy-certs'} if https else set()),'volumes')
             m.pop('networks',None)
             for vol in m.get('volumes',{}).values():
@@ -225,7 +252,7 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                     else:
                         require(mount['type']=='volume' and src in m['volumes'],'foreign storage')
                     if service=='step-ui':
-                        require(src!='ca-state','issuer keys')
+                        require(src not in ('ca-state','ca-root-key'),'issuer keys')
                 s.pop('networks',None)
                 s.pop('ports',None)
                 s.pop('expose',None)
@@ -488,13 +515,28 @@ s.serve_forever()""")
             def root_cert():
                 return docker('exec',issuer,'cat','/home/step/pki/certs/root_ca.crt')
             cert=root_cert()
+            if bundled:
+                # The root private key stays in its own volume, outside both services.
+                escrow=m['volumes']['ca-root-key']['name']
+                require(escrow.startswith(name+'_'),'foreign escrow volume')
+                for service in ('step-ui','step-ca'):
+                    require(all(v['source']!='ca-root-key' for v in m['services'][service].get('volumes',[])),
+                            'escrow exposed to '+service)
+                held=docker('run','--rm','--label',label,'--network','none','--log-driver','none','--pull','never',
+                            '--platform','linux/'+arch,'--user','0','-v',escrow+':/escrow:ro',official,'sh','-ec',
+                            'test "$(stat -c %a /escrow/root_ca_key)" = 400 && test "$(stat -c %a /escrow/root_ca_key-password)" = 400 && '
+                            'step crypto key public /escrow/root_ca_key --password-file /escrow/root_ca_key-password | sha256sum')
+                served=docker('exec',issuer,'sh','-ec','step crypto key public /home/step/pki/certs/root_ca.crt | sha256sum')
+                require(held==served,'escrow does not match the published root')
+                print('PASS root key escrow isolated, read-only and matched to the published root',flush=True)
             docker('exec','-i',anchor,'sh','-c','cat >/tmp/root',data=(first_cert+new_cert if files else cert+b'\n'))
             def identity():
                 current,=json.loads(docker('inspect',issuer))
                 return (current['Id'],current['Image'],current['Mounts'],current['State']['StartedAt'],
                         current['RestartCount'],root_cert(),
                         docker('exec',issuer,'sha256sum','/home/step/pki/config/ca.json',
-                               '/home/step/pki/secrets/intermediate_ca_key','/home/step/pki/secrets/root_ca_key'))
+                               '/home/step/pki/secrets/intermediate_ca_key'),
+                        docker('exec',issuer,'sh','-ec','test ! -e /home/step/pki/secrets/root_ca_key && echo absent'))
             def proxy_identity():
                 proxy,=json.loads(docker('inspect',docker('compose','ps','-aq','step-ui').decode()))
                 state=proxy['State']

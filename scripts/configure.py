@@ -437,7 +437,7 @@ def configure(directory, args):
         target,
     )
     print(f"UI {target} and API {target}/api (Docker interface {bind})")
-    print("Inventory: " + ("ca-ui-data volume. CA keys: ca-state volume." if bundled else "./data on this host."))
+    print("Inventory: " + ("ca-ui-data volume. Issuer keys: ca-state volume. Root key: separate ca-root-key volume, see docs/operations.md#root-key-escrow." if bundled else "./data on this host."))
     if extras:
         print("Check additional Compose files for mount and address overrides before saving.")
     if https:

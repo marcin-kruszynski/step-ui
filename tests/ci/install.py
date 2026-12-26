@@ -31,7 +31,7 @@ with project(POLICY) as (name, flags):
     ca = official_ca()
     check_image(ca, {'/home/step'})
     anchor = docker('run','-d',*flags,'--pull=never','--network=none','--user','0',
-                    '--tmpfs','/home/step','--tmpfs','/state','--tmpfs','/client',
+                    '--tmpfs','/home/step','--tmpfs','/state','--tmpfs','/client','--tmpfs','/escrow',
                     '-e','BUNDLED_CA_HOST=localhost','-e','STEP_UI_UID=1000','-e','STEP_UI_GID=1000',
                     '--entrypoint','/bin/bash',ca,'-c','sleep 300').decode()
     docker('exec','-i',anchor,'bash','-s',data=Path('scripts/init-step-ca.sh').read_bytes())

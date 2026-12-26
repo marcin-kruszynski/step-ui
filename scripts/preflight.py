@@ -193,6 +193,15 @@ def separation(model):
     data = mount(model, "step-ui", "/app/data")
     if any(overlaps(a,b) for a,b in ((state,client),(state,data),(client,data))):
         sys.exit("Use disjoint CA, client and inventory storage.")
+    escrow = mount(model, "init-ca", "/escrow")
+    if any(overlaps(escrow, other) for other in (state, client, data)):
+        sys.exit("Use disjoint root key escrow, CA, client and inventory storage.")
+    for name in services:
+        if name == "init-ca":
+            continue
+        for item in services[name].get("volumes", []):
+            if overlaps(escrow, mount(model, name, item["target"])):
+                sys.exit("The root key escrow can only be mounted on the CA initializer.")
     for name in ("step-ui","init-tls","init-data"):
         for item in services.get(name,{}).get("volumes",[]):
             if overlaps(state,mount(model,name,item["target"])):
@@ -220,22 +229,33 @@ def transition(model, saved, previous, mode, storage, supplied, host, bind, cert
         stat -c '%d:%i' .
         test ! -L leaf
         test ! -L .issue
-        if test ! -e leaf || test -z "$(ls -A leaf)" || test "$(ls -A leaf)" = root.crt; then
+        test ! -e leaf/site.pem.pending && test ! -L leaf/site.pem.pending || exit 1
+        denied=no
+        if test -e leaf/site.pem.denied || test -L leaf/site.pem.denied; then
+            test -f leaf/site.pem.denied && test ! -L leaf/site.pem.denied || exit 1
+            test "$(cat mode)" = step-ca || exit 1
+            denied=yes
+        fi
+        others=$(find leaf -mindepth 1 -maxdepth 1 ! -name root.crt ! -name site.pem.denied -print 2>/dev/null || true)
+        if test ! -d leaf || test -z "$others"; then
             if test "$(cat mode)" = step-ca; then
-                test -d leaf && test -f .issue/ready && test ! -L .issue/ready || exit 1
-                test .issue/ready -ef mode
+                if test "$denied" = yes && test ! -e .issue/ready && test ! -L .issue/ready; then
+                    test -f .issue/spent && test ! -L .issue/spent || exit 1
+                else
+                    test -d leaf && test -f .issue/ready && test ! -L .issue/ready || exit 1
+                    test .issue/ready -ef mode
+                fi
             elif test -e .issue; then
                 test -z "$(ls -A .issue)" || {
                     test "$(ls -A .issue)" = ready && test ! -L .issue/ready && test ! -L .mode-new && test .issue/ready -ef .mode-new || exit 1
                 }
             fi
-            if test -d leaf && test -n "$(ls -A leaf)"; then
+            if test -e leaf/root.crt || test -L leaf/root.crt; then
                 test "$(cat mode)" = step-ca && test -f leaf/root.crt && test ! -L leaf/root.crt || exit 1
             fi
             echo empty
         else
             cd leaf
-            test ! -e site.pem.pending && test ! -L site.pem.pending || exit 1
             for f in site.pem root.crt; do test -f "$f" && test -s "$f" && test ! -L "$f" || exit 1; done
             sha256sum site.pem root.crt
             if test -f site.pem.confirmed; then
@@ -434,6 +454,21 @@ def remember(record):
 # Replaced with a literal mapping by the offline packager.
 PACKAGED = None
 PACKAGED_HASH = None
+# Replaced with the digest of the delivered file manifest by the offline packager.
+FILES_HASH = None
+
+
+def delivered_files():
+    """Authenticate the Compose files, scripts and image data we deliver."""
+    if FILES_HASH is None:
+        return
+    raw = Path("files.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != FILES_HASH:
+        sys.exit("Delivered package files changed")
+    for name, digest in json.loads(raw)["files"].items():
+        path = Path(name)
+        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            sys.exit("Delivered package file changed: " + name)
 
 
 def original_mapping():
@@ -454,6 +489,8 @@ def issuer(services):
     image, = json.loads(subprocess.check_output(["docker","image","inspect","--platform","linux/"+arch,ref]))
     if image["Architecture"] != arch or image["RootFS"]["Layers"] != expected["layers"]:
         sys.exit("Official Step CA layers changed.")
+    print("Local CA: official smallstep/step-ca 0.31.0 from Docker Hub, index "+lock["index"]
+          +", "+arch+" manifest "+expected["manifest"],flush=True)
     return verified_id("ca","step-ca",(ref,expected["config"]),arch)
 
 
@@ -594,6 +631,8 @@ def maintenance(model, files, action):
 
 
 def check(files, phase="check"):
+    delivered_files()
+
     def compose(*args):
         return subprocess.check_output(["docker", "compose", *files, *args], text=True,
                                        stderr=subprocess.DEVNULL)

@@ -49,7 +49,25 @@ func BeforeSign(dir, fp string, trust *catrust.Fetcher) bool {
 		return false
 	}
 	entries, e := os.ReadDir(leaf)
-	if e != nil || len(entries) > 1 || len(entries) == 1 && entries[0].Name() != "root.crt" {
+	if e != nil {
+		return false
+	}
+	// A refused attempt leaves a marker instead of a reservation. It proves the
+	// CA signed nothing and never authorizes a second signature by itself.
+	roots := 0
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "root.crt":
+			roots++
+		case "site.pem.denied":
+		default:
+			return false
+		}
+	}
+	if roots > 1 {
+		return false
+	}
+	if _, e = os.Lstat(filepath.Join(leaf, "site.pem.pending")); !os.IsNotExist(e) {
 		return false
 	}
 	expected, e := trust.Root(context.Background())
@@ -57,7 +75,7 @@ func BeforeSign(dir, fp string, trust *catrust.Fetcher) bool {
 		return false
 	}
 	tmp := filepath.Join(dir, ".issue", "root.tmp")
-	if len(entries) == 1 {
+	if roots == 1 {
 		if _, e = os.Lstat(tmp); !os.IsNotExist(e) {
 			return false
 		}
@@ -68,6 +86,39 @@ func BeforeSign(dir, fp string, trust *catrust.Fetcher) bool {
 		return true
 	}
 	return privateRoot(tmp, expected, true)
+}
+
+// ResumeBeforeSign finishes a settlement that a definite CA refusal left
+// half-applied. The refusal marker proves the CA signed nothing for the last
+// attempt, so restoring the spent consent cannot produce a second issuance.
+// An unresolved reservation still stops the start without a retry.
+func ResumeBeforeSign(dir, fp string, trust *catrust.Fetcher) bool {
+	if restoreRefusedConsent(dir) != nil {
+		return false
+	}
+	return BeforeSign(dir, fp, trust)
+}
+
+func restoreRefusedConsent(dir string) error {
+	leaf := filepath.Join(dir, "leaf")
+	if _, e := os.Lstat(filepath.Join(leaf, "site.pem.pending")); !os.IsNotExist(e) {
+		return errors.New(uncertain)
+	}
+	if _, e := os.Lstat(filepath.Join(leaf, "site.pem.denied")); os.IsNotExist(e) {
+		return nil
+	}
+	state := filepath.Join(dir, ".issue")
+	link, spent := filepath.Join(state, "ready"), filepath.Join(state, "spent")
+	if _, e := os.Lstat(link); !os.IsNotExist(e) {
+		return nil
+	}
+	if _, e := os.Lstat(spent); e != nil {
+		return errors.New(uncertain)
+	}
+	if e := os.Rename(spent, link); e != nil {
+		return e
+	}
+	return syncDir(link)
 }
 
 func privateRoot(path string, expected []byte, partial bool) bool {

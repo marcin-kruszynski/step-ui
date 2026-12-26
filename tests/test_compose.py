@@ -232,6 +232,13 @@ class ComposeTests(unittest.TestCase):
         self.assertTrue(mounts["ca-client"]["read_only"])
         self.assertEqual(mounts["ca-ui-data"]["target"], "/app/data")
         self.assertEqual(ca["volumes"][0]["source"], "ca-state")
+        # The root key escrow belongs to the initializer alone.
+        escrow = {v["source"]: v["target"] for v in services["init-ca"]["volumes"]}
+        self.assertEqual(escrow["ca-root-key"], "/escrow")
+        self.assertEqual(set(config["volumes"]), {"ca-state", "ca-client", "ca-ui-data", "ca-root-key"})
+        for name, service in services.items():
+            if name != "init-ca":
+                self.assertNotIn("ca-root-key", {v["source"] for v in service.get("volumes", [])})
         (port,) = ca["ports"]
         self.assertEqual((port["host_ip"], int(port["published"])), ("127.0.0.1", 9000))
 
