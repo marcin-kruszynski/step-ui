@@ -10,6 +10,10 @@ check_http_source() {
     case "$HTTP_LEGACY_MODE" in auto|off) ;; *) return 1 ;; esac
     case "${HTTP_ORIGIN:-}" in ""|http://*) ;; *) return 1 ;; esac
     [ -z "${HTTP_TLS_HINT:-}" ] || return 1
+    [ "${HTTP_HTTPS_PORT:-}" = 443 ] || return 1
+    # Match directory entries only, including empty files and dangling links.
+    entries=$(find /prior-supplied -mindepth 1 -maxdepth 1 \
+        \( -name cert.pem -o -name privkey.pem \) -print) && [ -z "$entries" ] || return 1
     entries=$(ls -A /prior-tls) && [ -z "$entries" ] || return 1
     if [ -d /prior-transport ]; then
         entries=$(ls -A /prior-transport) && [ -z "$entries" ] || return 1

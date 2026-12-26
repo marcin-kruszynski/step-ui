@@ -10,6 +10,7 @@ services:
     entrypoint: [bash, /image/app/issuer/start.sh]
     environment:
       HTTP_LEGACY_MODE: "${STEP_UI_TLS_MODE:-off}"
+      HTTP_HTTPS_PORT: "${STEP_UI_HTTPS_PORT:-443}"
       HTTP_TLS_HINT: "${STEP_UI_HTTPS_BIND:+1}${STEP_UI_TLS_CERT_FILE:+1}${STEP_UI_TLS_KEY_FILE:+1}${STEP_UI_TLS_SOURCE_ID:+1}"
       HTTP_ORIGIN: "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-}}"
       HTTP_PROJECT: ${COMPOSE_PROJECT_NAME}
@@ -25,6 +26,7 @@ services:
     volumes:
       - {type: volume, source: proxy-certs, target: /prior-tls, read_only: true, volume: {nocopy: true}}
       - ./.step-ui-transport:/prior-transport:ro
+      - ./tls:/prior-supplied:ro
       - {type: image, source: *ui, target: /image, read_only: true}
       - ./data:/external:ro
       - ./.step-ui:/guard
