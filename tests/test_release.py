@@ -27,7 +27,15 @@ import service
 import transport
 from policy import VERSION, SOURCE, tags
 from oci import encode,sha,descriptor,blob
-from service import PROJECT,REPO,USER,UID,JOBS
+from service import PROJECT,REPO,USER,UID
+from policy import require
+
+# Independent fixture for the manual workflow, plus a service-generated Receipt job.
+JOBS = set('server panel config installers lint bootstrap controls installation browser stage material'.split()) | {
+    'Release rehearsal / baseline','Release rehearsal / transition','Release rehearsal / migration',
+    'UI archive and isolated issuer trial (amd64)','UI archive and isolated issuer trial (arm64)',
+    'Installation / amd64','Installation / arm64',
+}
 
 REV,TREE,RUN = 'a'*40,'b'*40,'12345678-1'
 WHO = dict(login=USER,id=UID,type='User')
@@ -83,6 +91,7 @@ class Fake:
         self.registry,self.assets,self.grants = {},{},{}
         self.events,self.writes = [],[]
         self.hidden = self.lost = self.wrong = False
+        self.lose_manifest = False
         self.created = False
         self.user = WHO
         self.change_actor = False
@@ -102,12 +111,22 @@ class Fake:
         self.visibility = 'public'
         self.linked = True
         self.anonymous = True
+        self.unavailable = None
+        self.public_reads = []
+        self.subject = self.writer = WHO
+        self.manifest_writer = None
+        self.receipts = {}
+        self.downloads = self.asset_offset = 0
+        self.bad_bytes = False
+        self.grant_markers = []
+        self.bad_receipt = False
 
     def event(self,kind,payload):
         self.events.append(dict(type=kind,id=str(100+len(self.events)),repo=dict(id=45,name=REPO),
                           created_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),actor=WHO,payload=payload))
 
-    def route(self, method, url, auth, data):
+    def route(self, method, url, headers, data):
+        auth = headers.get("Authorization","")
         loc = urlsplit(url)
         path = loc.path
         args = parse_qs(loc.query)
@@ -124,19 +143,43 @@ class Fake:
                 if not auth and not self.anonymous:
                     return 403,{},{}
                 grant = secrets.token_hex(18)
-                self.grants[grant] = bool(auth and 'push' in args['scope'][0])
+                self.grant_markers.append(grant.encode())
+                self.grants[grant] = dict(subject=self.subject if auth else None,
+                                          push=bool(auth and 'push' in args['scope'][0]),
+                                          nonce=secrets.token_hex(16))
                 return 200,{},dict(token=grant)
-            can_write = self.grants.pop(auth.removeprefix('Bearer '))
-            assert not writing or can_write
-            if method=='POST':
-                return 202,{'Location':path+'123'},b''
+            # Test registry only. An independent ledger observes the actual authorization,
+            # request bytes/conditions and response. No PackageVersion extensions.
+            if path.startswith('/lab/receipts/'):
+                assert not writing and auth=='Bearer '+self.token
+                return 200,{},self.receipts[path.split('/')[-1]]
+            bearer = auth.removeprefix('Bearer ')
+            if path=='/lab/subject':
+                grant = self.grants[bearer]
+                assert not writing and grant['push']
+                return 200,{},dict(actor=grant['subject'],nonce=grant['nonce'])
+            grant = self.grants.pop(bearer)
+            assert not writing or grant['push']
             if '/uploads/' in path and not writing:
                 return 204,{},b''
             ref = args.get('digest',[path.split('/')[-1]])[0]
             if writing:
-                self.registry[ref] = data
-                self.created |= '/manifests/' in path
-                return 201,{'Docker-Content-Digest':sha(data)},b''
+                actual = {k:headers[k] for k in ('Content-Type','If-Match','If-None-Match') if k in headers}
+                if method=='POST':
+                    code,h = 202,{'Location':path+'123'}
+                else:
+                    self.registry[ref] = data
+                    self.created |= '/manifests/' in path
+                    code,h = 201,{'Docker-Content-Digest':sha(data)}
+                actor = self.manifest_writer if self.manifest_writer and '/manifests/' in path else self.writer
+                self.receipts[grant['nonce']] = dict(actor=actor,nonce=grant['nonce'],
+                    operation=sha(encode([method,url,actual,sha(data)])),
+                    result=sha(encode([code,h,sha(b'changed' if self.bad_receipt else b'')])))
+                return code,h,b''
+            if grant['subject'] is None:
+                self.public_reads.append(ref)
+                if self.unavailable==ref:
+                    return 403,{},b''
             if ref not in self.registry:
                 return 404,{},b''
             raw = self.registry[ref]
@@ -170,11 +213,16 @@ class Fake:
             self.assets[name] = data
             return 201,{},self.uploads()[-1]
         if key.startswith('/releases/assets/'):
-            return 200,{},list(self.assets.values())[int(key.split('/')[-1])-1]
+            self.downloads += 1
+            if self.bad_bytes:
+                return 200,{},b'changed'
+            return 200,{},list(self.assets.values())[int(key.split('/')[-1])-1-self.asset_offset]
         if method=='PATCH':
             self.item.update(json.loads(data))
             self.event('ReleaseEvent',dict(action='published',release=self.item))
             return 200,{},self.item
+        if key=='/releases' and self.item:
+            self.item['assets'] = self.uploads()
         routes = {'':REPOSITORY,'/commits/master':dict(sha=self.master,commit=dict(tree=dict(sha=TREE))),
                   '/actions/runs/12345678':self.run,
                   '/actions/runs/12345678/attempts/1/jobs':dict(total_count=len(self.jobs),jobs=self.jobs),
@@ -185,9 +233,34 @@ class Fake:
         return 200,{},routes[key]
 
     def uploads(self):
-        return [dict(id=i,name=k,uploader=WHO if not self.wrong else dict(WHO,id=1),state='uploaded',digest=sha(v),
+        return [dict(id=i+self.asset_offset,name=k,download_count=self.downloads,uploader=WHO if not self.wrong else dict(WHO,id=1),state='uploaded',digest=sha(v),
                      browser_download_url=SOURCE+'/releases/download/'+release.TAG+'/'+k)
                 for i,(k,v) in enumerate(self.assets.items(),1)]
+
+
+class LabLedger:
+    """Only the isolated registry associates an opaque grant with a public receipt ID."""
+    @staticmethod
+    def read(path,auth):
+        code,_,data = service.request('GET','https://ghcr.io/lab/'+path,None,auth)
+        require(code==200,'lab evidence unavailable')
+        return json.loads(data)
+
+    def subject(self,grant):
+        row = self.read('subject',{'Authorization':'Bearer '+grant})
+        require(re.fullmatch('[a-f0-9]{32}',row['nonce']),'lab grant identity')
+        return row['actor'],row['nonce']
+
+    def actor(self,auth,ident,operation,result):
+        require(re.fullmatch('[a-f0-9]{32}',ident),'lab receipt ID')
+        row = self.read('receipts/'+ident,auth)
+        require(row['nonce']==ident and row['operation']==operation and
+                row['result']==result, 'lab receipt mismatch')
+        return row['actor']
+
+
+class LabService(service.Service):
+    registry_proof = LabLedger()
 
 
 def local_cli(port):
@@ -196,6 +269,8 @@ def local_cli(port):
         assert url.startswith('https://')
         return transport.request(method,f'http://127.0.0.1:{port}/'+url[8:],data,headers,loopback=True)
     service.request = local
+    if sys.argv.pop(1)=='ledger':
+        release.Service = LabService
     release.checkout = lambda:(REV,TREE)
     def audit(event,args):
         if event in ('subprocess.Popen','os.system','os.exec','os.posix_spawn'):
@@ -211,6 +286,7 @@ class Operator(unittest.TestCase):
         self.home = Path(tmp.name)
         self.fake = f = Fake(self.home)
         (self.home/'notes').write_text('Synthetic notes')
+        self.adapter = "ledger"
         self.errors = []
         errors = self.errors
 
@@ -221,12 +297,14 @@ class Operator(unittest.TestCase):
             def do_GET(self):
                 raw = self.rfile.read(int(self.headers.get('Content-Length',0)))
                 try:
-                    code,h,b = f.route(self.command,'https:/'+self.path,self.headers.get('Authorization',''),raw)
+                    code,h,b = f.route(self.command,'https:/'+self.path,self.headers,raw)
                 except Exception as exc:
                     errors.append(type(exc).__name__)
                     return self.send_error(500)
-                if f.lost and self.command!='GET':
+                if (f.lost and self.command!='GET') or (
+                        f.lose_manifest and self.command=='PUT' and '/manifests/' in self.path):
                     f.lost = False
+                    f.lose_manifest = False
                     return
                 self.send_response(code)
                 for k,v in h.items():
@@ -244,7 +322,7 @@ class Operator(unittest.TestCase):
         master,slave = pty.openpty()
         read,write = os.pipe()
         marker = self.fake.token.encode()
-        args = [sys.executable,'-IB',__file__,str(self.server.server_port),mode,phase,
+        args = [sys.executable,'-IB',__file__,str(self.server.server_port),self.adapter,mode,phase,
                 '--credential-fd',str(read),'--state',str(self.home),'--run','12345678','--attempt','1',
                 '--notes',str(self.home/'notes')]
         if phase=='export':
@@ -261,12 +339,15 @@ class Operator(unittest.TestCase):
         finally:
             for fd in (master,slave,read):
                 os.close(fd)
-        self.assertFalse(marker in proc.stdout or marker in str((args,env)).encode(),'credential leak')
+        private = [marker,base64.b64encode(USER.encode()+b':'+marker),*self.fake.grant_markers]
+        self.fake.grant_markers.clear()
+        self.assertFalse(any(m in proc.stdout or m in str((args,env)).encode() for m in private),'credential leak')
         self.assertFalse(b'/blobs/uploads/' in proc.stdout,'upload URL logged')
         self.last = proc.stdout
         for path in self.home.rglob('*'):
             if path.is_file():
-                self.assertFalse(marker in path.read_bytes(),'credential on disk')
+                raw = path.read_bytes()
+                self.assertFalse(any(m in raw for m in private),'credential on disk')
         self.assertFalse(self.errors)
         self.assertEqual(proc.returncode!=0,fail,proc.stdout.decode()[-900:])
         if not fail:
@@ -275,6 +356,15 @@ class Operator(unittest.TestCase):
     def apply(self,phase,mode='execute',fail=False):
         approved = self.cli(phase=phase)
         self.cli(mode,phase,approved,fail)
+
+    def images(self):
+        self.apply('images')
+        self.assertNotIn(release.TAG,self.fake.registry)
+        self.apply('images','resume')
+        self.assertIn(release.TAG,self.fake.registry)
+
+    def plan_data(self):
+        return json.JSONDecoder().raw_decode('{'+self.last.decode().split('\n{',1)[1])[0]
 
     def test_pipe_pty_cli_delayed_actor_resume_and_no_duplicate(self):
         f = self.fake
@@ -290,6 +380,8 @@ class Operator(unittest.TestCase):
         self.assertEqual(len(f.writes),1)
         self.apply('images','resume')
         self.assertIn(b'Verified GET /user/packages/container/step-ui new',self.last)
+        self.assertNotIn(VERSION,f.registry)
+        self.apply('images','resume')
         total = len(f.writes)
         self.apply('images','resume')
         self.assertEqual(len(f.writes),total)
@@ -325,15 +417,220 @@ class Operator(unittest.TestCase):
         for tag in tags(VERSION)[1]:
             self.assertEqual(f.registry[tag],f.registry[VERSION])
 
+    def test_production_protocol_blocks_before_git_but_allows_export(self):
+        self.adapter = 'production'
+        approval = self.cli()
+        self.assertIn(service.NO_ACTOR,self.plan_data()['blockers'])
+        self.cli('execute','images',approval,True)
+        self.cli('resume','images',approval,True)
+        self.apply('export')
+        self.assertFalse(self.fake.writes)
+        self.assertFalse(list(self.home.glob(release.TAG+'.*')))
+        self.assertEqual(len(JOBS),18)
+        print('PASS production protocol on loopback, blocked before Git, zero writes, verified export')
+
+    def test_wrong_grant_subject_and_wrong_actual_actor(self):
+        f = self.fake
+        f.created = True
+        f.subject = dict(WHO,id=42)
+        self.apply('images',fail=True)
+        self.assertEqual(len(f.writes),1)  # Git only, registry refused before the first POST
+        self.assertFalse(f.receipts)
+        f.subject = WHO
+        f.writer = dict(WHO,id=42)
+        self.apply('images','resume',True)
+        self.assertEqual(len(f.writes),2)
+        self.assertTrue(f.writes[-1][1].endswith('/blobs/uploads/'))
+        self.apply('images','resume',True)
+        self.assertEqual(len(f.writes),2)
+        print('PASS other grant subject refused before POST, other receipt actor stopped after POST')
+
+    def test_identical_content_and_owner_cannot_replace_actor(self):
+        f = self.fake
+        f.manifest_writer = dict(WHO,id=42)
+        self.apply('images',fail=True)
+        count = len(f.writes)
+        self.assertEqual(f.package_owner,WHO)
+        self.assertIn('/manifests/',f.writes[-1][1])
+        ref = f.writes[-1][1].split('/')[-1]
+        self.assertEqual(f.registry[ref],(self.home/'material/oci'/blob(ref)).read_bytes())
+        self.apply('images','resume',True)
+        self.assertEqual(len(f.writes),count)
+
+    def test_wrong_response_binding(self):
+        self.fake.bad_receipt = True
+        self.apply('images',fail=True)
+        self.assertEqual(len(self.fake.writes),2)
+        self.assertIn(b'lab receipt mismatch',self.last)
+
     def test_unattributable_registry_response_stays_pending(self):
+        f = self.fake
+        f.hidden = True
+        self.apply('images',fail=True)
+        f.hidden = False
+        approval = self.cli()
+        before = self.plan_data()
+        self.assertEqual(before['mode'],'reconcile by reads only')
+        self.assertEqual(before['actions'],[])
+        self.cli('resume','images',approval)
+        self.cli('resume','images',approval,True)
+        self.assertEqual(len(f.writes),1)
+        approved = self.cli()
+        self.assertNotEqual(approval,approved)
+        self.assertEqual(self.plan_data()['mode'],'write')
+        f.lost = True
+        self.cli('resume','images',approved,True)
+        pending = self.home/(release.TAG+'.pending')
+        saved = pending.read_bytes(),pending.stat().st_mtime_ns
+        denied = self.cli()
+        plan = self.plan_data()
+        self.assertNotEqual(approved,denied)
+        self.assertTrue(plan['journal']['pending'])
+        self.assertEqual(plan['actions'],[])
+        self.assertIn('lost registry response',str(plan['blockers']))
+        self.assertEqual(saved,(pending.read_bytes(),pending.stat().st_mtime_ns))
+        self.cli('resume','images',denied,True)
+        self.assertEqual(len(f.writes),2)
+        print('PASS lost registry response, pending unchanged, zero actions, blocked hash, zero retries')
+
+    def test_locked_journal_change_and_uncertain_source(self):
+        import fcntl
         self.fake.hidden = True
         self.apply('images',fail=True)
         self.fake.hidden = False
+        path = self.home/(release.TAG+'.pending')
+        approval = self.cli()
+        fd = os.open(self.home,os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            self.cli('resume','images',approval,True)
+        finally:
+            os.close(fd)
+        pending = json.loads(path.read_bytes())
+        path.write_bytes(encode(dict(pending,time=pending['time']-1)))
+        self.assertNotEqual(self.cli(),approval)
+        self.assertFalse(self.plan_data()['blockers'])
+        self.cli('resume','images',approval,True)
+        path.write_bytes(encode(dict(pending,source=sha(b'other artifact'))))
+        self.cli(fail=True)
+        self.assertEqual(len(self.fake.writes),1)
+
+    def test_lost_manifest_reply_blocks_despite_identical_readback(self):
+        f = self.fake
+        f.lose_manifest = True
+        self.apply('images',fail=True)
+        count = len(f.writes)
+        ref = f.writes[-1][1].split('/')[-1]
+        self.assertTrue(f.created)
+        self.assertEqual(sha(f.registry[ref]),ref)
+        self.apply('images','resume',True)
+        plan = self.plan_data()
+        self.assertEqual((plan['mode'],plan['actions']),('blocked',[]))
+        self.assertTrue(plan['blockers'])
+        self.assertFalse(plan['journal']['pending']['confirmed'])
+        self.assertEqual(len(f.writes),count)
+
+    def test_new_private_unlinked_package_stops_until_replanned(self):
+        f = self.fake
+        f.visibility = 'private'
+        f.linked = False
+        self.apply('images',fail=True)
+        count = len(f.writes)
+        self.assertEqual(sum('/manifests/' in p for _,p,_,_ in f.writes),1)
+        saved = json.loads((self.home/(release.TAG+'.package')).read_bytes())
+        self.assertEqual((saved['id'],saved['origin']),(f.package_id,'absent before first manifest'))
+        self.assertEqual(saved['manifest'],f.writes[-1][1].split('/')[-1])
+        for f.visibility,f.linked in [('private',True),('public',False)]:
+            self.apply('images','resume',True)
+            self.assertTrue(self.plan_data()['blockers'])
+        f.linked = True
+        f.package_id += 1
+        self.apply('images','resume',True)
+        f.package_id -= 1
+        receipt = list(f.receipts.values())[-1]
+        receipt['actor'] = dict(WHO,id=42)
+        self.apply('images','resume',True)
+        receipt['actor'] = WHO
         self.apply('images','resume')
-        self.fake.lost = True
+        self.assertEqual(len(f.writes),count)
+        self.apply('images','resume')
+        self.assertIn(VERSION,f.registry)
+        self.assertEqual(f.writes.count(f.writes[count-1]),1)
+        print('PASS private or unlinked first package, zero subsequent writes until same public linked ID')
+
+    def test_existing_package_never_treated_as_new(self):
+        f = self.fake
+        f.created = True
+        for f.visibility,f.linked in [('private',True),('public',False)]:
+            self.apply('images',fail=True)
+        self.assertFalse(f.writes)
+        f.linked = True
+        self.apply('images')
+        saved = json.loads((self.home/(release.TAG+'.package')).read_bytes())
+        self.assertEqual(saved['origin'],'existing')
+        self.assertIn(VERSION,f.registry)
+        f.delay = True
         self.apply('images','resume',True)
-        self.apply('images','resume',True)
-        self.assertEqual(len(self.fake.writes),2)
+        self.assertIn('recorded package ID',str(self.plan_data()['blockers']))
+
+    def test_channel_anonymous_read_is_required_on_recovery_and_noop(self):
+        f = self.fake
+        self.images()
+        self.apply('draft')
+        self.apply('publish')
+        first,second,latest = tags(VERSION)[1]
+        f.unavailable = first
+        approval = self.cli(phase='channels')
+        self.cli('execute','channels',approval,True)
+        count = len(f.writes)
+        self.assertNotIn(second,f.registry)
+        self.assertNotIn(latest,f.registry)
+        self.cli(phase='channels',fail=True)
+        self.cli('resume','channels',approval,True)
+        self.assertEqual(len(f.writes),count)
+        f.unavailable = None
+        self.apply('channels','resume')
+        self.assertEqual(len(f.writes),count)
+        f.unavailable = first
+        self.cli(phase='channels',fail=True)
+        f.unavailable = None
+        self.apply('channels','resume')
+        self.assertEqual(len(f.writes),count+2)
+        self.assertEqual(f.writes.count(f.writes[count-1]),1)
+        f.public_reads.clear()
+        self.cli(phase='channels')
+        self.assertEqual(self.plan_data()['actions'],[])
+        self.assertTrue(set(tags(VERSION)[1]) <= set(f.public_reads))
+        for f.unavailable in tags(VERSION)[1]:
+            self.cli(phase='channels',fail=True)
+        self.assertEqual(len(f.writes),count+2)
+        print('PASS anonymous 4.0 outage, no 4/latest writes, one PUT per channel, all three read on noop')
+
+    def test_draft_download_count_and_significant_changes(self):
+        f = self.fake
+        self.images()
+        self.apply('draft')
+        approved = self.cli(phase='publish')
+        downloads = f.downloads
+        count = len(f.writes)
+        f.asset_offset = 100
+        self.cli('execute','publish',approved,True)
+        f.asset_offset = 0
+        f.bad_bytes = True
+        self.cli('execute','publish',approved,True)
+        f.bad_bytes = False
+        f.item['author'] = dict(WHO,id=42)
+        self.cli('execute','publish',approved,True)
+        f.item['author'] = WHO
+        f.wrong = True
+        self.cli('execute','publish',approved,True)
+        self.assertEqual(len(f.writes),count)
+        f.wrong = False
+        self.cli('execute','publish',approved)
+        self.assertGreater(f.downloads,downloads)
+        self.assertEqual(len(f.writes),count+1)
+        self.assertEqual(f.writes[-1][0],'PATCH')
+        print('PASS mutable download_count, one PATCH, changed asset ID, author, uploader and bytes rejected')
 
     def test_first_manifest_owner_and_stable_package_id(self):
         f = self.fake
@@ -414,7 +711,7 @@ class Operator(unittest.TestCase):
 
     def test_existing_version_and_channel_conflicts(self):
         f = self.fake
-        self.apply('images')
+        self.images()
         original = f.registry[VERSION]
         wrong = json.loads(original)
         wrong['annotations']['org.opencontainers.image.version'] = '99.0.0'
@@ -429,11 +726,11 @@ class Operator(unittest.TestCase):
             wrong['annotations']['org.opencontainers.image.version'] = version
             wrong['extra'] = True
             with self.assertRaises(ValueError):
-                release.channels(Channel(),original)
+                release.channels(Channel(),original,Channel())
         self.assertEqual(len(f.writes),count)
 
     def test_uploader_mismatch_stops_before_second_asset(self):
-        self.apply('images')
+        self.images()
         self.fake.wrong = True
         self.apply('draft',fail=True)
         self.assertEqual(len(self.fake.assets),1)

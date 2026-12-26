@@ -54,7 +54,11 @@ For a **different new project**, select `mode=lab-ca` before downloading. Use th
 
 ## Restart
 
-Keep the original project name, UID/GID, directory, hidden files, configuration, volumes, CA and overrides. Stop with `bash setup.sh stop`. Check the stopped system with `bash setup.sh doctor`, then use `bash setup.sh up`. Do not repeat new. The wizard retains the CA and HTTPS overlays. Restore the entire matching backup on missing data or a pending reservation.
+Keep the original project name, UID/GID, directory, hidden files, configuration, volumes, CA and overrides. The wizard retains the CA and HTTPS overlays. Stop the stack with `bash setup.sh stop`.
+
+For **lab-ca over HTTP**, this also stops the issuer. In the same directory and Compose project, using the original files, run `docker compose start step-ca`. Wait for `docker compose ps step-ca` to report healthy. Leave the UI stopped. If the container or storage is missing, stop and follow [recovery after down or storage loss](operations.md). Never initialize another CA.
+
+With the original issuer available and the UI stopped, run `bash setup.sh doctor`, then `bash setup.sh up`. Do not repeat new. Restore the entire matching backup on missing data or a pending reservation.
 
 ## Migration and offline limits
 

@@ -152,41 +152,48 @@ def test(kit, arch, bundled, tls, key, files=False, mode="", online=None):
                BUNDLED_CA_KEY_TYPE=key,
                STEP_UI_HTTPS_PORT='8443',STEP_UI_PORT='8080', CA_URL='https://step-ca:9000', PROVISIONER_NAME='step-ui',
                INITIAL_ADMIN_USERNAME='operator', INITIAL_ADMIN_PASSWORD_FILE='/login')
-    baseline = bundled and not tls
+    delivered = bundled and online is not None
+    baseline = bundled and not tls and not delivered
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)/"installation"
-        shutil.copytree(kit/('fixture' if baseline else 'install'), root, dirs_exist_ok=True)
+        folder = 'install-ca' if delivered else 'fixture' if baseline else 'install'
+        shutil.copytree(kit/folder, root, dirs_exist_ok=True)
         (root/'tls').mkdir(exist_ok=True)
-        # The disposable issuer fixture lives outside the distributed installer.
-        for f in ('scripts/issuer.json','scripts/init-step-ca.sh','docker-compose.ca.yml'):
-            require(not (root/f).exists(),'issuer material inside external package')
         lock=read(Path('scripts/issuer.json'))
-        official='smallstep/step-ca@'+lock[arch]['manifest']
         fixture=root
-        if not bundled:
-            fixture=Path(work)/'isolated-fixture'
-            (fixture/'scripts').mkdir(parents=True)
-        for f in ('scripts/issuer.json','scripts/init-step-ca.sh'):
-            shutil.copyfile(f,fixture/f)
-        recipe=Path('docker-compose.ca.yml').read_text().replace('smallstep/step-ca:0.31.0@'+lock['index'],official)
-        recipe=recipe.replace('step-ui:local',tag('previous' if baseline else 'ui',arch))
-        if not bundled:
-            recipe=recipe.replace('./scripts/init-step-ca.sh',str(fixture/'scripts/init-step-ca.sh'))
+        if delivered:
+            official='smallstep/step-ca:0.31.0@'+lock['index']
+            require(read(root/'scripts/issuer.json')==lock,'online issuer lock')
         else:
-            # Only create a source-based rehearsal installation in this temporary directory.
-            # The substituted files are deliberately not the delivered ones.
-            for f in ('setup.sh','setup.bat','scripts/configure.py'):
-                shutil.copyfile(f,root/f)
-            script=root/'scripts/preflight.py'
-            text=script.read_text().replace('EXTERNAL_ONLY = True','EXTERNAL_ONLY = False')
-            script.write_text('\n'.join('FILES_HASH = None' if line.startswith('FILES_HASH = ') else line
-                                         for line in text.splitlines())+'\n')
-        (fixture/'docker-compose.ca.yml').write_text(recipe)
+            # The disposable issuer fixture lives outside the distributed installer.
+            for f in ('scripts/issuer.json','scripts/init-step-ca.sh','docker-compose.ca.yml'):
+                require(not (root/f).exists(),'issuer material inside external package')
+            official='smallstep/step-ca@'+lock[arch]['manifest']
+            if not bundled:
+                fixture=Path(work)/'isolated-fixture'
+                (fixture/'scripts').mkdir(parents=True)
+            for f in ('scripts/issuer.json','scripts/init-step-ca.sh'):
+                shutil.copyfile(f,fixture/f)
+            recipe=Path('docker-compose.ca.yml').read_text().replace('smallstep/step-ca:0.31.0@'+lock['index'],official)
+            recipe=recipe.replace('step-ui:local',tag('previous' if baseline else 'ui',arch))
+            if not bundled:
+                recipe=recipe.replace('./scripts/init-step-ca.sh',str(fixture/'scripts/init-step-ca.sh'))
+            else:
+                # Only create a source-based rehearsal installation in this temporary directory.
+                # The substituted files are deliberately not the delivered ones.
+                for f in ('setup.sh','setup.bat','scripts/configure.py'):
+                    shutil.copyfile(f,root/f)
+                script=root/'scripts/preflight.py'
+                text=script.read_text().replace('EXTERNAL_ONLY = True','EXTERNAL_ONLY = False')
+                script.write_text('\n'.join('FILES_HASH = None' if line.startswith('FILES_HASH = ') else line
+                                             for line in text.splitlines())+'\n')
+            (fixture/'docker-compose.ca.yml').write_text(recipe)
         previous=tag('previous',arch)
         if baseline:
             old=read(kit/'previous.provenance.json')['config']
             new=read(kit/'ui.provenance.json')['config']
             require(old!=new,'fixture same config')
+        if baseline or delivered:
             del env['COMPOSE_DISABLE_ENV_FILE']
         password = 'S40_LOGIN_'+secrets.token_urlsafe(32)
         protected=[password.encode(),('S40_PRIVATE_'+os.environ['RUN_ID']).encode()]
@@ -211,9 +218,11 @@ def test(kit, arch, bundled, tls, key, files=False, mode="", online=None):
             return r.stdout.strip()
         def docker(*args, **kw):
             return run('docker',*args,**kw)
-        if baseline:
+        if baseline or delivered:
             isolation=root/'isolation.yml'
-            isolation.write_text('services: {}\n')
+            roles = ('step-ui','init-data','step-ca','init-ca')
+            platforms = {k:{'platform':'linux/'+arch} for k in roles} if delivered else {}
+            isolation.write_text(json.dumps({'services':platforms}))
             wizard="""import sys,argparse
 from pathlib import Path
 sys.path.insert(0,str(Path('scripts').resolve()))
@@ -223,7 +232,8 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
 """
             run('python3','-IB','-c',wizard,data=b'NEW\n'+b'\n'*24)
             wizard_bytes=(root/'.env').read_bytes()
-            require(previous.encode() in wizard_bytes and b'STEP_UI_CA_IMAGE=' not in wizard_bytes,'wizard pins')
+            selected = online[0] if delivered else previous
+            require(selected.encode() in wizard_bytes and b'STEP_UI_CA_IMAGE=' not in wizard_bytes,'wizard pins')
             compose_files=['docker-compose.yml','docker-compose.ca.yml','isolation.yml']
             settings=docker('compose','config','--environment').decode().splitlines()
             require('COMPOSE_FILE='+'|'.join(compose_files) in settings and 'COMPOSE_PATH_SEPARATOR=|' in settings,
@@ -237,10 +247,13 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
         for kind in ('container','network','volume'):
             require(not docker(kind,'ls','-aq' if kind=='container' else '-q','--filter','name='+name),'collision')
         resources.reserve(name)
-        anchor = docker('run','--network=none','--log-driver=none','--label',label,'-d',
+        anchor = docker('run','--pull','never','--network=none','--log-driver=none','--label',label,'-d',
                         '--add-host=step-ca:127.0.0.1','--add-host=step-ui:127.0.0.1',
                         'python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7',
                         'sleep','1800').decode()
+        if online:
+            # Raw inventory and TLS helper containers must select the same platform as Compose.
+            env['DOCKER_DEFAULT_PLATFORM']='linux/'+arch
         def model(with_ca, https, project):
             cmd = ['compose','-p',project,'-f','docker-compose.yml']
             if https:
@@ -313,9 +326,13 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                     image,=json.loads(docker('image','inspect','--platform','linux/'+arch,official))
                     expected=image['Id']
                     pin=lock[arch]
-                    require(official in image['RepoDigests'] and expected in (pin['manifest'],pin['config'])
+                    canonical = 'smallstep/step-ca@'+official.split('@')[1]
+                    require(canonical in image['RepoDigests'] and expected in (pin['manifest'],pin['config'])
                             and image['Architecture']==arch and image['RootFS']['Layers']==pin['layers'],
                             'unverified issuer image')
+                    if delivered:
+                        expected=lock['index']
+                        require(obj['ImageManifestDescriptor']['digest']==pin['manifest'],'runtime issuer manifest')
                 elif online and s['image']==online[0]:
                     expected=online[0].split('@')[1]
                     require(online[1].items() <= obj['ImageManifestDescriptor'].items(),'runtime platform manifest')
@@ -453,11 +470,11 @@ ctx.load_cert_chain('/tmp/proxy.pem','/tmp/proxy.key')
 s.socket=ctx.wrap_socket(s.socket,server_side=True)
 s.serve_forever()""")
             m=model(bundled,tls,name)
-            if not baseline:
+            if not (baseline or delivered):
                 env['COMPOSE_FILE']='lab.json'
                 path=root/'lab.json'
             def setup(*args, **kw):
-                if baseline:
+                if baseline or delivered:
                     # Only the last wizard file supplies isolation and synthetic inputs.
                     lines=['services:']
                     for service,opts in m['services'].items():
@@ -490,7 +507,7 @@ s.serve_forever()""")
                     setup('--no-build','new',reject='HTTPS requires STEP_UI_TLS_DIR')
                     require(initial==state() and not (root/'.step-ui-inventory.pending').exists(),'invalid TLS directory write')
                 ui['environment']['STEP_UI_TLS_DIR']='/managed'
-            if bundled and not baseline:
+            if bundled and not (baseline or delivered):
                 ui['volumes_from']=['step-ca:ro']
                 setup('--no-build','new',reject='Inherited volumes')
                 del ui['volumes_from']
@@ -628,6 +645,30 @@ for _ in range(240):
                     time.sleep(1)
                 established=docker('exec',anchor,'cat','/tmp/live')
             probe()
+            if delivered:
+                saved = identity()
+                binding = state()[0]
+                overlay = isolation.read_bytes()
+                setup('stop')
+                require(not cid('step-ui') and not cid('step-ca'),'online stack still running')
+                docker('compose','start','step-ca')
+                for _ in range(90):
+                    if docker('inspect','--format','{{.State.Health.Status}}',issuer)==b'healthy':
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError('existing online issuer did not become healthy')
+                started = identity()
+                require(not cid('step-ui') and cid('step-ca')==issuer and started[:3]==saved[:3]
+                        and started[3]!=saved[3] and started[4:]==saved[4:],'issuer changed on restart')
+                require(b'Verified restart project' in setup('doctor'),'online doctor')
+                setup('--no-build','up')
+                require(identity()==started and state()[0]==binding and isolation.read_bytes()==overlay
+                        and (root/'.env').read_bytes()==wizard_bytes,'online project changed')
+                probe()
+                print('PASS online lab-ca HTTP stop, existing CA start, doctor, up, login',arch,
+                      online[1]['digest'],lock[arch]['manifest'],flush=True)
+                return
             if files:
                 def fingerprint():
                     return docker('exec',anchor,'python','-c',"""import socket, ssl, hashlib

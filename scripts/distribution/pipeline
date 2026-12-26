@@ -112,6 +112,8 @@ final_test(){
   gate "$pack/$a" || [[ $? == 3 && $mode == diagnostic ]]
   lab "$pack/$a" "$a" bundled-http bundled-https bundled-auto bundled-files external-http external-https external-auto external-files external-signed-files external-proxy external-ml external-wizard
   if [[ $mode == native ]]; then
+    local official="smallstep/step-ca:0.31.0@$(jq -er .index scripts/issuer.json)"
+    docker image inspect --platform "linux/$a" "$official" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$official"
     python3 -B "$S/online_lab.py" "$work" "$a"
   fi
   echo "PASS $TREE $REV $RUN_ID $a $(hash "$pack/SHA256SUMS")" >"$work/$a.tested"

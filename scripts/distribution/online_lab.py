@@ -97,6 +97,7 @@ def native(work, arch):
         config = json.loads((package/arch/'ui.provenance.json').read_bytes())['config']
         with serve(package/'oci',index) as ref, pulled(root,ref,arch,config,run,index) as entry:
             lab.test(root,arch,False,False,'ec-p384',mode='external-wizard',online=(ref,entry))
+            lab.test(root,arch,True,False,'ec-p384',mode='online-lab-ca',online=(ref,entry))
 
 
 if __name__=='__main__':

@@ -27,7 +27,11 @@ Dla osobnego nowego projektu wybierz przed pobraniem `mode=lab-ca`. Po weryfikac
 
 ## Ponowny start
 
-Zachowaj tę samą ścieżkę, projekt, UID i GID, .env, ukryte pliki, dane, wolumeny i CA. Zatrzymaj panel przez `bash setup.sh stop`. Na zatrzymanej instalacji użyj `bash setup.sh doctor`, potem `bash setup.sh up`. Nie powtarzaj new. Nie usuwaj rezerwacji po przerwanym starcie.
+Zachowaj tę samą ścieżkę, projekt, UID i GID, .env, ukryte pliki, dane, wolumeny i CA. Zatrzymaj usługi przez `bash setup.sh stop`.
+
+W wariancie **lab-ca z HTTP** zatrzyma się również CA. W tym samym katalogu i projekcie Compose, z tymi samymi plikami, wykonaj `docker compose start step-ca`. Poczekaj, aż `docker compose ps step-ca` pokaże stan healthy. Panel ma pozostać zatrzymany. Przy braku kontenera lub danych przerwij i sprawdź [procedurę po down lub utracie danych](operations.md). Nie twórz nowego CA.
+
+Gdy dotychczasowy CA jest dostępny, przy zatrzymanym panelu wykonaj `bash setup.sh doctor`, potem `bash setup.sh up`. Nie powtarzaj new. Nie usuwaj rezerwacji po przerwanym starcie.
 
 ## Migracja i praca offline
 

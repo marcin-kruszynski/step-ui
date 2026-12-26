@@ -43,6 +43,26 @@ class PreflightOutputTests(unittest.TestCase):
         check.fetch(services,None)
         self.assertEqual([c.args[0][-1] for c in check.subprocess.run.call_args_list],[ref,issuer])
 
+    def test_emulated_online_lab_requires_matching_platform_and_both_pins(self):
+        check = self.load()
+        lock = json.loads((ROOT/'scripts/issuer.json').read_text())
+        ui = '127.0.0.1:5000/ui@sha256:'+'1'*64
+        ca = 'smallstep/step-ca:0.31.0@'+lock['index']
+        check.PACKAGED = {'ui':[ui,'sha256:'+'2'*64]}
+        check.subprocess = Mock()
+        for arch,host in [('amd64','arm64'),('arm64','amd64')]:
+            check.original_mapping = lambda: {'compat':{'arch':arch}}
+            check.subprocess.check_output.return_value = host
+            services = {role:dict(platform='linux/'+arch,image=ref) for role,ref in
+                        [('step-ui',ui),('init-data',ui),('init-ca',ca),('step-ca',ca)]}
+            self.assertEqual(check.packaged_refs(services),{ui:arch,ca:arch})
+            for role in services:
+                for bad in (dict(image=services[role]['image']),
+                            dict(image='smallstep/step-ca@'+lock[host]['manifest'],platform='linux/'+arch)):
+                    with self.assertRaises(SystemExit):
+                        check.packaged_refs(services|{role:bad})
+        check.subprocess.run.assert_not_called()
+
     def test_issuer_reports_the_ca_origin_on_stderr(self):
         preflight = self.load()
         lock = json.loads((ROOT / "scripts/issuer.json").read_text())

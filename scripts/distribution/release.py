@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from contextlib import nullcontext
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oci
 from policy import require, stable, tags, VERSION, IMAGE, SOURCE
-from service import Service, API, PROJECT, PACKAGE, UPLOAD, credential, owner, download
+from service import Service, NO_ACTOR, API, PROJECT, PACKAGE, UPLOAD, credential, owner, download
 from transport import objects
 
 TAG = 'v'+VERSION
@@ -35,37 +36,74 @@ def checkout():
 
 class Journal:
     """One private directory per release. A lost response must be reconciled, never replayed."""
-    def __init__(self, path, resume, service, state):
-        require(path.resolve()==path and path.is_dir() and path.stat().st_uid==os.getuid()
+    def __init__(self, path, planning):
+        require(path and path.resolve()==path and path.is_dir() and path.stat().st_uid==os.getuid()
                 and not path.stat().st_mode & 0o077, 'private journal directory required')
-        self.fd = os.open(path,os.O_DIRECTORY)
-        fcntl.flock(self.fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.package_file = path/(TAG+'.package')
         self.pending = path/(TAG+'.pending')
-        if self.package_file.exists():
-            require(not self.package_file.is_symlink() and service.package_state and
-                    self.package_file.read_text()==str(service.package_state['id']), 'package ID changed')
-        if self.pending.exists():
-            require(resume, 'pending write, audit before resume')
-            require(not self.pending.is_symlink(),'linked journal')
-            service.reconcile(json.loads(self.pending.read_bytes()),state)
-            self.done()
-            print('Pending write verified by readback. Review a new plan before continuing.')
-            self.reconciled = True
-        else:
-            self.reconciled = False
-        self.remember_package(service.package_state)
+        self.planning = planning
+        self.path = path
 
-    def remember_package(self, state):
-        if state and not self.package_file.exists():
-            with self.package_file.open('x') as out:
-                out.write(str(state['id']))
-                out.flush()
-                os.fsync(out.fileno())
-            os.fsync(self.fd)
+    def __enter__(self):
+        self.fd = os.open(self.path,os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            lock = fcntl.LOCK_SH if self.planning else fcntl.LOCK_EX
+            fcntl.flock(self.fd,lock | fcntl.LOCK_NB)
+            return self
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def __exit__(self,*args):
+        os.close(self.fd)
+
+    def read(self, path):
+        require(not path.is_symlink(),'linked journal')
+        if not path.exists():
+            return None
+        require(path.is_file() and path.stat().st_nlink==1 and path.stat().st_uid==os.getuid(),
+                'unsafe journal')
+        value = json.loads(path.read_bytes())
+        require(isinstance(value,dict) and value.get('source')==self.source, 'journal source changed')
+        return value
+
+    def snapshot(self, service):
+        self.source = service.source
+        self.saved = self.read(self.package_file)
+        self.record = self.read(self.pending)
+        require(not self.pending.with_suffix('.confirmed').exists(),'interrupted journal update')
+        if self.saved is not None:
+            origin,manifest = self.saved['origin'],self.saved['manifest']
+            require(set(self.saved)=={'origin','source','manifest','id'} and
+                    ((origin=='existing' and manifest is None) or
+                     (origin=='absent before first manifest' and re.fullmatch('sha256:[0-9a-f]{64}',manifest)))
+                    and type(self.saved['id']) is int and self.saved['id']>0, 'unknown package origin')
+        pending = None
+        if self.record is not None:
+            r = self.record
+            require(r['phase']==service.phase and r['repo']==service.repo_id and r['revision']==service.rev
+                    and r['run']==service.run_id and r['kind'] in ('tag','registry','author','uploader','publish')
+                    and re.fullmatch('sha256:[0-9a-f]{64}',r['key']), 'wrong pending operation')
+            pending = dict(kind=r['kind'],key=r['key'],confirmed='confirmed' in r)
+        return dict(digest=oci.sha(oci.encode([self.saved,self.record])),pending=pending,
+                    package=self.saved)
+
+    def remember_package(self, state, manifest=None):
+        if not state:
+            return
+        if self.saved is not None:
+            require(self.saved['id']==state['id'],'package ID changed')
+            return
+        self.saved = dict(source=self.source,id=state['id'],manifest=manifest,
+                          origin='absent before first manifest' if manifest else 'existing')
+        with self.package_file.open('x') as out:
+            json.dump(self.saved,out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.fsync(self.fd)
 
     def confirmed(self, record):
-        # The response, identity and byte-for-byte readback succeeded. Only package metadata may lag.
+        # The actor and bytes are verified. Package metadata or anonymous reads may lag.
         tmp = self.pending.with_suffix('.confirmed')
         with tmp.open('x') as out:
             json.dump(record,out)
@@ -105,7 +143,7 @@ def package(service, public):
     return state
 
 
-def channels(registry, index):
+def channels(registry, index, anonymous):
     changes = {}
     for tag in tags(VERSION)[1]:
         old = registry.get(tag,oci.INDEX,True)
@@ -117,7 +155,10 @@ def channels(registry, index):
             oci.validate(old,registry.get,old_version)
             for fixed in tags(old_version)[0]:
                 require(registry.get(fixed,oci.INDEX)==old, 'unanchored channel')
-        if old!=index:
+        if old==index:
+            require(anonymous.get(tag,oci.INDEX)==index, 'anonymous channel verification')
+            print('Verified anonymous channel',tag,oci.sha(index))
+        else:
             changes[tag] = old
     return changes
 
@@ -142,25 +183,36 @@ def existing(service, body, assets, public=False):
         return None,sorted(assets)
     item, = matches
     owner(item['author'])
-    require(item['name']=='Step UI '+VERSION and not item['prerelease'] and item['target_commitish']==service.rev
+    require(type(item['id']) is int and item['id']>0 and item['name']=='Step UI '+VERSION
+            and not item['prerelease'] and item['target_commitish']==service.rev
             and item['body']==body and (not public or not item['draft']), 'different release')
-    seen = set()
+    seen = {}
     for asset in service.api(RELEASES+f"/{int(item['id'])}/assets?per_page=100",anonymous=public):
         owner(asset['uploader'])
         name = asset['name']
-        require(name in assets and name not in seen and asset['state']=='uploaded'
+        require(type(asset['id']) is int and asset['id']>0 and asset['id'] not in seen.values()
+                and name in assets and name not in seen and asset['state']=='uploaded'
                 and asset['digest']==oci.sha(assets[name]), 'conflicting release asset')
         link = SOURCE+'/releases/download/'+TAG+'/'+name
         require(asset['browser_download_url']==link, 'unexpected asset link')
         url = API+RELEASES+'/assets/'+str(int(asset['id']))
         data = download(link,{}) if public else download(url,{**service.auth,'Accept':'application/octet-stream'})
         require(data==assets[name],'asset readback')
-        seen.add(name)
-    return item,sorted(assets.keys()-seen)
+        seen[name] = asset['id']
+    # Compare stable fields and independent asset IDs. Downloads mutate counters.
+    stable_item = {k:item[k] for k in ('id','tag_name','name','target_commitish','body','draft','prerelease')}
+    if 'assets' in item:
+        require(len(item['assets'])==len(seen) and
+                {a['name']:a['id'] for a in item['assets']}==seen, 'asset list changed')
+        for asset in item['assets']:
+            owner(asset['uploader'])
+            require(asset['state']=='uploaded' and asset['digest']==oci.sha(assets[asset['name']]),
+                    'release asset changed')
+    return dict(stable_item,asset_ids=seen),sorted(assets.keys()-seen.keys())
 
 
 def public_image(service, index):
-    package(service,True)
+    require(service.read_package()==service.package_state,'package changed')
     registry = service.anonymous()
     for tag in (*tags(VERSION)[0],oci.sha(index)):
         require(registry.get(tag,oci.INDEX)==index, 'anonymous tag or digest mismatch')
@@ -170,15 +222,30 @@ def public_image(service, index):
         require(download(url,{}), 'missing public link')
 
 
-def prepare(service, root, phase, notes):
+def prepare(service, root, phase, notes, journal):
     index,proof = service.acquire(root)
     target = oci.sha(index)
     if phase=='export':
         return dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,
                     version=VERSION,index=target,proof=proof,actions=['export verified files'],blockers=[]),None
+    service.source = oci.sha(oci.encode([service.repo_id,service.rev,service.tree,service.run_id,VERSION,target,proof]))
+    service.phase = phase
+    snapshot = journal.snapshot(service)
+    pending = journal.record
+    blockers = []
+    if service.registry_proof is None:
+        blockers.append(NO_ACTOR)
+    if phase in ('images','channels') and not service.can_push:
+        blockers.append('write:packages required')
+    if pending and pending['kind']=='registry' and not {'confirmed','receipt'}<=pending.keys():
+        blockers.append('lost registry response or missing actor receipt, do not replay')
     registry = service.registry
     tagged = check_tag(service)
     visibility = package(service,phase!='images')
+    if journal.saved and (not visibility or journal.saved['id']!=visibility['id']):
+        blockers.append('recorded package ID missing or changed')
+    if visibility and (not visibility['repository'] or visibility['visibility']!='public'):
+        blockers.append('public package linked to the source repository required')
     assets = {p.name:p.read_bytes() for p in (root/'assets').iterdir()}
     body = release_text(notes,target,assets)
     item,missing = existing(service,body,assets)
@@ -190,18 +257,27 @@ def prepare(service, root, phase, notes):
             fixed.append(tag)
     actions = []
     moves = {}
+    first_manifest = None
     if phase=='images':
         require(not item or (tagged and not fixed), 'inconsistent release')
+        found_manifest = len(fixed)!=2
         for ref,kind,data in objects(root/'oci',index):
             actual = registry.get(ref,kind,True)
             if actual is None:
                 require(not item and len(fixed)==2, 'missing published object')
-                actions.append(ref)
+                if not first_manifest:
+                    actions.append(ref)
+                    if not visibility and kind==oci.MANIFEST:
+                        first_manifest = ref
             else:
                 require(actual==data,'different remote object')
+                found_manifest |= kind in (oci.MANIFEST,oci.INDEX)
+        if found_manifest and not visibility:
+            blockers.append('registry manifest without package metadata')
         if not tagged:
             actions.insert(0,'create '+TAG)
-        actions.extend('create image '+tag for tag in fixed)
+        if not first_manifest:
+            actions.extend('create image '+tag for tag in fixed)
     else:
         require(tagged and not fixed and notes.strip(), 'finish images and supply approved notes')
         public_image(service,index)
@@ -217,15 +293,27 @@ def prepare(service, root, phase, notes):
             else:
                 require(not item['draft'], 'stable release not public')
                 public,absent = existing(service,body,assets,True)
-                require(public and not absent, 'anonymous release verification')
+                require(public==item and not absent, 'anonymous release verification')
                 if phase=='channels':
-                    moves = channels(registry,index)
+                    moves = channels(registry,index,service.anonymous())
                     actions.extend('advance '+tag for tag in moves)
+    state = (index,tagged,fixed,item,assets,missing,body,moves,actions)
+    mode = 'write' if actions else 'complete'
+    if pending:
+        mode = 'reconcile by reads only'
+        actions = []
+        if not blockers:
+            try:
+                service.reconcile(pending,state)
+            except ValueError as error:
+                blockers.append(getattr(error,'operator_message','pending operation not verified'))
     plan = dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,version=VERSION,
                 image=IMAGE,index=target,package=visibility,proof=proof,body=oci.sha(body.encode()),
-                release=item['id'] if item else None,actions=actions,blockers=[] if service.can_push or phase not in ("images","channels") else ["write:packages required"],
+                release=item['id'] if item else None,assets=item['asset_ids'] if item else {},
+                mode='blocked' if blockers else mode,journal=snapshot,actions=actions,blockers=blockers,
+                stop_after_manifest=None if pending else first_manifest,
                 previous={tag:oci.sha(old) if old else None for tag,old in moves.items()})
-    return plan,(index,tagged,fixed,item,assets,missing,body,moves,actions)
+    return plan,state
 
 
 def execute(service, root, phase, state):
@@ -240,7 +328,11 @@ def execute(service, root, phase, state):
             require(oci.sha(data)==ref, 'source changed')
             if registry.get(ref,kind,True) is None:
                 require(ref in actions,'remote object disappeared')
+                first = service.package_state is None and kind==oci.MANIFEST
                 registry.put(ref,kind,data)
+                if first:
+                    print('First package verified. Review a new images plan with the recorded package ID.')
+                    return
             require(registry.get(ref,kind)==data,'transfer readback')
         for tag in fixed:
             require(check_tag(service),'tag changed')
@@ -266,11 +358,12 @@ def execute(service, root, phase, state):
         require(check_tag(service) and existing(service,body,assets)==(item,[]),'draft changed')
         service.write('PATCH',RELEASES+'/'+str(int(item['id'])),dict(draft=False,prerelease=False))
     public,absent = existing(service,body,assets,True)
-    require(public and not absent and public['id']==item['id'],'public release readback')
+    require(public==dict(item,draft=False) and not absent,'public release readback')
     for tag,old in moves.items():
-        require(check_tag(service) and channels(registry,index)[tag]==old, 'channel moved')
+        require(check_tag(service) and channels(registry,index,service.anonymous())[tag]==old, 'channel moved')
         registry.put(tag,oci.INDEX,index,old)
-        require(service.anonymous().get(tag,oci.INDEX)==index,'anonymous channel verification')
+    if phase=='channels':
+        require(not channels(registry,index,service.anonymous()),'incomplete channels')
 
 
 def main():
@@ -294,26 +387,38 @@ def main():
     require(notes.strip() and 'ghp_' not in notes, 'check release notes')
     token = credential(args.credential_fd)
     service = Service(token,rev,tree,args.run,args.attempt)
-    with tempfile.TemporaryDirectory() as work:
+    planning = args.mode=='plan'
+    lock = nullcontext() if args.phase=='export' else Journal(args.state,planning)
+    with lock as journal, tempfile.TemporaryDirectory() as work:
+        if not planning:
+            require(args.approve and re.fullmatch('sha256:[0-9a-f]{64}',args.approve)
+                    and sys.stdin.isatty(),'reviewed plan and terminal required')
+            require(input(f'Apply only the reviewed {args.phase} plan {args.approve}? [yes/no] ')=='yes','cancelled')
         root = Path(work)/'verified'
-        plan,state = prepare(service,root,args.phase,notes)
+        plan,state = prepare(service,root,args.phase,notes,journal)
         approval = oci.sha(oci.encode(plan))
         print(json.dumps(plan,indent=2),approval,flush=True)
-        if args.mode=='plan':
+        if planning:
             return
-        require(not plan['blockers'] and args.approve==approval and sys.stdin.isatty(),'blocked or unapproved plan')
-        require(input('Execute this reviewed plan? [yes/no] ')=='yes','cancelled')
+        require(not plan['blockers'] and args.approve==approval,'blocked or unapproved plan')
         if args.phase=='export':
             require(args.output and args.output.resolve()==args.output, 'new absolute destination required')
             args.output.mkdir(mode=0o700)
             shutil.copytree(root,args.output/'material')
             (args.output/'verification.json').write_bytes(oci.encode(plan))
             return
-        require(args.state,'private journal required')
-        service.journal = Journal(args.state,args.mode=='resume',service,state)
-        if plan['actions'] and not service.journal.reconciled:
+        require(journal.snapshot(service)==plan['journal'],'journal changed during verification')
+        service.journal = journal
+        if journal.record:
+            require(args.mode=='resume','pending write, resume by reads only')
+            pending = journal.record
+            if pending['kind']=='registry' and pending['package'] is None:
+                journal.remember_package(service.package_state,pending['confirmed'][2])
+            journal.done()
+            print('Pending write verified by readback. Review a new plan before continuing.')
+        elif plan['actions']:
+            journal.remember_package(service.package_state)
             execute(service,root,args.phase,state)
-            print('Verified phase',args.phase,plan['index'])
 
 
 if __name__=='__main__':
