@@ -4,47 +4,19 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
 
-- **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
-- **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Restricted to isolated tests pending upstream fixes.
+## Quick start with Step CA
 
-**Version 4.0.0** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
+**Local trial only. Version 4.0.0 was withdrawn.** Use the isolated trial registry on Linux AMD64 or ARM64 with Docker Engine 29, containerd and Compose 5.8.1. [English guide](docs/online.md) · [Instrukcja po polsku](docs/START-PL.md)
 
-**Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
+Save [compose.yml](compose.trial.yml) in an empty private directory with the local trial image reference. Run `docker compose up -d`. Step UI connects automatically to a separate official Step CA. Both ports are local. Only the offline initializer mounts the root key.
 
-**Upgrading with SSO?** [Enable refresh tokens and current group claims](docs/administration.md#sso-sessions-and-group-changes) when coming from a version before 3.2.0. Those SSO users must sign in once after migration.
+When both services are healthy, run `docker compose exec step-ui ./main admin create` and follow the private prompts. Sign in at http://localhost:3000.
 
-## Quick start
+**Next update** — Change only the version on the `x-ui` line and run `docker compose up -d`. Keep the same project, volumes and hidden `.step-ui` directory.
 
-After publication of the stable release, use the [verified Compose installer](docs/online.md) for Linux AMD64 or ARM64. Start with an external CA. The installer pulls the shared index at `ghcr.io/marcin-kruszynski/step-ui` by digest, checks the selected image and runs without compilation. [Instrukcja po polsku](docs/START-PL.md).
+**Existing panel** — Stop writes and run `docker compose down` once with the old file in its original project. Keep the configuration and secret mounts. Replace the service definitions with [existing bundled CA](compose.bundled-existing.yml) or [existing external CA and ./data](compose.existing.yml). Remove the obsolete CA overlay from COMPOSE_FILE. Run `docker compose up -d`. Keep the original volumes and the automated backup. [Storage and recovery](docs/online.md#existing-installations)
 
-For a first installation, follow the download, checksum and clean-directory steps there before running `bash setup.sh pull` and starting the wizard. For a restart use `bash setup.sh up` in the same project. For 3.x, follow the [migration checks](docs/migration.md) on copies. [Source builds](docs/development.md) and [offline media tests](docs/distribution.md) are separate workflows. The following launcher reference assumes verified, preloaded images.
-
-From the project directory, start the wizard for your platform.
-
-| Linux or macOS | Windows (PowerShell) |
-| --- | --- |
-| `./setup.sh new` | `.\setup.bat new` |
-
-1. Type **NEW** to confirm the first installation. Then press **Enter** to accept the local defaults, choosing an external CA and entering its HTTPS URL, root fingerprint and provisioner credentials. Confirm **Save .env and start these services?** to start the stack.
-2. When prompted, create your UI administrator and choose a password of at least 12 characters.
-3. Open **http://localhost:3000** on the same computer and sign in. If you changed the port, use the address printed by setup.
-
-### Choose another setup
-
-Use `new` only for a **first start**. Type `NEW` to confirm an empty inventory. Enter cancels. For 3.x, preserve the configuration and run [doctor and migrate on separate copies](docs/migration.md). Each opens the wizard with the corresponding defaults. On Windows, replace `./setup.sh` with `.\setup.bat` and keep the arguments.
-
-| Where will you open the UI? | Start a Step CA container with the UI | Use your existing Step CA |
-| --- | --- | --- |
-| This computer · HTTP | `./setup.sh --with-ca --loopback new` | `./setup.sh --loopback new` |
-| This computer · HTTPS | `./setup.sh --with-ca --loopback --https new` | `./setup.sh --loopback --https new` |
-| Another device on the LAN · HTTP | `./setup.sh --with-ca --lan new` | `./setup.sh --lan new` |
-| Another device on the LAN · HTTPS | `./setup.sh --with-ca --https --lan new` | `./setup.sh --https --lan new` |
-
-**Using your own Step CA?** Answer **No** to **Run a bundled Step CA?** Enter your instance’s HTTPS URL (reachable from the UI backend container), trusted root fingerprint, and JWK provisioner name and password. [Find your Step CA settings](docs/deployment.md#connect-an-existing-step-ca).
-
-**LAN access.** Enter the name or LAN IP you’ll open in the browser, such as `192.168.1.50`. The CA port can stay local. With HTTPS enabled, Step UI uses your TLS files or gets a certificate from Step CA. For the latter, follow the printed command to copy the public root, verify its fingerprint and install it on the client. [HTTPS and client trust](docs/deployment.md#native-https).
-
-Setup validates your choices before saving `.env`. Keep `.step-ui-inventory` with it after startup. Use a separate project and directory for another CA. Check the stack with `./setup.sh status`, stop it with `./setup.sh down` (data is preserved), and [bring the existing issuer online](docs/operations.md) before restarting with `./setup.sh`. Use `configure` only with a stopped, intact 4.x panel. Restore the complete set if any data is missing.
+**Already running a CA elsewhere?** [Start only a new panel](docs/online.md#i-already-have-a-ca) with its trusted fingerprint and provisioner.
 
 ## Issue your first certificate
 

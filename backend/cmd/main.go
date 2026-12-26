@@ -96,9 +96,27 @@ func main() {
 	}
 	fresh := false
 	var verified os.FileInfo
+	var export web.Export
 	if installed {
 		if err = verifyConfig(cfg); err != nil {
 			log.Fatal(err)
+		}
+		export, err = web.Load("/app/web", "/app/web.sha256", "/app/web.required")
+		if err != nil {
+			log.Fatalf("Invalid web export: %v", err)
+		}
+		if autoMode() {
+			if initialize {
+				log.Fatal("Use the normal Compose command")
+			}
+			if err = preflight(cfg); err != nil {
+				log.Fatal(err)
+			}
+			release, e := automatic(cfg, "/app/state", os.Getenv("STEP_UI_INSTALL") == "existing")
+			if e != nil {
+				log.Fatal(e)
+			}
+			defer release()
 		}
 		if initialize {
 			if err = checkFresh(cfg); err != nil {
@@ -122,15 +140,8 @@ func main() {
 				log.Fatal(e)
 			}
 		}
-	}
-	var export web.Export
-	if os.Getenv("STEP_UI_WEB") == "1" {
-		if err := preflight(cfg); err != nil {
+		if err = preflight(cfg); err != nil {
 			log.Fatal(err)
-		}
-		export, err = web.Load("/app/web", "/app/web.sha256", "/app/web.required")
-		if err != nil {
-			log.Fatalf("Invalid web export: %v", err)
 		}
 	}
 

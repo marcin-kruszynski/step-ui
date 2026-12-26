@@ -18,10 +18,7 @@ from transport import Registry, request, transfer
 
 
 @contextmanager
-def serve(layout, index):
-    oci.validate(index, lambda d,k:(layout/oci.blob(d)).read_bytes(), VERSION)
-    repo = 's44-'+secrets.token_hex(12)
-    target = oci.sha(index)
+def loopback(repo):
     with tempfile.TemporaryDirectory() as work:
         log = Path(work)/'registry.log'
         with log.open('wb') as out:
@@ -38,17 +35,27 @@ def serve(layout, index):
             host = '127.0.0.1:'+match[1]
             prefix = '/v2/'+repo+'/'
             reg = Registry('http://'+host+prefix,lambda *a:request(*a,loopback=True))
-            require(transfer(reg,layout)==index, 'registry transfer')
-            for ref in tags(VERSION)[0]:
-                reg.put(ref,oci.INDEX,index)
-                require(reg.get(ref,oci.INDEX)==index, 'lab tag')
-            oci.validate(reg.get(target,oci.INDEX),reg.get,VERSION)
-            start = log.stat().st_size
-            yield host+'/'+repo+'@'+target
-            require('GET '+prefix+'manifests/'+target in log.read_text()[start:], 'no Docker index download')
+            yield reg,host+'/'+repo,log
         finally:
             server.terminate()
             server.wait(timeout=10)
+
+
+@contextmanager
+def serve(layout, index):
+    oci.validate(index, lambda d,k:(layout/oci.blob(d)).read_bytes(), VERSION)
+    repo = 's44-'+secrets.token_hex(12)
+    target = oci.sha(index)
+    with loopback(repo) as (reg,base,log):
+        prefix = '/v2/'+repo+'/'
+        require(transfer(reg,layout)==index, 'registry transfer')
+        for ref in tags(VERSION)[0]:
+            reg.put(ref,oci.INDEX,index)
+            require(reg.get(ref,oci.INDEX)==index, 'lab tag')
+        oci.validate(reg.get(target,oci.INDEX),reg.get,VERSION)
+        start = log.stat().st_size
+        yield base+'@'+target
+        require('GET '+prefix+'manifests/'+target in log.read_text()[start:], 'no Docker index download')
 
 
 def docker(*args):

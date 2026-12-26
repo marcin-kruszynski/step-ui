@@ -27,7 +27,7 @@ RUN if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then apt-get update && apt-ge
 RUN --network=none if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then cd /var/cache/apt/archives && sha256sum -c /cross.lock && dpkg -i *.deb; fi
 COPY backend/ .
 RUN --network=none set -eu; if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then export CC=aarch64-linux-gnu-gcc; fi; CGO_ENABLED=1 GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /rootfs/app/main ./cmd
-RUN --network=none install -d -m 0700 -o 1000 -g 1000 /rootfs/app/data
+RUN --network=none install -d -m 0700 -o 1000 -g 1000 /rootfs/app/data /rootfs/app/state
 RUN --network=none mkdir -p /rootfs/usr/local/bin && ln -s /app/main /rootfs/usr/local/bin/step-ui
 ARG APP_VERSION
 ARG GIT_SHA=uncommitted
@@ -62,3 +62,6 @@ CMD ["./main"]
 COPY --from=web /src/out /app/web
 COPY --from=web /src/web.sha256 /app/web.sha256
 COPY --from=web /src/web.required /app/web.required
+COPY scripts/init-step-ca.sh /app/issuer/bootstrap.sh
+COPY scripts/issuer-start.sh /app/issuer/start.sh
+COPY scripts/prepare-state.sh /app/issuer/prepare-state.sh

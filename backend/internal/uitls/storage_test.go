@@ -28,7 +28,7 @@ func TestManagedCopyIndependence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			check := func() error { return checkCopies(dir, backup, "", "", host, fp, id) }
+			check := func() error { return CheckCopies(dir, backup, "", "", host, fp, id) }
 			if err := check(); err != nil {
 				t.Fatal(err)
 			}

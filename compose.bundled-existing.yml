@@ -1,0 +1,88 @@
+x-ui: &ui localhost/step-ui:0.0.0-trial.1
+services:
+  init-ca:
+    image: &ca smallstep/step-ca:0.31.0@sha256:6ff9152b060fda4002b866be24f483d2ec306e73ddcf5be7a6b0dea0c4da296a
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    tmpfs: [/home/step, /tmp]
+    healthcheck: {disable: true}
+    entrypoint: [bash, /image/app/issuer/start.sh]
+    environment:
+      EXTERNAL: ${CA_URL:+1}${CA_ROOT_FINGERPRINT:+1}${PROVISIONER_NAME:+1}${PROVISIONER_PASSWORD:+1}${PROVISIONER_PASSWORD_FILE:+1}
+      RETIRED: ${API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
+      STEP_UI_UID: ${STEP_UI_UID:-1000}
+      STEP_UI_GID: ${STEP_UI_GID:-1000}
+      PROJECT: ${COMPOSE_PROJECT_NAME}
+      INSTALL: &mode existing
+      BUNDLED_CA_HOST: ${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}
+      BUNDLED_CA_KEY_TYPE: ${BUNDLED_CA_KEY_TYPE:-ec-p384}
+      BUNDLED_CA_MAX_CERT_DAYS: ${BUNDLED_CA_MAX_CERT_DAYS:-}
+    volumes:
+      - {type: image, source: *ui, target: /image, read_only: true}
+      - ./data:/external:ro
+      - ./.step-ui:/guard
+      - issuer:/state
+      - escrow:/escrow
+      - client:/client
+      - ca-ui-data:/inventory
+      - state:/store
+      - ca-state:/old:ro
+      - ca-client:/old-client:ro
+      - ca-root-key:/old-key:ro
+  step-ca:
+    image: *ca
+    depends_on:
+      init-ca: {condition: service_completed_successfully, restart: false}
+    entrypoint: [/usr/local/bin/step-ca]
+    command: [/home/step/pki/config/ca.json, --password-file, /home/step/pki/secrets/ca-password]
+    environment: {STEPPATH: /home/step/pki}
+    volumes: [issuer:/home/step]
+    ports: ["${BUNDLED_CA_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}}:${BUNDLED_CA_PORT:-9000}:9000"]
+    healthcheck:
+      test: [CMD, step, ca, health, --ca-url, "https://localhost:9000", --root, /home/step/pki/certs/root_ca.crt]
+      interval: 5s
+      retries: 12
+    restart: unless-stopped
+  step-ui:
+    image: *ui
+    user: "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
+    depends_on:
+      step-ca: {condition: service_healthy}
+    ports: ["${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_PORT:-3000}:8080"]
+    stop_grace_period: 85s
+    restart: unless-stopped
+    environment:
+      STEP_UI_PROJECT: ${COMPOSE_PROJECT_NAME}
+      STEP_UI_INSTALL: *mode
+      STEP_UI_ORIGIN: ${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
+      CA_URL: https://step-ca:9000
+      CA_PUBLIC_URL: https://${BUNDLED_CA_HOST:-${STEP_UI_HOST:-localhost}}:${BUNDLED_CA_PORT:-9000}
+      PROVISIONER_NAME: step-ui
+      BUNDLED_CA_CONNECTION: /client/connection.json
+      SETTINGS_KEY_FILE: ${SETTINGS_KEY_FILE:-}
+      STEP_UI_DISABLE_REPAIR: ${STEP_UI_DISABLE_REPAIR:-}
+      STEP_UI_TLS_MODE: ${STEP_UI_TLS_MODE:-off}
+      STEP_UI_MIGRATE_FROM: ${STEP_UI_MIGRATE_FROM:-}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_CLIENT_SECRET_FILE: ${OIDC_CLIENT_SECRET_FILE:-}
+      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
+      OIDC_VIEWER_GROUP: ${OIDC_VIEWER_GROUP:-}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-}
+      OIDC_USERNAME_CLAIM: ${OIDC_USERNAME_CLAIM:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-}
+      OIDC_CA_FILE: ${OIDC_CA_FILE:-}
+    volumes: [ca-ui-data:/app/data, state:/app/state, client:/client:ro]
+volumes:
+  ca-ui-data: {}
+  ca-state: {}
+  ca-client: {}
+  ca-root-key: {}
+  issuer: {}
+  escrow: {}
+  client: {}
+  state: {}

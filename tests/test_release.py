@@ -387,7 +387,7 @@ class Operator(unittest.TestCase):
         self.apply('draft',fail=True)
         self.apply('draft','resume')
         self.apply('draft','resume')
-        self.assertEqual(len(f.assets),7)
+        self.assertEqual(f.assets,{})
         self.assertEqual(sum(p==release.RELEASES for _,p,_,_ in f.writes),1)
         self.cli(phase='channels',fail=True)
         f.hidden = True
@@ -721,31 +721,22 @@ class Operator(unittest.TestCase):
         self.assertEqual(len(f.writes),count+2)
         print('PASS anonymous 4.0 outage, no 4/latest writes, one PUT per channel, all three read on noop')
 
-    def test_draft_download_count_and_significant_changes(self):
+    def test_draft_refuses_attachments_and_changed_author(self):
         f = self.fake
         self.images()
         self.apply('draft')
         approved = self.cli(phase='publish')
-        downloads = f.downloads
         count = len(f.writes)
-        f.asset_offset = 100
+        f.assets['unexpected'] = b'private'
         self.cli('execute','publish',approved,True)
-        f.asset_offset = 0
-        f.bad_bytes = True
-        self.cli('execute','publish',approved,True)
-        f.bad_bytes = False
+        f.assets.clear()
         f.item['author'] = dict(WHO,id=42)
         self.cli('execute','publish',approved,True)
         f.item['author'] = WHO
-        f.wrong = True
-        self.cli('execute','publish',approved,True)
         self.assertEqual(len(f.writes),count)
-        f.wrong = False
         self.cli('execute','publish',approved)
-        self.assertGreater(f.downloads,downloads)
         self.assertEqual(len(f.writes),count+1)
         self.assertEqual(f.writes[-1][0],'PATCH')
-        print('PASS mutable download_count, one PATCH, changed asset ID, author, uploader and bytes rejected')
 
     def test_first_manifest_owner_and_stable_package_id(self):
         f = self.fake
@@ -844,13 +835,16 @@ class Operator(unittest.TestCase):
                 release.channels(Channel(),original,Channel())
         self.assertEqual(len(f.writes),count)
 
-    def test_uploader_mismatch_stops_before_second_asset(self):
-        self.images()
-        self.fake.wrong = True
-        self.apply('draft',fail=True)
-        self.assertEqual(len(self.fake.assets),1)
-        self.cli(phase='draft',fail=True)
-        self.assertTrue((self.home/(release.TAG+'.pending')).is_file())
+    def test_local_image_only_trial(self):
+        a,b = release.trial('1'),release.trial('2')
+        self.assertEqual(a['assets'],[])
+        self.assertEqual(b['assets'],[])
+        self.assertEqual(a['body'].count(a['image']),1)
+        self.assertEqual(a['body'].replace(a['image'],b['image']),b['body'])
+        self.assertIn('smallstep/step-ca:',a['body'])
+        self.assertNotIn('.tar',a['body'])
+        with self.assertRaises(ValueError):
+            release.trial('latest')
 
     def test_rehashed_installer_and_unsafe_tar(self):
         root = self.home/'material'
