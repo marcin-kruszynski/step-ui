@@ -127,11 +127,12 @@ class Service:
             self.journal.remember_package(state,manifest)
         print('Verified GET',PACKAGE,'new' if prior is None else 'existing',state,
               'owner',USER,UID,'type container')
-        require(state['repository'] and state['visibility']=='public', 'public linked package required')
         self.package_state = state
 
     def manifest_effect(self, prior, ref, media, digest):
         self.verify_package(prior,digest)
+        require(self.package_state['repository'] and self.package_state['visibility']=='public',
+                'public linked package required')
         if ref in tags(VERSION)[1]:
             require(media==material.oci.INDEX and sha(self.anonymous().get(ref,media))==digest,
                     'anonymous channel verification')
@@ -226,7 +227,16 @@ class Service:
                 allowed = moving if self.phase=='channels' else (*fixed,sha(index))
                 require(media==material.oci.INDEX and ref in allowed and digest==sha(index), 'wrong index')
             require(sha(self.registry.get(ref,media))==digest, 'registry confirmation changed')
-            self.manifest_effect(pending['package'],ref,media,digest)
+            if pending['package'] is None:
+                # Only this exact first PUT can establish a new package. Visibility
+                # may still be private when the ID first becomes readable.
+                operation = encode(['PUT',REGISTRY+'manifests/'+ref,{'Content-Type':media},digest])
+                require(tagged and media==material.oci.MANIFEST and
+                        ref==json.loads(index)['manifests'][0]['digest'] and
+                        sha(operation)==pending['key'], 'wrong first manifest receipt')
+                self.verify_package(None,digest)
+            else:
+                self.manifest_effect(pending['package'],ref,media,digest)
         elif kind=='tag':
             require(tagged,'missing ref')
             self.event(pending)
@@ -312,30 +322,40 @@ class Service:
         owner(self.registry_proof.actor(self.auth,ident,key,result))
         print('Verified registry actor and response',USER,UID,key,flush=True)
 
-    def registry_request(self, method, url, data, headers, anonymous=False):
-        require(url.startswith(REGISTRY), 'wrong registry')
-        writing = method!='GET'
-        require(not (anonymous and writing), 'anonymous write')
-        access = 'pull,push' if writing else 'pull'
+    def registry_grant(self, push, anonymous=False):
+        require(not (anonymous and push), 'anonymous write')
+        access = 'pull,push' if push else 'pull'
         params = dict(service='ghcr.io',scope='repository:'+REPO+':'+access)
         auth = {}
         if not anonymous:
             params['account'] = USER
             auth['Authorization'] = 'Basic '+b64encode((USER+':'+self.token).encode()).decode()
-        if writing:
-            require(self.registry_proof is not None,NO_ACTOR)
-            self.ready()
-            require(self.can_push and self.journal is not None,'read-only registry')
         status,_,body = request('GET','https://ghcr.io/token?'+urlencode(params),None,auth)
         require(status==200, 'registry grant refused')
         grant = json.loads(body)['token']
         require(grant and not any(c.isspace() for c in grant), 'registry grant')
+        return grant
+
+    def checked_push_grant(self):
+        require(self.registry_proof is not None,NO_ACTOR)
+        self.ready()
+        require(self.can_push,'missing package scope')
+        grant = self.registry_grant(True)
+        subject,ident = self.registry_proof.subject(grant)
+        owner(subject)
+        print('Verified registry grant subject',USER,UID,flush=True)
+        return grant,ident
+
+    def registry_request(self, method, url, data, headers, anonymous=False):
+        require(url.startswith(REGISTRY), 'wrong registry')
+        writing = method!='GET'
         if writing:
+            require(not anonymous and self.journal is not None,'read-only registry')
             operation = encode([method,url,headers,sha(data)])
-            subject,ident = self.registry_proof.subject(grant)
-            owner(subject)
-            print('Verified registry grant subject',USER,UID,flush=True)
+            grant,ident = self.checked_push_grant()
             record = self.begin(operation,'registry',package=self.package_state)
+        else:
+            grant = self.registry_grant(False,anonymous)
         status,h,raw = request(method,url,data,{**headers,'Authorization':'Bearer '+grant})
         if writing:
             require(status==(202 if method=='POST' else 201), 'registry write failed')
@@ -348,9 +368,7 @@ class Service:
                 location = urljoin(url,h['Location'])
                 require(location.startswith(REGISTRY+'blobs/uploads/') and '#' not in location,'upload location')
                 # A status read needs upload permission too. Never reuse the write grant.
-                code,_,body = request('GET','https://ghcr.io/token?'+urlencode(params),None,auth)
-                require(code==200,'upload status grant')
-                code,_,_ = request('GET',location,None,{'Authorization':'Bearer '+json.loads(body)['token']})
+                code,_,_ = request('GET',location,None,{'Authorization':'Bearer '+self.registry_grant(True)})
                 require(code==204, 'cannot verify upload session')
             else:
                 require(h['Docker-Content-Digest']==sha(data), 'registry response digest')

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from policy import require
-from kit import tag as local_tag, read
+from kit import LAB_GO, LAB_PYTHON, tag as local_tag, read
 
 SAFE_ENV=set('''STEP_UI_PROJECT STEP_UI_INSTALL DB_PATH PORT STEPPATH STEP_UI_ORIGIN STEP_UI_ORIGIN_EXPLICIT INITIAL_ADMIN_USERNAME
 INITIAL_ADMIN_PASSWORD_FILE CA_URL CA_PUBLIC_URL CA_ROOT_FINGERPRINT PROVISIONER_NAME BUNDLED_CA_CONNECTION
@@ -249,8 +249,7 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
         resources.reserve(name)
         anchor = docker('run','--pull','never','--network=none','--log-driver=none','--label',label,'-d',
                         '--add-host=step-ca:127.0.0.1','--add-host=step-ui:127.0.0.1',
-                        'python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7',
-                        'sleep','1800').decode()
+                        LAB_PYTHON,'sleep','1800').decode()
         if online:
             # Raw inventory and TLS helper containers must select the same platform as Compose.
             env['DOCKER_DEFAULT_PLATFORM']='linux/'+arch
@@ -611,10 +610,9 @@ s.serve_forever()""")
                 print(machine,docker('exec',app,'sh','-ec',f'test $(id -u) = {uid} && ! command -v node && test -s data/certs.db && step version && openssl version').decode())
                 if ml:
                     source=Path('tests/ci/handshake.go').resolve()
-                    print(docker('run','--rm','--label',label,'--network','container:'+anchor,'--log-driver','none',
+                    print(docker('run','--rm','--pull','never','--label',label,'--network','container:'+anchor,'--log-driver','none',
                          '--user',str(os.getuid())+':'+str(os.getgid()),'-e','GOCACHE=/tmp/cache','-e','GOPROXY=off','-i','-v',str(source)+':/handshake.go:ro',
-                         'golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e',
-                         'go','run','/handshake.go',data=cert).decode(),flush=True)
+                         LAB_GO,'go','run','/handshake.go',data=cert).decode(),flush=True)
                     return
                 print(docker('exec','-i',anchor,'python','-c',client+rotation if rotate else client,
                              'https://localhost:8443' if tls or proxy else 'http://localhost:8080',

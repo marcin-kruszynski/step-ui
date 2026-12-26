@@ -73,7 +73,9 @@ read -rp 'Approved images plan hash > ' approval
 step_release execute images --approve "$approval"
 ```
 
-Git v4.0.0 is a lightweight ref to the checked commit. The two fixed registry tags v4.0.0 and 4.0.0 must resolve to the very same index. Existing matching objects are reused. Conflict stops the operation. A pre-existing package must already be public and linked to marcin-kruszynski/step-ui. Never change its settings. The first images plan for an absent package ends at the first platform manifest. The operator records the verified package ID and the reason for classifying it as new. Missing metadata, a private package or a missing link stops publication there. Only the owner can separately resolve the settings of a confirmed new package. The tool never changes them. Re-plan and resume with the same ID, account, public visibility and source link. If a pending record remains, first reconcile it by reads alone. Review a new images plan for all remaining objects before draft.
+Git v4.0.0 is a lightweight ref to the checked commit. Before creating it, both the plan and the locked execution independently check the subject of a registry grant requested with pull and push scope. Each check uses only GET and discards the grant. Every registry write requires a fresh grant and its own evidence. The two fixed registry tags v4.0.0 and 4.0.0 must resolve to the very same index. Existing matching objects are reused. Conflict stops the operation.
+
+A pre-existing package must already be public and linked to marcin-kruszynski/step-ui. Never change its settings. The first images plan for an absent package ends at the first platform manifest. Missing metadata, a private package or a missing link stops publication there. Follow [the recovery sequence](#actor-evidence-and-interruption) to record the first verified ID before any separate visibility decision. Only the owner can resolve the settings of a confirmed new package. The tool never changes them.
 
 ```bash
 step_release plan draft
@@ -115,4 +117,8 @@ read -rp 'Reviewed resume plan hash > ' approval
 step_release resume images --approve "$approval"
 ```
 
-The plan hash covers the private journal, source and pending operation. Planning never modifies the journal. Only `reconcile by reads only` allows clearing a verified pending operation. That invocation performs remote **reads only**. A lost registry reply or missing actor receipt stays blocked even if the bytes match. Wait for the event or package metadata if necessary. After successful reconciliation, repeat plan and resume to perform only the remaining operations. A discrepancy or absent proof blocks further writes. Preserve the evidence and escalate to the owner.
+The plan hash covers the private journal, source and pending operation. Planning never modifies the journal. A lost registry reply or missing actor receipt stays blocked even if the bytes match. Wait for the event or package metadata if necessary.
+
+1. If package metadata arrived late and the first package is private or unlinked, look for `record first package ID locally, keep pending`. Verify the displayed ID and approve that exact plan with `resume images` before any settings change. This performs only remote GETs, verifies the first manifest and its receipt again, and saves the ID and origin locally. The pending record must remain. If the ID is already recorded, keep it and wait for the owner.
+2. Once the **same ID** is public and linked, run the sequence again. Only `reconcile by reads only` can clear a verified pending operation. It performs no remote writes. Stop on any ID change or discrepancy and preserve the evidence for the owner.
+3. Review a fresh images plan and approve only the remaining operations before proceeding to draft.

@@ -205,6 +205,47 @@ SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=rec
 
 
 class TransferTests(unittest.TestCase):
+    def test_lab_images_on_clean_and_populated_job_engines(self):
+        python = 'python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'
+        go = 'golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e'
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp)/'docker'
+            docker.write_text("""#!/bin/sh
+set -eu
+test "$DOCKER_HOST" = unix:///job-only.sock
+case "$1" in
+    version) echo "$HOST_ARCH" ;;
+    image)
+        test "$2 $3 $4" = "inspect --platform linux/$HOST_ARCH"
+        test -f "$7" || exit 1
+        echo "linux/$HOST_ARCH" ;;
+    pull)
+        test "$2 $3" = "--platform linux/$HOST_ARCH"
+        echo "$4" >> pulls
+        test "$4" != "$DENY" || exit 2
+        : > "$4" ;;
+    *) exit 3 ;;
+esac
+""")
+            docker.chmod(0o700)
+            for host,modes,expected in [('amd64',['bundled-http'],[python]),
+                                        ('arm64',['bundled-http','external-ml'],[python,go])]:
+                job = Path(tmp)/host
+                job.mkdir()
+                def prepare(deny=''):
+                    env = dict(ENV,HOME=tmp,PATH=tmp,HOST_ARCH=host,DENY=deny,DOCKER_HOST='unix:///job-only.sock')
+                    return subprocess.run([sys.executable,'-B',str(DIST/'kit.py'),'lab-images',*modes],
+                                          cwd=job,env=env,capture_output=True,text=True)
+                self.assertNotEqual(prepare(python).returncode,0)
+                self.assertEqual((job/'pulls').read_text().splitlines(),[python])
+                for _ in range(2):
+                    result = prepare()
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual((job/'pulls').read_text().splitlines(),[python,*expected])
+                if go in expected:
+                    (job/go).unlink()
+                    self.assertNotEqual(prepare(go).returncode,0)
+
     def check(self, scenario):
         result = subprocess.run([sys.executable, "-IB", str(ROOT / "tests" / "test_transfer.py"), scenario],
                                 cwd=ROOT, env=dict(os.environ, **ENV), capture_output=True, text=True)

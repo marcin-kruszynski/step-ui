@@ -21,6 +21,26 @@ rev=os.environ['REV']
 version=VERSION
 versions={'ui':version}
 marker=b'S40_PRIVATE_'+run.encode()
+LAB_PYTHON='python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'
+LAB_GO='golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e'
+
+
+def prepare_helpers(scenarios):
+    """The loopback anchor and handshake client run on the engine's native platform."""
+    host = sp.check_output(['docker','version','--format','{{.Server.Arch}}'],text=True).strip()
+    require(host in arches,'unsupported lab host')
+    platform = 'linux/'+host
+    helpers = [LAB_PYTHON]
+    if any(mode.endswith('ml') for mode in scenarios):
+        helpers.append(LAB_GO)
+    for image in helpers:
+        inspect = ['docker','image','inspect','--platform',platform,'--format','{{.Os}}/{{.Architecture}}',image]
+        result = sp.run(inspect,capture_output=True,text=True)
+        if result.returncode:
+            sp.run(['docker','pull','--platform',platform,image],check=True)
+            result = sp.run(inspect,capture_output=True,text=True,check=True)
+        require(result.stdout.strip()==platform,'wrong lab helper platform')
+        print('Verified lab helper',platform,image)
 
 
 def sha(data):
@@ -186,6 +206,9 @@ def images(root,a,load):
                     and image['Architecture']==a,'loaded '+ref)
             journal.write_text(image['Id'])
 if __name__=='__main__':
+    if sys.argv[1]=='lab-images':
+        prepare_helpers(sys.argv[2:])
+        sys.exit(0)
     mode,folder,a=sys.argv[1:]
     root=Path(folder)
     if mode in ('load','clean'):

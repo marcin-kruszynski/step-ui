@@ -80,6 +80,7 @@ hash(){ sha256sum "$1"|cut -d' ' -f1; }
 lab(){
   local path=$1 a=$2
   shift 2
+  kit lab-images "$@"
   local ca="smallstep/step-ca@$(jq -er --arg a "$a" '.[$a].manifest' scripts/issuer.json)"
   docker image inspect --platform "linux/$a" "$ca" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$ca"
   kit load "$path" "$a"

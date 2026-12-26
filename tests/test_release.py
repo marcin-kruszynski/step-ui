@@ -114,6 +114,7 @@ class Fake:
         self.unavailable = None
         self.public_reads = []
         self.subject = self.writer = WHO
+        self.subject_checks = []
         self.manifest_writer = None
         self.receipts = {}
         self.downloads = self.asset_offset = 0
@@ -157,6 +158,7 @@ class Fake:
             if path=='/lab/subject':
                 grant = self.grants[bearer]
                 assert not writing and grant['push']
+                self.subject_checks.append((len(self.writes),grant['nonce']))
                 return 200,{},dict(actor=grant['subject'],nonce=grant['nonce'])
             grant = self.grants.pop(bearer)
             assert not writing or grant['push']
@@ -434,7 +436,9 @@ class Operator(unittest.TestCase):
         f.created = True
         f.subject = dict(WHO,id=42)
         self.apply('images',fail=True)
-        self.assertEqual(len(f.writes),1)  # Git only, registry refused before the first POST
+        self.assertFalse(f.writes)
+        self.assertTrue(self.plan_data()['blockers'])
+        self.assertFalse(list(self.home.glob(release.TAG+'.*')))
         self.assertFalse(f.receipts)
         f.subject = WHO
         f.writer = dict(WHO,id=42)
@@ -443,7 +447,28 @@ class Operator(unittest.TestCase):
         self.assertTrue(f.writes[-1][1].endswith('/blobs/uploads/'))
         self.apply('images','resume',True)
         self.assertEqual(len(f.writes),2)
-        print('PASS other grant subject refused before POST, other receipt actor stopped after POST')
+        print('PASS foreign grant subject stopped before Git, foreign writer stopped after POST')
+
+    def test_grant_subject_rechecked_before_git_and_fresh_grant_for_post(self):
+        f = self.fake
+        approved = self.cli()
+        f.subject = dict(WHO,id=42)
+        self.cli('execute','images',approved,True)
+        self.assertFalse(f.writes)
+        self.assertIsNone(f.tag)
+        f.subject = WHO
+        f.user = dict(WHO,id=42)
+        self.cli('resume','images',approved,True)
+        self.assertFalse(f.writes)
+        f.user = WHO
+        f.subject_checks.clear()
+        self.cli('execute','images',approved)
+        self.assertEqual(f.writes[0][1],PROJECT+'/git/refs')
+        preflight,post = f.subject_checks[:2]
+        self.assertEqual((preflight[0],post[0]),(0,1))
+        self.assertNotIn(preflight[1],f.receipts)
+        self.assertIn(post[1],f.receipts)
+        print('PASS grant and account changes after plan, zero writes, fresh grant after Git')
 
     def test_identical_content_and_owner_cannot_replace_actor(self):
         f = self.fake
@@ -557,6 +582,79 @@ class Operator(unittest.TestCase):
         self.assertIn(VERSION,f.registry)
         self.assertEqual(f.writes.count(f.writes[count-1]),1)
         print('PASS private or unlinked first package, zero subsequent writes until same public linked ID')
+
+    def test_delayed_first_package_pin_is_local_only_and_cannot_follow_replacement(self):
+        f = self.fake
+        f.delay = True
+        self.apply('images',fail=True)
+        writes = f.writes.copy()
+        pending = self.home/(release.TAG+'.pending')
+        saved = self.home/(release.TAG+'.package')
+        original = pending.read_bytes()
+        self.assertFalse(saved.exists())
+        f.delay = False
+        f.package_id,f.visibility,f.linked = 415,'private',False
+        approval = self.cli()
+        plan = self.plan_data()
+        self.assertIn('415',str(plan['actions']))
+        self.assertIn('locally',plan['mode'])
+        self.assertFalse(plan['blockers'])
+        self.assertFalse(saved.exists())
+        self.cli('execute','images',approval,True)
+        f.package_id = 416
+        self.cli('resume','images',approval,True)
+        f.visibility,f.linked = 'public',True
+        self.cli('resume','images',approval,True)
+        self.assertFalse(saved.exists())
+        self.assertEqual(pending.read_bytes(),original)
+        f.package_id,f.visibility,f.linked = 415,'private',False
+        self.cli('resume','images',approval)
+        evidence = json.loads(saved.read_bytes())
+        self.assertEqual((evidence['id'],evidence['origin']),(415,'absent before first manifest'))
+        self.assertEqual(evidence['manifest'],json.loads(original)['confirmed'][2])
+        self.assertEqual(pending.read_bytes(),original)
+        self.cli('resume','images',approval,True)
+        for f.package_id,f.visibility,f.linked in [(415,'private',True),(415,'public',False),(416,'public',True)]:
+            self.apply('images','resume',True)
+            self.assertTrue(self.plan_data()['blockers'])
+            self.assertEqual(pending.read_bytes(),original)
+            self.assertEqual(json.loads(saved.read_bytes()),evidence)
+        f.package_id = 415
+        self.apply('images','resume')
+        self.assertFalse(pending.exists())
+        self.assertEqual(f.writes,writes)
+        f.package_id = 416
+        self.apply('images','resume',True)
+        self.assertEqual(f.writes,writes)
+        f.package_id = 415
+        self.apply('images','resume')
+        self.assertIn(VERSION,f.registry)
+        self.assertEqual(f.writes.count(writes[-1]),1)
+        print('PASS 404 then local pin 415 with pending, 416 refused, public 415 reconciled without replay')
+
+    def test_delayed_id_requires_matching_source_receipt_and_first_manifest(self):
+        f = self.fake
+        f.delay = True
+        self.apply('images',fail=True)
+        writes = f.writes.copy()
+        f.delay,f.visibility = False,'private'
+        pending = self.home/(release.TAG+'.pending')
+        record = json.loads(pending.read_bytes())
+        approval = self.cli()
+        self.assertFalse(self.plan_data()['blockers'])
+        receipt = f.receipts[record['receipt'][0]]
+        receipt['actor'] = dict(WHO,id=42)
+        self.apply('images','resume',True)
+        receipt['actor'] = WHO
+        pending.write_bytes(encode(dict(record,source=sha(b'wrong run'))))
+        self.cli('resume','images',approval,True)
+        # A receipt for an earlier successful blob upload cannot authorize this manifest.
+        key,other = next(iter(f.receipts.items()))
+        pending.write_bytes(encode(dict(record,key=other['operation'],receipt=[key,other['result']])))
+        self.apply('images','resume',True)
+        self.assertTrue(pending.exists())
+        self.assertFalse((self.home/(release.TAG+'.package')).exists())
+        self.assertEqual(f.writes,writes)
 
     def test_existing_package_never_treated_as_new(self):
         f = self.fake

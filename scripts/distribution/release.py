@@ -21,6 +21,7 @@ TAG = 'v'+VERSION
 REF = PROJECT+'/git/ref/tags/'+TAG
 PACKAGE_PAGE = SOURCE+'/pkgs/container/step-ui'
 RELEASES = PROJECT+'/releases'
+RECORD_ID = 'record first package ID locally, keep pending'
 
 
 def checkout():
@@ -244,7 +245,10 @@ def prepare(service, root, phase, notes, journal):
     visibility = package(service,phase!='images')
     if journal.saved and (not visibility or journal.saved['id']!=visibility['id']):
         blockers.append('recorded package ID missing or changed')
-    if visibility and (not visibility['repository'] or visibility['visibility']!='public'):
+    unpublished = visibility and (not visibility['repository'] or visibility['visibility']!='public')
+    record_id = (unpublished and journal.saved is None and phase=='images' and pending
+                 and pending['kind']=='registry' and pending['package'] is None)
+    if unpublished and not record_id:
         blockers.append('public package linked to the source repository required')
     assets = {p.name:p.read_bytes() for p in (root/'assets').iterdir()}
     body = release_text(notes,target,assets)
@@ -305,8 +309,18 @@ def prepare(service, root, phase, notes, journal):
         if not blockers:
             try:
                 service.reconcile(pending,state)
+                if record_id:
+                    mode = RECORD_ID
+                    actions = [f"Record package ID {visibility['id']} locally and retain pending manifest"]
             except ValueError as error:
                 blockers.append(getattr(error,'operator_message','pending operation not verified'))
+    elif phase=='images' and not tagged and not blockers:
+        # Both planning and locked execution must check the registry before
+        # creating a Git ref. Discard this grant. Each write gets a fresh one.
+        try:
+            service.checked_push_grant()
+        except ValueError:
+            blockers.append('registry push grant subject not verified before Git tag')
     plan = dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,version=VERSION,
                 image=IMAGE,index=target,package=visibility,proof=proof,body=oci.sha(body.encode()),
                 release=item['id'] if item else None,assets=item['asset_ids'] if item else {},
@@ -413,7 +427,13 @@ def main():
             require(args.mode=='resume','pending write, resume by reads only')
             pending = journal.record
             if pending['kind']=='registry' and pending['package'] is None:
-                journal.remember_package(service.package_state,pending['confirmed'][2])
+                observed = service.package_state
+                require(observed and service.read_package()==observed==plan['package'],'package changed before recording')
+                journal.remember_package(observed,pending['confirmed'][2])
+                if plan['mode']==RECORD_ID:
+                    print('Recorded first package ID',observed['id'],'locally. Pending manifest retained.')
+                    return
+                require(observed['repository'] and observed['visibility']=='public','public linked package required')
             journal.done()
             print('Pending write verified by readback. Review a new plan before continuing.')
         elif plan['actions']:
