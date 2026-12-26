@@ -14,6 +14,7 @@ from pathlib import Path
 from guard import LOCAL_OIDC, POLICY, check_run, check_image, docker, project, require
 
 HERE = Path(__file__).resolve().parent
+CURRENT = (HERE.parents[1]/'VERSION').read_text().strip()
 NEW = '3.3.0'
 OLD = '3.2.0'
 
@@ -473,7 +474,7 @@ def lab(prefix, scenario):
                 if mode=='issuer':
                     docker('exec',api,'./main','test-issuance')
                 else:
-                    docker('exec',*node_args,anchor,'node','probe.cjs',mode,'4.0.0-dev','current','oidc')
+                    docker('exec',*node_args,anchor,'node','probe.cjs',mode,CURRENT,'current','oidc')
                 docker('stop','-t','15',api)
                 docker('rm','-v',api)
                 return
@@ -553,7 +554,7 @@ def lab(prefix, scenario):
                     docker('exec',anchor,'node','early.cjs','http://localhost:'+('8080' if current else '3000'),mode)
                     print('PASS admin login, ID, serial, status and retained leaf',version,mode)
                 else:
-                    print(docker('exec', *node_args, anchor, 'node', 'probe.cjs', mode, (HERE.parents[1]/'VERSION').read_text().strip() if current else version, 'current' if current and scenario!='dev' else scenario, 'oidc' if migration else 'local', timeout=150).decode(), flush=True)
+                    print(docker('exec', *node_args, anchor, 'node', 'probe.cjs', mode, CURRENT if current else version, 'current' if current and scenario!='dev' else scenario, 'oidc' if migration else 'local', timeout=150).decode(), flush=True)
                 require(not expected, 'accepted damaged inventory')
             except subprocess.CalledProcessError as e:
                 if expected and e.stderr.decode().startswith('FAIL '+expected+' AssertionError '):
@@ -566,7 +567,7 @@ def lab(prefix, scenario):
             if scenario in ('browser','compare','dev'):
                 docker('cp',str(HERE/'scenarios.cjs'),anchor+':/lab/scenarios.cjs')
                 with ThreadPoolExecutor(1) as pool:
-                    task=pool.submit(docker,'exec',anchor,'node','scenarios.cjs',scenario,os.environ['tree'],(HERE.parents[1]/'VERSION').read_text().strip(),timeout=240)
+                    task=pool.submit(docker,'exec',anchor,'node','scenarios.cjs',scenario,os.environ['tree'],CURRENT,timeout=240)
                     if scenario=='browser':
                         while not task.done():
                             if docker('exec',anchor,'sh','-c','if test -f /tmp/swap; then echo swap; fi'):

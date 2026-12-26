@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 
@@ -17,6 +18,30 @@ class PreflightOutputTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def test_online_pull_validates_all_services_before_docker_pull(self):
+        check = self.load()
+        ref = 'ghcr.io/marcin-kruszynski/step-ui@sha256:'+'1'*64
+        lock = json.loads((ROOT/'scripts/issuer.json').read_text())
+        issuer = 'smallstep/step-ca:0.31.0@'+lock['index']
+        check.PACKAGED = {'ui':[ref,'sha256:'+'2'*64]}
+        check.original_mapping = lambda: {'compat':{'arch':'amd64'}}
+        check.subprocess = Mock()
+        check.subprocess.check_output.return_value = 'amd64'
+        check.verified_images = Mock()
+        services = {role:{'image':ref} for role in ('step-ui','init-tls')}
+        check.fetch(services,None)
+        check.subprocess.run.assert_called_once_with(['docker','pull','--platform','linux/amd64',ref],check=True)
+        check.verified_images.assert_called_once_with(services)
+        services.update({'init-data':{'image':ref},'step-ca':{'image':issuer},'init-ca':{'image':issuer}})
+        for role in services:
+            for replacement in ({'image':'other:latest'},{'build':{}},{'platform':'linux/arm64'}):
+                check.subprocess.run.reset_mock()
+                with self.assertRaises(SystemExit):
+                    check.fetch(dict(services,**{role:services[role]|replacement}),None)
+                check.subprocess.run.assert_not_called()
+        check.fetch(services,None)
+        self.assertEqual([c.args[0][-1] for c in check.subprocess.run.call_args_list],[ref,issuer])
 
     def test_issuer_reports_the_ca_origin_on_stderr(self):
         preflight = self.load()

@@ -4,10 +4,10 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
 
-- **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Restricted to isolated tests pending upstream fixes.
 - **Existing Step CA** — If you already run `step-ca` in another container or on a separate server, point the UI at that instance’s HTTPS address.
+- **Bundled Step CA** — Docker Compose starts a separate `step-ca` container alongside the UI and connects them automatically. Restricted to isolated tests pending upstream fixes.
 
-**Working version 4.0.0-dev** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
+**Version 4.0.0** · Search Inventory by owner or service, compare full serials and open **Inventory → Operations** to investigate an interrupted signature or revocation. Keep unsaved files open. [Recovery and upgrade from 3.x](docs/signing-operations.md) · [Release notes](CHANGELOG.md)
 
 **Upgrading with `API_AUTH_TOKEN` or the old secrets example?** [Restrict backend access before upgrading](docs/migration.md#api-auth-token). The shared token and browser tickets have been removed.
 
@@ -15,17 +15,10 @@ Step UI is a web interface for Smallstep’s **step-ca**, the certificate author
 
 ## Quick start
 
-[Local distribution rehearsal](docs/distribution.md) · Linux AMD64 and ARM64, no release.
+After publication of the stable release, use the [verified Compose installer](docs/online.md) for Linux AMD64 or ARM64. Start with an external CA. The installer pulls the shared index at `ghcr.io/marcin-kruszynski/step-ui` by digest, checks the selected image and runs without compilation. [Instrukcja po polsku](docs/START-PL.md).
 
-This checkout is for isolated testing. No 4.0 release image is available. Keep existing installations on their current version. Read the [migration checks](docs/migration.md) before changing any configuration.
+For a first installation, follow the download, checksum and clean-directory steps there before running `bash setup.sh pull` and starting the wizard. For a restart use `bash setup.sh up` in the same project. For 3.x, follow the [migration checks](docs/migration.md) on copies. [Source builds](docs/development.md) and [offline media tests](docs/distribution.md) are separate workflows. The following launcher reference assumes verified, preloaded images.
 
-Use Docker with Compose 5.8.1 (minimum tested), Python 3.10+ (python3 on Unix, py -3 on Windows) and preloaded local images. To prepare them from a clean Git checkout on a build host, run the following commands. Use an external test CA. See [Polish instructions](docs/START-PL.md).
-
-```sh
-bash scripts/build.sh
-```
- Keep the project name fixed.
-For offline use, transfer only the UI image with Docker save/load. Keep the scripts, Compose files and private data together under one project name.
 From the project directory, start the wizard for your platform.
 
 | Linux or macOS | Windows (PowerShell) |

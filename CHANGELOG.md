@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 4.0.0
+
+- Install the tested Linux AMD64 or ARM64 image by index digest with [Compose](docs/online.md). Use an external CA by default. Keep the optional Smallstep issuer separate.
+- Before moving from 3.x, stop writers, verify a full backup and rehearse [migration](docs/migration.md) on copies. Keep the old set for rollback. Never open migrated data in 3.x.
 - Terminate HTTPS in Go and reload verified certificates. Use the original Step CA 0.31.0 only in isolated tests while its image fails the security gate.
 
 - Rehearse offline installation on Linux amd64 and arm64 with a single UI index, signed checksums and test-only keys.

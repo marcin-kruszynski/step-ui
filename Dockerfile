@@ -5,12 +5,13 @@ RUN npm ci --ignore-scripts --no-audit --registry=https://registry.npmjs.org
 RUN --network=none npm rebuild --offline
 RUN --network=none --mount=type=bind,target=/context test ! -e /context/ci-denied && test ! -e /context/.env && test ! -e /context/data && test ! -e /context/tls && test ! -e /context/secrets
 COPY frontend/ .
+COPY VERSION /VERSION
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG GIT_SHA=uncommitted
 ARG SOURCE_TREE=unknown
 ARG UI_FIXTURE
 ARG APP_VERSION
-RUN --network=none NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
+RUN --network=none test "$APP_VERSION" = "$(cat /VERSION)" && NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
 COPY tests/ci/inventory.cjs ./
 RUN --network=none node inventory.cjs > web.required && cd out && sha256sum -c ../web.required > /dev/null
 RUN --network=none cd out && find . -type f -exec sha256sum {} + > /src/web.sha256

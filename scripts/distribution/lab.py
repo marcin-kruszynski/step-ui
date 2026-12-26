@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from policy import require
-from kit import tag, read
+from kit import tag as local_tag, read
 
 SAFE_ENV=set('''STEP_UI_PROJECT STEP_UI_INSTALL DB_PATH PORT STEPPATH STEP_UI_ORIGIN STEP_UI_ORIGIN_EXPLICIT INITIAL_ADMIN_USERNAME
 INITIAL_ADMIN_PASSWORD_FILE CA_URL CA_PUBLIC_URL CA_ROOT_FINGERPRINT PROVISIONER_NAME BUNDLED_CA_CONNECTION
@@ -133,7 +133,10 @@ def packaged_choice(kit):
     print('PASS packaged CA choice authenticates delivered files and refuses a changed one',flush=True)
 
 
-def test(kit, arch, bundled, tls, key, files=False, mode=""):
+def test(kit, arch, bundled, tls, key, files=False, mode="", online=None):
+    def tag(product, platform):
+        return online[0] if online and product=="ui" else local_tag(product,platform)
+
     proxy=mode.endswith("proxy")
     ml=mode.endswith("ml")
     print("Scenario",mode,flush=True)
@@ -313,6 +316,9 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                     require(official in image['RepoDigests'] and expected in (pin['manifest'],pin['config'])
                             and image['Architecture']==arch and image['RootFS']['Layers']==pin['layers'],
                             'unverified issuer image')
+                elif online and s['image']==online[0]:
+                    expected=online[0].split('@')[1]
+                    require(online[1].items() <= obj['ImageManifestDescriptor'].items(),'runtime platform manifest')
                 else:
                     expected=journal.read_text()
                 selected=expected if switched and service=='step-ui' else s['image']
@@ -385,6 +391,8 @@ if not configure.configure(Path.cwd(),args):sys.exit(1)
                 answers=['NEW','n','n','3000','https://step-ca:9000',pin,'step-ui',pw,pw,'y']
                 interact(["--override","isolation.yml","new"],answers)
                 require(read(root/'.step-ui-transport')['mode']=='off','HTTP record')
+                if online:
+                    actual(name,{'services':{'step-ui':{'image':online[0],'network_mode':'container:'+anchor}}})
                 run('bash','setup.sh','stop')
                 run('bash','setup.sh','up')
                 run('bash','setup.sh','stop')

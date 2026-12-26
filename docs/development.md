@@ -58,9 +58,8 @@ disablement. Confirm the local administrator remains signed in.
 
 Run `bash scripts/build.sh` in a Git checkout to build the single step-ui
 image with Compose. The script records the complete working tree ID using
-a temporary index, plus a UTC build date. Set APP_VERSION explicitly to
-override 4.0.0-dev. The script forwards build options and writes to the
-terminal. For a source archive without Git, supply GIT_SHA and BUILD_DATE
+a temporary index, plus a UTC build date. The version comes from VERSION. The script forwards build options and writes to the
+terminal. For a source archive without Git, supply APP_VERSION from VERSION, GIT_SHA and BUILD_DATE
 and run `docker compose -f docker-compose.yml -f docker-compose.build.yml build step-ui`.
 The image provides its own health check. Compare /api/version with the
 image revision before switching users over.

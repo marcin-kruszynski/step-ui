@@ -23,16 +23,8 @@ mkdir /tmp/other
 (cd /tmp/other && cosign generate-key-pair)
 for p in ui; do
   r=127.0.0.1:5000/$p
-  for a in amd64 arm64; do
-    crane push "/inputs/$a/$p.tar" "$r:$a"
-    d=$(crane digest "$r:$a")
-    crane manifest "$r@$d" > "$a/$p.manifest"
-    echo "${d#sha256:}  $a/$p.manifest"|sha256sum -c -
-  done
-  crane index append -m "$r@$(crane digest "$r:amd64")" -m "$r@$(crane digest "$r:arm64")" -t "$r:pair"
-  d=$(crane digest "$r:pair")
-  crane manifest "$r@$d" > "$p.index"
-  echo "${d#sha256:}  $p.index"|sha256sum -c -
+  python3 -B /src/scripts/distribution/transport.py
+  d=sha256:$(sha256sum ui.index | cut -d' ' -f1)
   sign "$p.index"
   reject /tmp/other/cosign.pub "$p.index.sig" "$p.index"
   for a in amd64 arm64; do

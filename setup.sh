@@ -159,11 +159,12 @@ action=${action:-up}
 if $no_build && [[ "$action" != up && "$action" != new ]]; then usage >&2; exit 2; fi
 
 case "$action" in
+    pull) preflight fetch; exit ;;
     stop|status|logs) preflight diagnostics ;;
     *) preflight ;;
 esac
 case "$action" in
-    down|stop|pull) exec "${compose[@]}" "$action" ;;
+    down|stop) exec "${compose[@]}" "$action" ;;
     status) exec "${compose[@]}" ps -a ;;
     logs) exec "${compose[@]}" logs --tail=100 ;;
     doctor|migrate) preflight "$action"; exit ;;
