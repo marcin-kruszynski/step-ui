@@ -30,7 +30,8 @@ FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eee
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 WORKDIR /src
-COPY setup.sh setup.bat example.env docker-compose*.yml compose.trial.yml compose.*existing.https.yml ./
+COPY setup.sh setup.bat example.env docker-compose*.yml compose.trial.yml compose.external.yml \
+    compose.existing.yml compose.existing.https.yml compose.bundled-existing.yml compose.bundled-existing.https.yml ./
 COPY VERSION ./
 COPY docs/ docs/
 COPY scripts/ scripts/

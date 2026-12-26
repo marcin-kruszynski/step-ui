@@ -39,4 +39,8 @@
 !scripts/distribution/material.py
 !scripts/distribution/transport.py
 !compose.trial.yml
-!compose.*existing.https.yml
+!compose.external.yml
+!compose.existing.yml
+!compose.existing.https.yml
+!compose.bundled-existing.yml
+!compose.bundled-existing.https.yml

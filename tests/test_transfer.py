@@ -133,7 +133,7 @@ def anchors(path):
 def references(root):
     """Every package carries the files its own instructions and scripts name."""
     kit, _ = package(root)
-    for folder, _, _ in kit.INSTALLERS:
+    for folder, _, ca in kit.INSTALLERS:
         delivered = root / folder
         manifest = json.loads((delivered / "files.json").read_text())["files"]
         instructions = delivered / "docs/operations.md"
@@ -142,6 +142,7 @@ def references(root):
         digest = hashlib.sha256(instructions.read_bytes()).hexdigest()
         if manifest["docs/operations.md"] != digest:
             raise SystemExit(folder + " authenticates a different docs/operations.md")
+        examples = set()
         for base, name, anchor, required in references_of(delivered):
             target = base / name
             inside = target.is_file() and delivered.resolve() in target.resolve().parents
@@ -149,8 +150,29 @@ def references(root):
                 if required:
                     raise SystemExit(folder + " references a missing file " + name)
                 continue
+            if required:
+                rel = target.resolve().relative_to(delivered.resolve()).as_posix()
+                if manifest.get(rel) != hashlib.sha256(target.read_bytes()).hexdigest():
+                    raise SystemExit(folder + " does not authenticate " + rel)
+                if rel.startswith("compose."):
+                    original = rel.removesuffix(".md")
+                    examples.add(original)
+                    source = (ROOT / original).read_text()
+                    example = target.read_text()
+                    if not ca and "smallstep/step-ca" in source:
+                        if (delivered / original).exists() or not rel.endswith(".md"):
+                            raise SystemExit(folder + " has runnable issuer material in " + rel)
+                        if not example.endswith("```yaml\n" + source + "```\n"):
+                            raise SystemExit(folder + " changed the reference " + rel)
+                    elif rel != original or example != source:
+                        raise SystemExit(folder + " changed the linked example " + rel)
             if anchor and anchor not in anchors(target):
                 raise SystemExit(folder + " references a missing section " + name + "#" + anchor)
+
+        if examples != {"compose.trial.yml", "compose.external.yml", "compose.existing.yml",
+                        "compose.existing.https.yml", "compose.bundled-existing.yml",
+                        "compose.bundled-existing.https.yml"}:
+            raise SystemExit(folder + " incomplete Compose references")
 
 
 def escrow(root):
