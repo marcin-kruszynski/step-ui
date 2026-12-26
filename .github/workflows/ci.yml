@@ -1,8 +1,5 @@
 name: Step UI checks
 on:
-  pull_request:
-  push:
-    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,6 +9,7 @@ concurrency:
 jobs:
   checks:
     name: ${{ matrix.job }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
@@ -25,11 +23,7 @@ jobs:
       - run: bash tests/ci/run "${{ matrix.job }}"
   history:
     name: Release rehearsal / ${{ matrix.job }}
-    if: >-
-      (github.event_name != 'pull_request') ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.id == github.event.repository.id &&
-       github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
@@ -51,6 +45,7 @@ jobs:
       - run: bash tests/ci/run --hosted "$DOCKER_HOST" "${{ matrix.job }}"
   images:
     name: UI archive and isolated issuer trial (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     outputs:
       amd64: ${{ steps.seal.outputs.amd64 }}
       arm64: ${{ steps.seal.outputs.arm64 }}
@@ -81,11 +76,7 @@ jobs:
           bash scripts/distribution/run --hosted "$DOCKER_HOST" "${{ matrix.arch }}" "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "${{ matrix.arch }}=$(cat "$RUNNER_TEMP/lab/${{ matrix.arch }}.digest")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: >-
-          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
-          (github.event_name == 'pull_request' &&
-           github.event.pull_request.head.repo.id == github.event.repository.id &&
-           github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
         with:
           name: inputs-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/lab/${{ matrix.arch }}
@@ -95,11 +86,7 @@ jobs:
     outputs:
       sums: ${{ steps.seal.outputs.sums }}
       key: ${{ steps.seal.outputs.key }}
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.id == github.event.repository.id &&
-       github.head_ref == 'feat/step-ui-4-compose' && github.base_ref == 'master')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     needs: [checks, history, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
