@@ -8,9 +8,15 @@ services:
     healthcheck: {disable: true}
     command: [sh, /app/issuer/prepare-state.sh, existing]
     environment:
+      HTTP_LEGACY_MODE: "${STEP_UI_TLS_MODE:-off}"
+      HTTP_TLS_HINT: "${STEP_UI_HTTPS_BIND:+1}${STEP_UI_TLS_CERT_FILE:+1}${STEP_UI_TLS_KEY_FILE:+1}${STEP_UI_TLS_SOURCE_ID:+1}"
+      HTTP_ORIGIN: "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-}}"
+      HTTP_PROJECT: ${COMPOSE_PROJECT_NAME}
       STEP_UI_UID: ${STEP_UI_UID:-1000}
       STEP_UI_GID: ${STEP_UI_GID:-1000}
     volumes:
+      - {type: volume, source: proxy-certs, target: /prior-tls, read_only: true, volume: {nocopy: true}}
+      - ./.step-ui-transport:/prior-transport:ro
       - {type: volume, source: state, target: /app/state, volume: {nocopy: true}}
   step-ui:
     image: *ui
@@ -32,7 +38,6 @@ services:
       - STEP_UI_INSTALL=existing
       - DB_PATH=/app/data/certs.db
       - PORT=8080
-      - STEP_UI_TLS_MODE=${STEP_UI_TLS_MODE:-off}
       - STEPPATH=/tmp/step
       - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-http://${STEP_UI_HOST:-localhost}:${STEP_UI_PORT:-3000}}}
       - STEP_UI_LAN_REQUESTED=${STEP_UI_LAN_REQUESTED:-}
@@ -61,3 +66,4 @@ services:
       - {type: volume, source: state, target: /app/state, volume: {nocopy: true}}
 volumes:
   state:
+  proxy-certs: {}

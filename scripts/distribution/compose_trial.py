@@ -89,12 +89,13 @@ def create_admin(password):
             proc.wait()
 
 
-def login(password, version, variant="fresh", write=False):
+def login(password, version, variant="fresh", write=False, plain=False):
     migrated = variant in ('bundled','external','restored400')
-    origin = ('https' if migrated else 'http')+'://localhost:'+os.environ['STEP_UI_PORT']
+    scheme = 'https' if migrated and not plain else 'http'
+    origin = scheme+'://localhost:'+os.environ['STEP_UI_PORT']
     data = json.dumps(dict(username='operator',password=password)).encode()
     handlers = [http.ProxyHandler({})]
-    if migrated:
+    if scheme=='https':
         handlers.append(http.HTTPSHandler(context=ssl.create_default_context(cafile='anchor.pem')))
     client = http.build_opener(*handlers)
     req = http.Request(origin+'/api/auth/login',data,{'Origin':origin,'Content-Type':'application/json'})
@@ -129,7 +130,7 @@ def login(password, version, variant="fresh", write=False):
             with client.open(req,timeout=30) as reply:
                 require(reply.status==200,'update preference')
         require(get('settings/ca')['append_dns_suffix'] is True,'post-import write lost')
-    print('PASS active API',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,version,
+    print('PASS active API',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,scheme,version,
           'login, identity, role' + (', serial, audit, original + new setting, OIDC' if migrated else ''),flush=True)
 
 
@@ -163,7 +164,7 @@ def check_fixture(source):
     require((source/'checks').read_text()==expected,'changed fixture helper')
 
 
-def seed(source, dest, fp, password, variant):
+def seed(source, dest, fp, password, variant, plain=False):
     dest.mkdir(mode=0o700)
     sp.run([source/'seed',fp,variant],input=password.encode(),cwd=dest,check=True,timeout=45,
            stdout=sp.DEVNULL,stderr=sp.DEVNULL)
@@ -187,17 +188,24 @@ def seed(source, dest, fp, password, variant):
                 ('fixture','issued','operator'),'old event')
     finally:
         conn.close()
-    print('PASS source 3.3.0',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,
+    print('PASS source 3.3.0',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,'http' if plain else 'https',
           'ca_settings' if variant=='bundled' else 'operation_authorities',
           'account, role, serial, audit, setting',flush=True)
 
 
-def https(mode):
+def legacy_transport(mode):
     port = os.environ['STEP_UI_PORT']
-    os.environ.update(STEP_UI_HTTPS_PORT=port,STEP_UI_TLS_MODE=mode,
-                      OIDC_ISSUER_URL='https://127.0.0.1:1',OIDC_CLIENT_ID='fixture',OIDC_ADMIN_GROUP='fixture-admin',
+    if mode=='http':
+        # The two unmodified HTTP defaults from cde75363:example.env.
+        Path('.env').write_text('STEP_UI_HTTPS_PORT=443\nSTEP_UI_TLS_MODE=auto\n')
+        os.environ.pop('STEP_UI_TLS_MODE',None)
+        os.environ.pop('STEP_UI_HTTPS_PORT',None)
+    else:
+        os.environ.update(STEP_UI_HTTPS_PORT=port,STEP_UI_TLS_MODE=mode)
+    scheme = 'http' if mode=='http' else 'https'
+    os.environ.update(OIDC_ISSUER_URL='https://127.0.0.1:1',OIDC_CLIENT_ID='fixture',OIDC_ADMIN_GROUP='fixture-admin',
                       OIDC_CLIENT_SECRET=secrets.token_urlsafe(24),
-                      OIDC_REDIRECT_URL='https://localhost:'+port+'/api/auth/oidc/callback')
+                      OIDC_REDIRECT_URL=scheme+'://localhost:'+port+'/api/auth/oidc/callback')
 
 
 def manifest(cid, ref, expected):
@@ -206,12 +214,14 @@ def manifest(cid, ref, expected):
             run('inspect','--format','{{.Config.Image}}',cid)==ref,'wrong trial image')
 
 
-def old_pair(source, project, password):
+def old_pair(source, project, password, plain=False):
     script = source/'init.sh'
     require(oci.sha(script.read_bytes())=='sha256:d8c80c40a89c87173d75e1bad4914a31596636c0c425afde15eae4bfe9f9f14a','old initializer')
     ca = official()
     # Reserve the original volume names through Compose without fetching UI.
-    mounts = {'ca-state':'/state','ca-client':'/client','ca-ui-data':'/inventory','proxy-certs':'/managed'}
+    mounts = {'ca-state':'/state','ca-client':'/client','ca-ui-data':'/inventory'}
+    if not plain:
+        mounts['proxy-certs']='/managed'
     model = dict(services=dict(seed=dict(image=ca,network_mode='none',
         volumes=[name+':'+path for name,path in mounts.items()])),volumes={name:{} for name in mounts})
     Path('seed.json').write_text(json.dumps(model))
@@ -237,6 +247,7 @@ kill -TERM "$pid";wait "$pid" || true
 rm -rf /state/pki/db
 cp -a /home/step/pki/db /state/pki/
 chown -R 1000:1000 /state/pki/db
+if [ -d /managed ]; then
 umask 077
 mkdir /managed/leaf
 cd /state/pki
@@ -246,27 +257,31 @@ cp certs/root_ca.crt /managed/leaf/root.crt
 echo step-ca >/managed/mode
 chmod 0444 /managed/mode
 chown -R 12345:12346 /managed/leaf
+fi
 step certificate fingerprint /state/pki/certs/root_ca.crt
 """)
-    Path('anchor.pem').write_text(run(*args,ca,'-ec','cat /managed/leaf/root.crt')+'\n')
-    Path('tls').mkdir()
-    https('auto')
-    seed(source,Path('synthetic'),fp,password,'bundled')
+    if not plain:
+        Path('anchor.pem').write_text(run(*args,ca,'-ec','cat /managed/leaf/root.crt')+'\n')
+        Path('tls').mkdir()
+    legacy_transport('http' if plain else 'auto')
+    seed(source,Path('synthetic'),fp,password,'bundled',plain)
     run(*args,'-v',str(Path('synthetic').resolve())+':/fixture:ro',ca,'-ec',
         'cp -a /fixture/. /inventory/; chown -R 12345:12346 /inventory')
     os.environ.update(STEP_UI_UID='12345',STEP_UI_GID='12346')
     return fp
 
 
-def verify_import(cid):
+def verify_import(cid, plain=False):
     run('exec',cid,'sh','-ec',
         'test "$(id -u):$(id -g)" = 12345:12346 && '
         'test "$(stat -c %u:%g:%a /client/connection.json)" = 12345:12346:400 && '
         'test "$(stat -c %u:%g:%a /app/state)" = 12345:12346:700 && '
         'cmp /app/data/certs.db /app/state/current/store/backup/certs.db && '
-        'cmp /app/data/settings.key /app/state/current/store/data/settings.key && '
-        'cmp /managed/leaf/site.pem /app/state/current/store/tls/leaf/site.pem && '
-        'test ! -e /managed/leaf/site.pem.pending')
+        'cmp /app/data/settings.key /app/state/current/store/data/settings.key')
+    if not plain:
+        run('exec',cid,'sh','-ec',
+            'cmp /managed/leaf/site.pem /app/state/current/store/tls/leaf/site.pem && '
+            'test ! -e /managed/leaf/site.pem.pending')
     print('PASS 3.3.0 source, backup, client mode and custom inventory owner',flush=True)
 
 
@@ -304,7 +319,25 @@ def lost_volumes(service):
         compose(*args,'down','-v')
 
 
-def external(project, source, candidate, arch, fp):
+def check_http_model(service):
+    services = json.loads(compose('config','--format','json'))['services']
+    require(services[service]['environment']['HTTP_LEGACY_MODE']=='auto' and
+            'STEP_UI_TLS_MODE' not in services['step-ui']['environment'] and
+            [p['target'] for p in services['step-ui']['ports']]==[8080],
+            'historical HTTP defaults changed')
+
+
+def refuse_downgrade(ref, service, mode):
+    # Simulate the legacy init-tls.sh result in this disposable project.
+    volume = os.environ['COMPOSE_PROJECT_NAME']+'_proxy-certs'
+    run('run','--rm','--network','none','--pull','never','--user','0',
+        '-v',volume+':/managed','--entrypoint','sh',ref,'-ec',
+        'test -z "$(ls -A /managed)"; set -C; echo "$1" >/managed/mode; chmod 0444 /managed/mode','sh',mode)
+    rejected('run','--rm','--no-deps',service,reason=b'Possible previous HTTPS installation')
+    print('PASS HTTP auto rejected HTTPS evidence',service,mode,os.environ['DOCKER_DEFAULT_PLATFORM'],flush=True)
+
+
+def external(project, source, candidate, arch, fp, plain=False):
     # A separate registry name keeps both pulls cold even on a shared daemon.
     saved = dict(os.environ)
     name = project+'ext'
@@ -327,15 +360,17 @@ def external(project, source, candidate, arch, fp):
                               CA_ROOT_FINGERPRINT=fp,PROVISIONER_NAME='step-ui',PROVISIONER_PASSWORD_FILE='/secret')
         variant = 'external' if source else 'fresh-external'
         if source:
-            seed(source,Path('data'),fp,password,'external')
-            https('files')
+            seed(source,Path('data'),fp,password,'external',plain)
+            legacy_transport('http' if plain else 'files')
+        if source and not plain:
             Path('tls').mkdir()
             sp.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-384',
                     '-nodes','-days','30','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost',
                     '-addext','basicConstraints=critical,CA:FALSE','-keyout','tls/privkey.pem',
                     '-out','tls/cert.pem'],check=True,stderr=sp.DEVNULL)
             Path('anchor.pem').write_bytes(Path('tls/cert.pem').read_bytes())
-        template = (ROOT/('compose.existing.https.yml' if source else 'compose.external.yml')).read_text()
+        existing = 'compose.existing.yml' if plain else 'compose.existing.https.yml'
+        template = (ROOT/(existing if source else 'compose.external.yml')).read_text()
         with loopback(name) as (reg,base,log):
             for number,product in [('1','previous'),('2','ui')]:
                 version = trial(number)['image'].split(':')[-1]
@@ -349,13 +384,15 @@ def external(project, source, candidate, arch, fp):
                 previous = text
                 Path('compose.yml').write_text(text)
                 require(set(compose('config','--images').splitlines())=={ref},'unexpected issuer image')
-                if source and number=='1':
+                if source and not plain and number=='1':
                     # Historical proxy-certs recorded files mode before Caddy started.
                     legacy = dict(services=dict(init=dict(image=helper,network_mode='none',
                         volumes=['proxy-certs:/managed'],user='0',entrypoint=['sh','-ec',
                         'echo files >/managed/mode; chmod 0444 /managed/mode'])),volumes={'proxy-certs':{}})
                     Path('legacy.json').write_text(json.dumps(legacy))
                     compose('-f','legacy.json','run','--rm','--pull','never','init')
+                if plain:
+                    check_http_model('init-state')
                 start = log.stat().st_size
                 compose('up','-d')
                 cid = ready()
@@ -367,17 +404,23 @@ def external(project, source, candidate, arch, fp):
                 if number=='1':
                     if not source:
                         create_admin(password)
-                    login(password,version,variant,write=bool(source))
+                    login(password,version,variant,write=bool(source),plain=plain)
                     compose('restart','--no-deps','step-ui')
                     cid = ready()
                     manifest(cid,ref,expected)
-                login(password,version,variant)
+                login(password,version,variant,plain=plain)
                 if source:
                     run('exec',cid,'sh','-ec',
                         'cd /app/state/current/store; cmp /app/data/certs.db backup/certs.db; '
-                        'cmp /app/data/settings.key backup/settings.key; cmp /app/data/settings.key data/settings.key; '
-                        'cmp /supplied/privkey.pem supplied/privkey.pem; cmp /supplied/cert.pem supplied/cert.pem')
-                print('PASS Compose pull',variant,endpoint,index,arch,expected,'UI only',flush=True)
+                        'cmp /app/data/settings.key backup/settings.key; cmp /app/data/settings.key data/settings.key')
+                    if not plain:
+                        run('exec',cid,'sh','-ec',
+                            'cd /app/state/current/store; cmp /supplied/privkey.pem supplied/privkey.pem; '
+                            'cmp /supplied/cert.pem supplied/cert.pem')
+                print('PASS Compose pull',variant,'https' if source and not plain else 'http',endpoint,index,arch,expected,'UI only',flush=True)
+            if plain:
+                refuse_downgrade(ref,'init-state','files')
+                return
             if not source:
                 lost_volumes('init-state')
             compose('stop','step-ui')
@@ -484,7 +527,7 @@ test "$(stat -c '%u:%g' /ca-ui-data)" = 12345:12346
             os.environ['STEP_UI_TLS_MODE']='auto'
 
 
-def exercise(candidate, arch, source=None):
+def exercise(candidate, arch, source=None, plain=False):
     project = 's45'+secrets.token_hex(12)
     work = Path.home()/project
     work.mkdir(mode=0o700)
@@ -500,7 +543,7 @@ def exercise(candidate, arch, source=None):
         refs = {}
         try:
             if source:
-                old_fp = old_pair(source,project,password)
+                old_fp = old_pair(source,project,password,plain)
             for number,product in [('1','previous'),('2','ui')]:
                 release = trial(number)
                 require(release['assets']==[],'attachments')
@@ -511,12 +554,15 @@ def exercise(candidate, arch, source=None):
                 refs[ref] = index
                 text = release['body'].split('```yaml\n')[1].split('```')[0].replace('localhost/step-ui',base)
                 if source:
-                    text = (ROOT/'compose.bundled-existing.https.yml').read_text().replace(
+                    template = 'compose.bundled-existing.yml' if plain else 'compose.bundled-existing.https.yml'
+                    text = (ROOT/template).read_text().replace(
                         'localhost/step-ui:0.0.0-trial.1',ref)
                 if number=='2':
                     require(text==previous.replace('0.0.0-trial.1','0.0.0-trial.2'),'more than version changed')
                 previous = text
                 Path('compose.yml').write_text(text)
+                if plain:
+                    check_http_model('init-ca')
                 start = log.stat().st_size
                 compose('up','-d')
                 cid = ready()
@@ -526,26 +572,28 @@ def exercise(candidate, arch, source=None):
                 expected = entries[arch]['digest']
                 manifest(cid,ref,expected)
                 if source:
-                    verify_import(cid)
+                    verify_import(cid,plain)
                     require(identity()[2]==old_fp,'replaced old root')
                 if number=='1':
                     if not source:
                         create_admin(password)
-                    login(password,version,'bundled' if source else 'fresh',write=bool(source))
+                    login(password,version,'bundled' if source else 'fresh',write=bool(source),plain=plain)
                     original = identity()
                     compose('restart','--no-deps','step-ui')
                     cid = ready()
                     manifest(cid,ref,expected)
                     if source:
-                        verify_import(cid)
-                login(password,version,'bundled' if source else 'fresh')
+                        verify_import(cid,plain)
+                login(password,version,'bundled' if source else 'fresh',plain=plain)
                 require(original==identity(),'issuer, key or process changed')
-                print('PASS Compose pull',endpoint,index,arch,expected,'login, same CA and key, zero attachments',flush=True)
+                print('PASS Compose pull','bundled' if source else 'fresh','https' if source and not plain else 'http',endpoint,index,arch,expected,'login, same CA and key, zero attachments',flush=True)
             if not source:
                 lost_volumes('init-ca')
-            external(project,source,candidate,arch,original[2])
+            external(project,source,candidate,arch,original[2],plain)
             require(original==identity(),'external checks disrupted CA')
-            if source:
+            if plain:
+                refuse_downgrade(ref,'init-ca','step-ca')
+            elif source:
                 restore_four(project,ref,expected,original,password,version)
         finally:
             if Path('compose.yml').exists():
@@ -560,4 +608,5 @@ if __name__=='__main__':
     source = candidate.parent/'s45-fixture'
     check_fixture(source)
     exercise(candidate,sys.argv[2])
+    exercise(candidate,sys.argv[2],source,plain=True)
     exercise(candidate,sys.argv[2],source)

@@ -9,6 +9,10 @@ services:
     healthcheck: {disable: true}
     entrypoint: [bash, /image/app/issuer/start.sh]
     environment:
+      HTTP_LEGACY_MODE: "${STEP_UI_TLS_MODE:-off}"
+      HTTP_TLS_HINT: "${STEP_UI_HTTPS_BIND:+1}${STEP_UI_TLS_CERT_FILE:+1}${STEP_UI_TLS_KEY_FILE:+1}${STEP_UI_TLS_SOURCE_ID:+1}"
+      HTTP_ORIGIN: "${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-}}"
+      HTTP_PROJECT: ${COMPOSE_PROJECT_NAME}
       EXTERNAL: ${CA_URL:+1}${CA_ROOT_FINGERPRINT:+1}${PROVISIONER_NAME:+1}${PROVISIONER_PASSWORD:+1}${PROVISIONER_PASSWORD_FILE:+1}
       RETIRED: ${API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
       STEP_UI_UID: ${STEP_UI_UID:-1000}
@@ -19,6 +23,8 @@ services:
       BUNDLED_CA_KEY_TYPE: ${BUNDLED_CA_KEY_TYPE:-ec-p384}
       BUNDLED_CA_MAX_CERT_DAYS: ${BUNDLED_CA_MAX_CERT_DAYS:-}
     volumes:
+      - {type: volume, source: proxy-certs, target: /prior-tls, read_only: true, volume: {nocopy: true}}
+      - ./.step-ui-transport:/prior-transport:ro
       - {type: image, source: *ui, target: /image, read_only: true}
       - ./data:/external:ro
       - ./.step-ui:/guard
@@ -62,7 +68,6 @@ services:
       BUNDLED_CA_CONNECTION: /client/connection.json
       SETTINGS_KEY_FILE: ${SETTINGS_KEY_FILE:-}
       STEP_UI_DISABLE_REPAIR: ${STEP_UI_DISABLE_REPAIR:-}
-      STEP_UI_TLS_MODE: ${STEP_UI_TLS_MODE:-off}
       STEP_UI_MIGRATE_FROM: ${STEP_UI_MIGRATE_FROM:-}
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
@@ -89,3 +94,4 @@ volumes:
   escrow: {}
   client: {}
   state: {}
+  proxy-certs: {}
