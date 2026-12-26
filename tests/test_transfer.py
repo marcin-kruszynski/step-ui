@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +205,115 @@ SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=rec
                  references=references, escrow=escrow)
 
 
+class ContainerInspectionTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, 'path', [str(DIST), *sys.path]):
+            import resources
+        self.resources = resources
+
+    def test_runtime_fields_and_platform(self):
+        image = 'sha256:'+'1'*64
+        ref = 'local/ui@'+image
+        network = 'container:anchor'
+        fields = '{{json .Image}},{{json .Config.Image}},{{json .HostConfig.PortBindings}},{{json .HostConfig.NetworkMode}}'
+        docker = Mock()
+        def verify(row, manifest=None):
+            docker.reset_mock()
+            docker.return_value = json.dumps(row).encode()
+            self.resources.verify_container(docker,'cid','step-ui',image,ref,network,manifest)
+            suffix = ',{{json .ImageManifestDescriptor}}' if manifest is not None else ''
+            docker.assert_called_once_with('container','inspect','--format','['+fields+suffix+']','cid')
+
+        base = [image,ref,{},network]
+        verify(base)  # Local images need no registry descriptor.
+        for arch in ('amd64','arm64'):
+            entry = dict(digest='sha256:'+'2'*64, mediaType='manifest', size=123,
+                         platform=dict(os='linux',architecture=arch))
+            verify([image,ref,None,network,entry],entry)
+            verify(base+[entry],{'digest':entry['digest']})  # Pinned issuer.
+            for idx,bad in enumerate(('other','other',{'80/tcp':[]},'bridge',dict(entry,platform={}))):
+                row = base+[entry]
+                row[idx] = bad
+                with self.subTest(arch=arch,field=idx), self.assertRaises(ValueError):
+                    verify(row,entry)
+            for bad in (None, {}, dict(entry,digest='other')):
+                with self.assertRaises(ValueError):
+                    verify(base+[bad],{'digest':entry['digest']})
+            for bad in (base,base+[entry,{}],{'Image':image}):
+                with self.assertRaises(ValueError):
+                    verify(bad,entry)
+
+    def test_cleanup_inspects_only_id_and_owner(self):
+        name = 's40'+'a'*20
+        cid = 'b'*64
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.resources,'home',Path(tmp)):
+            intent = Path(tmp)/('owner-'+name)
+            intent.touch()
+            for ident,owner in [('other',name),(cid,'foreign'),(cid,name)]:
+                removed = []
+                def docker(*args):
+                    if args[1]=='ls':
+                        return cid if args[0]=='container' and not removed else ''
+                    if args[0]=='rm':
+                        removed.append(args)
+                        return ''
+                    self.assertEqual(args,('container','inspect','--format',
+                        '[{{json .Id}},{{json (index .Config.Labels "s40.owner")}}]',cid))
+                    return json.dumps([ident,owner])
+                with patch.object(self.resources,'docker',docker):
+                    if (ident,owner)==(cid,name):
+                        self.resources.sweep(name)
+                        self.assertEqual(removed,[('rm','-fv',cid)])
+                        self.assertFalse(intent.exists())
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.resources.sweep(name)
+                        self.assertFalse(removed)
+                        self.assertTrue(intent.exists())
+
+
 class TransferTests(unittest.TestCase):
+    def test_lab_images_on_clean_and_populated_job_engines(self):
+        python = 'python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'
+        go = 'golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e'
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = Path(tmp)/'docker'
+            docker.write_text("""#!/bin/sh
+set -eu
+test "$DOCKER_HOST" = unix:///job-only.sock
+case "$1" in
+    version) echo "$HOST_ARCH" ;;
+    image)
+        test "$2 $3 $4" = "inspect --platform linux/$HOST_ARCH"
+        test -f "$7" || exit 1
+        echo "linux/$HOST_ARCH" ;;
+    pull)
+        test "$2 $3" = "--platform linux/$HOST_ARCH"
+        echo "$4" >> pulls
+        test "$4" != "$DENY" || exit 2
+        : > "$4" ;;
+    *) exit 3 ;;
+esac
+""")
+            docker.chmod(0o700)
+            for host,modes,expected in [('amd64',['bundled-http'],[python]),
+                                        ('arm64',['bundled-http','external-ml'],[python,go])]:
+                job = Path(tmp)/host
+                job.mkdir()
+                def prepare(deny=''):
+                    env = dict(ENV,HOME=tmp,PATH=tmp,HOST_ARCH=host,DENY=deny,DOCKER_HOST='unix:///job-only.sock')
+                    return subprocess.run([sys.executable,'-B',str(DIST/'kit.py'),'lab-images',*modes],
+                                          cwd=job,env=env,capture_output=True,text=True)
+                self.assertNotEqual(prepare(python).returncode,0)
+                self.assertEqual((job/'pulls').read_text().splitlines(),[python])
+                for _ in range(2):
+                    result = prepare()
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual((job/'pulls').read_text().splitlines(),[python,*expected])
+                if go in expected:
+                    (job/go).unlink()
+                    self.assertNotEqual(prepare(go).returncode,0)
+
     def check(self, scenario):
         result = subprocess.run([sys.executable, "-IB", str(ROOT / "tests" / "test_transfer.py"), scenario],
                                 cwd=ROOT, env=dict(os.environ, **ENV), capture_output=True, text=True)

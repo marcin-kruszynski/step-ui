@@ -19,3 +19,4 @@ backend/**/*_test.go
 !tests/ci/inventory.cjs
 
 !scripts/distribution/*.lock
+!VERSION

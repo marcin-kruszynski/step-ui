@@ -141,6 +141,8 @@ def pairing(model, live, compose, phase, files):
         if PACKAGED is not None:
             verified_id("ui", "init-data")
         return
+    elif phase == "fetch":
+        return
     elif RECORD.exists():
         if not inventory_exists(data, model):
             sys.exit(conflict)
@@ -462,9 +464,13 @@ def delivered_files():
     """Authenticate the Compose files, scripts and image data we deliver."""
     if FILES_HASH is None:
         return
+    for item in ("files.json","images.json","scripts","docs","scripts/preflight.py"):
+        if Path(item).is_symlink():
+            sys.exit("Linked package path: "+item)
     raw = Path("files.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != FILES_HASH:
         sys.exit("Delivered package files changed")
+    original_mapping()
     for name, digest in json.loads(raw)["files"].items():
         path = Path(name)
         if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -494,12 +500,13 @@ def issuer(services):
     return verified_id("ca","step-ca",(ref,expected["config"]),arch)
 
 
-def verified_images(services):
-    if "step-ca" in services:
-        issuer(services)
-    if PACKAGED is None:
-        return
-    original_mapping()
+def packaged_refs(services):
+    """Check all services before fetching anything, including both CA roles."""
+    arch = original_mapping()["compat"]["arch"]
+    if "@sha256:" in PACKAGED["ui"][0]:
+        server = subprocess.check_output(["docker","version","--format","{{.Server.Arch}}"],text=True).strip()
+        if server != arch and not all(s.get("platform")=="linux/"+arch for s in services.values()):
+            sys.exit("Wrong installer architecture.")
     roles = {"step-ui": "ui", "step-ca": "ca", "init-ca": "ca", "init-data": "ui",
              "init-tls": "ui"}
     required = {"step-ui"}
@@ -509,19 +516,40 @@ def verified_images(services):
         required.add("init-tls")
     if set(services) != required:
         sys.exit("Package service set mismatch.")
-    checked = set()
+    refs = {}
     for service, options in services.items():
+        if options.get("platform","linux/"+arch)!="linux/"+arch:
+            sys.exit("Package platform mismatch.")
         if roles[service] == "ca":
-            if "build" in options:
-                sys.exit("Official issuer cannot be rebuilt")
-            continue
-        ref = PACKAGED[roles[service]][0]
+            lock = json.loads(Path(__file__).with_name("issuer.json").read_text())
+            ref = "smallstep/step-ca:0.31.0@"+lock["index"]
+            if "@sha256:" not in PACKAGED["ui"][0] and options.get("image")=="smallstep/step-ca@"+lock[arch]["manifest"]:
+                ref = options["image"]
+        else:
+            ref = PACKAGED[roles[service]][0]
         if options.get("image") != ref or "build" in options:
             sys.exit("Package image mismatch for " + service)
-        if ref in checked:
-            continue
-        checked.add(ref)
-        verified_id(roles[service], service)
+        refs[ref] = arch
+    return refs
+
+
+def verified_images(services):
+    if PACKAGED is not None:
+        packaged_refs(services)
+        verified_id("ui","step-ui")
+    if "step-ca" in services:
+        issuer(services)
+
+
+def fetch(services, compose):
+    if PACKAGED is None:
+        compose("pull")
+        return
+    if "@sha256:" not in PACKAGED["ui"][0]:
+        sys.exit("Offline package. Load verified media.")
+    for ref,arch in packaged_refs(services).items():
+        subprocess.run(["docker","pull","--platform","linux/"+arch,ref],check=True)
+    verified_images(services)
 
 
 def layer_digest(stream):
@@ -535,6 +563,8 @@ _verified = set()
 
 def verified_id(role, service, binding=None, arch=None):
     ref, expected = binding if binding is not None else PACKAGED[role]
+    if role=="ui" and "@sha256:" in ref:
+        arch = original_mapping()["compat"]["arch"]
     # Pin the local object before export. A subsequent tag move must not
     # redirect a read-only inventory probe to a different helper.
     image = subprocess.check_output(
@@ -672,6 +702,8 @@ def check(files, phase="check"):
                 model["first_tls"]=True
         if phase != "legacy":
             pairing(model, live, compose, phase, files)
+        if phase=="fetch":
+            fetch(services, compose)
         if phase=="reserve" and "tls_intent" in model:
             remember(model["tls_intent"])
         if phase=="record":

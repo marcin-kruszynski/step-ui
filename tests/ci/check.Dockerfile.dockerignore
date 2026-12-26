@@ -32,3 +32,9 @@
 !VERSION
 !docker-compose*.yml
 !tests/ci/server
+!scripts/distribution/installer.py
+!scripts/distribution/oci.py
+!scripts/distribution/release.py
+!scripts/distribution/service.py
+!scripts/distribution/material.py
+!scripts/distribution/transport.py

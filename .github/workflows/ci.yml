@@ -49,6 +49,8 @@ jobs:
     outputs:
       amd64: ${{ steps.seal.outputs.amd64 }}
       arm64: ${{ steps.seal.outputs.arm64 }}
+      tar_amd64: ${{ steps.seal.outputs.tar_amd64 }}
+      tar_arm64: ${{ steps.seal.outputs.tar_arm64 }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     strategy:
@@ -74,18 +76,23 @@ jobs:
         run: |
           mkdir -m 700 "$RUNNER_TEMP/lab"
           bash scripts/distribution/run --hosted "$DOCKER_HOST" "${{ matrix.arch }}" "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cd "$RUNNER_TEMP/lab"
+          tar cf input.tar "${{ matrix.arch }}"
+          echo "tar_${{ matrix.arch }}=$(sha256sum input.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "${{ matrix.arch }}=$(cat "$RUNNER_TEMP/lab/${{ matrix.arch }}.digest")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
         with:
           name: inputs-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/lab/${{ matrix.arch }}
+          path: ${{ runner.temp }}/lab/input.tar
           retention-days: 1
           if-no-files-found: error
   stage:
     outputs:
       sums: ${{ steps.seal.outputs.sums }}
       key: ${{ steps.seal.outputs.key }}
+      transfer: ${{ steps.seal.outputs.transfer }}
+      material: ${{ steps.seal.outputs.material }}
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     needs: [checks, history, images]
     runs-on: ubuntu-24.04
@@ -104,19 +111,29 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: inputs-amd64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/lab/amd64
+          path: ${{ runner.temp }}/in/amd64
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: inputs-arm64-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/lab/arm64
+          path: ${{ runner.temp }}/in/arm64
       - id: seal
         env:
           AMD: ${{ needs.images.outputs.amd64 }}
           ARM: ${{ needs.images.outputs.arm64 }}
+          TAR_AMD: ${{ needs.images.outputs.tar_amd64 }}
+          TAR_ARM: ${{ needs.images.outputs.tar_arm64 }}
         run: |
+          mkdir -m 700 "$RUNNER_TEMP/lab"
+          cd "$RUNNER_TEMP/in"
+          [[ $TAR_AMD =~ ^[0-9a-f]{64}$ && $TAR_ARM =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  amd64/input.tar\n%s  arm64/input.tar\n' "$TAR_AMD" "$TAR_ARM" | sha256sum --strict -c -
+          for arch in amd64 arm64; do tar xpf "$arch/input.tar" -C "$RUNNER_TEMP/lab"; done
           cd "$GITHUB_WORKSPACE"
           bash scripts/distribution/run --hosted "$DOCKER_HOST" stage "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$AMD" "$ARM"
           cd "$RUNNER_TEMP/lab"
+          tar cf transfer.tar candidate trust/cosign.pub release.tar
+          echo "transfer=$(sha256sum transfer.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "material=$(sha256sum release.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "sums=$(sha256sum candidate/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "key=$(sha256sum trust/cosign.pub | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -124,10 +141,9 @@ jobs:
           name: candidate-${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/lab/candidate
-            ${{ runner.temp }}/lab/trust/cosign.pub
+          path: ${{ runner.temp }}/lab/transfer.tar
   native:
+    name: Installation / ${{ matrix.arch }}
     needs: stage
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
@@ -157,14 +173,48 @@ jobs:
       - env:
           SUMS: ${{ needs.stage.outputs.sums }}
           KEY: ${{ needs.stage.outputs.key }}
-        run: bash scripts/distribution/run --hosted "$DOCKER_HOST" native "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${{ matrix.arch }}" "$SUMS" "$KEY"
-  rehearsal:
+          TRANSFER: ${{ needs.stage.outputs.transfer }}
+          MATERIAL: ${{ needs.stage.outputs.material }}
+        run: |
+          cd "$RUNNER_TEMP/lab"
+          [[ $TRANSFER =~ ^[0-9a-f]{64}$ && $MATERIAL =~ ^[0-9a-f]{64}$ ]]
+          echo "$TRANSFER  transfer.tar" | sha256sum --strict -c -
+          tar xpf transfer.tar
+          echo "$MATERIAL  release.tar" | sha256sum --strict -c -
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/distribution/run --hosted "$DOCKER_HOST" native "$RUNNER_TEMP/lab" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${{ matrix.arch }}" "$SUMS" "$KEY"
+  material:
     needs: [checks, history, images, stage, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      id: ${{ steps.publish.outputs.artifact-id }}
+      digest: ${{ steps.publish.outputs.artifact-digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab
+      - env:
+          TRANSFER: ${{ needs.stage.outputs.transfer }}
+          MATERIAL: ${{ needs.stage.outputs.material }}
+        run: |
+          cd "$RUNNER_TEMP/lab"
+          [[ $TRANSFER =~ ^[0-9a-f]{64}$ && $MATERIAL =~ ^[0-9a-f]{64}$ ]]
+          echo "$TRANSFER  transfer.tar" | sha256sum --strict -c -
+          tar xpf transfer.tar release.tar
+          echo "$MATERIAL  release.tar" | sha256sum --strict -c -
+      - id: publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lab/release.tar
+          retention-days: 7
+          if-no-files-found: error
+  receipt:
+    needs: [stage, material]
+    name: Receipt ${{ needs.material.outputs.id }} ${{ needs.material.outputs.digest }} ${{ needs.stage.outputs.material }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - env:
-          SUMS: ${{ needs.stage.outputs.sums }}
-        run: |
-          [[ $SUMS =~ ^[0-9a-f]{64}$ ]]
-          echo "Native installation passed on both platforms for $SUMS. No release." >> "$GITHUB_STEP_SUMMARY"
+      - run: echo "Both native installations passed. No publication." >> "$GITHUB_STEP_SUMMARY"

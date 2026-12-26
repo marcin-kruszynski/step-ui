@@ -1,54 +1,41 @@
-# Step UI 4.0.0-dev na localhost
+# Step UI 4.0.0 na Linuksie
 
-Tylko do prób z osobnym, testowym Step CA. Nie używaj danych ani kluczy produkcyjnych. Wskazania samego obrazu smallstep/step-ca:0.31.0 są rozliczane osobno i nie blokują Step UI.
+Po publikacji [wydania stabilnego](https://github.com/marcin-kruszynski/step-ui/releases/tag/v4.0.0) wybierz zewnętrzny Step CA. Potrzebujesz Docker Engine 29 z magazynem containerd, Compose 5.8.1, Bash, narzędzi GNU i Pythona 3.10 lub nowszego. Nie trzeba kompilować aplikacji.
 
-## Sprawdzenie archiwum
+## Pobranie i kontrola
 
-Użyj pustego, prywatnego katalogu z plikami Step-UI-4.0.0-dev-external.tar.gz i SHA256SUMS. Katalog trusted z weryfikatorem i kluczami otrzymasz oddzielnie. Porównaj sumę jego wykazu z podaną przez przekazującego. Umieść trusted obok archiwum. Podpisy są lokalne i testowe. Przy błędzie przerwij próbę.
+Wykonaj [blok pobierania i sprawdzania](online.md#verify-the-installer) w Bash. Wybiera architekturę serwera, tworzy pusty prywatny katalog i sprawdza sumę SHA256SUMS z opisu wydania, następnie archiwum. Podaj pełny digest indeksu z tego samego wydania. Zapisz ścieżkę nowego projektu. Gdy brakuje potwierdzonych sum, publicznego pakietu albo właściwej wersji, przerwij instalację.
 
-```sh
-set -eu
-(cd trusted && sha256sum --strict -c SHA256SUMS)
-sha256sum --strict -c SHA256SUMS
-test ! -e bundle
-tar -xzf Step-UI-4.0.0-dev-external.tar.gz
-bash trusted/verify bundle trusted/cosign.pub trusted/receipt.pub
-case "$(docker version --format '{{.Server.Arch}}')" in
-  amd64) cd bundle/amd64 ;;
-  arm64) cd bundle/arm64 ;;
-  *) exit 1 ;;
-esac
+Zalecane ustawienie to `STEP_UI_IMAGE=ghcr.io/marcin-kruszynski/step-ui@sha256:…` z pełną sumą zamiast wielokropka. Dostarczone pliki i kreator zawierają już właściwą wartość. Tagi v4.0.0 i 4.0.0 są stałe. Kanały 4.0, 4 i latest mogą się zmienić.
+
+## Pierwsza instalacja
+
+W tym samym katalogu, jako zwykły użytkownik, wykonaj
+
+```bash
+export STEP_UI_UID="$(id -u)" STEP_UI_GID="$(id -g)"
+mkdir -m 700 data tls
+bash setup.sh pull
+bash setup.sh new
 ```
 
-## Pierwszy start
+Wpisz NEW. Wybierz dostęp lokalny i HTTP na porcie 3000. Podaj adres HTTPS osiągalny z kontenera, sprawdzony niezależnie odcisk SHA-256 korzenia CA, nazwę i hasło wystawcy JWK. Utwórz administratora w terminalu i zaloguj się na http://localhost:3000. Zewnętrzny CA nie wymaga obrazu Smallstep. Nie omijaj kontroli instalatora przez bezpośrednie uruchomienie usług Compose.
 
-1. Na Linuksie AMD64 lub ARM64 przygotuj Docker Engine 29, Compose 5.8.1, Bash, Python 3.11+, jq, curl i OpenSSL. Powyższe polecenia sprawdzają podpisy i wybierają katalog platformy. Kontynuuj w tym samym terminalu.
-2. Użyj nowego projektu. Poniższe polecenia zakładają wolny port 3000 i użytkownika o UID i GID 1000. Dla innych wartości ustaw STEP_UI_UID i STEP_UI_GID zgodnie z właścicielem katalogu danych.
+## Opcjonalny CA do izolowanych prób
 
-   ```sh
-   test -z "$(docker image ls -q "$(jq -r '.images.ui[0]' install/images.json)")" || exit 1
-   docker load -i ui.tar
-   proba=$(mktemp -d "$HOME/stepui-XXXXXXXX")
-   cp -R install/. "$proba/"
-   cd "$proba"
-   pwd
-   mkdir -m 700 data tls
-   bash setup.sh new
-   ```
+Dla osobnego nowego projektu wybierz przed pobraniem `mode=lab-ca`. Po weryfikacji i przygotowaniu katalogów użyj `bash setup.sh --with-ca pull`, następnie `bash setup.sh --with-ca new`. Potwierdź wybór w kreatorze. Obie usługi CA korzystają z oficjalnego, niezależnego obrazu Docker Hub `smallstep/step-ca:0.31.0` przypiętego sumą indeksu. Ze względu na nierozwiązane ostrzeżenia skanera używaj go tylko w izolowanym laboratorium. Step UI nie pakuje ani nie podpisuje CA. Zabezpiecz osobno [wolumen klucza głównego](operations.md#root-key-escrow).
 
-3. Wpisz NEW. W katalogu `install` kreator obsługuje wyłącznie zewnętrzny CA. Wybierz dostęp lokalny i HTTP na porcie 3000. Podaj adres HTTPS osiągalny z kontenera, potwierdzony odcisk SHA-256 korzenia, nazwę i hasło wystawcy JWK. Utwórz administratora w terminalu. Otwórz http://localhost:3000 i zaloguj się.
-4. Zatrzymaj panel poleceniem `bash setup.sh stop`. Dane zostają. Wznów go przez `bash setup.sh up`. Zachowaj ścieżkę wypisaną przez pwd, nazwę projektu i ukryte pliki. Chroń .env jak hasło.
+## Ponowny start
 
-## Wybór urzędu certyfikacji
+Zachowaj tę samą ścieżkę, projekt, UID i GID, .env, ukryte pliki, dane, wolumeny i CA. Zatrzymaj usługi przez `bash setup.sh stop`.
 
-Paczka dostarcza dwa katalogi. Wybierz jeden przed pierwszym startem.
+W wariancie **lab-ca z HTTP** zatrzyma się również CA. W tym samym katalogu i projekcie Compose, z tymi samymi plikami, wykonaj `docker compose start step-ca`. Poczekaj, aż `docker compose ps step-ca` pokaże stan healthy. Panel ma pozostać zatrzymany. Przy braku kontenera lub danych przerwij i sprawdź [procedurę po down lub utracie danych](operations.md). Nie twórz nowego CA.
 
-- `install` — własny, zewnętrzny CA. Obraz producenta nie jest ani pobierany, ani uruchamiany. `setup.sh --with-ca` kończy się odmową.
-- `install-ca` — oficjalny, niezależny obraz `smallstep/step-ca:0.31.0` z Docker Hub, przypięty sumą indeksu. Przy wyborze lokalnego CA instalator wypisuje pochodzenie i wersję obrazu oraz sprawdza indeks, platformę i zawartość. Obraz pobierz samodzielnie, także przed pracą offline. Step UI nie buduje ani nie podpisuje CA.
+Gdy dotychczasowy CA jest dostępny, przy zatrzymanym panelu wykonaj `bash setup.sh doctor`, potem `bash setup.sh up`. Nie powtarzaj new. Nie usuwaj rezerwacji po przerwanym starcie.
 
-W obu wariantach dostarczone pliki Compose, skrypty i dane identyfikujące oczekiwany obraz są uwierzytelnione wykazem `files.json`. Zmiana któregokolwiek z nich zatrzymuje start.
+## Migracja i praca offline
 
-W wariancie lokalnym prywatny klucz główny i jego osobne hasło pozostają w wolumenie `ca-root-key`, którego nie montuje ani działający CA, ani panel. Zabezpiecz i odzyskuj ten wolumen oddzielnie, zgodnie z [instrukcją](operations.md#root-key-escrow).
+Przy przejściu z 3.x zatrzymaj zapisy, sprawdź kopię zapasową i wykonaj [doctor i migrate na osobnych kopiach](migration.md). Nie uruchamiaj starszej wersji na zmienionej bazie. Archiwa internetowe nie zawierają obrazów. Ponowny start z zachowanego magazynu obrazów podlega ograniczeniom CA i TLS. [Próba nośnika offline](distribution.md) ma osobne klucze testowe. Nie służą do potwierdzania wydania. Windows wymaga dalszej próby na rzeczywistym hoście.
 
 ## HTTPS i odnowienie
 
@@ -59,7 +46,3 @@ Gdy wystawca nie odpowiada, ważna zapisana para i potwierdzony korzeń pozwalaj
 Tryb files czyta tls/cert.pem z łańcuchem i tls/privkey.pem z kluczem bez hasła. Ogranicz jego prawa do użytkownika aplikacji. Inne nazwy względne ustaw razem w STEP_UI_TLS_CERT_FILE i STEP_UI_TLS_KEY_FILE. Wymień oba pliki. Błędna para zachowuje poprzedni certyfikat do wygaśnięcia. Tryb auto preferuje komplet plików. Bez nich pierwszy automatyczny podpis jest dostępny tylko lokalnie. W LAN wybierz jawnie step-ca albo dostarcz parę. Utrata wybranej pary blokuje ponowny start. Aby świadomie przejść na wystawianie przez CA, zatrzymaj panel, zachowaj kopię i wybierz jawnie step-ca w `bash setup.sh --https configure` przy dostępnym CA.
 
 Za własnym proxy wybierz off i prywatną sieć. W nadpisaniu Compose ustaw `services: {step-ui: {ports: !reset []}}`, dołącz proxy do tej sieci i kieruj wszystkie ścieżki na step-ui:8080. Ustaw STEP_UI_ORIGIN na publiczny adres HTTPS z portem. Callback OIDC kończy się /api/auth/oidc/callback.
-
-## Zmiana wersji i powrót
-
-Zatrzymaj zapisy, zachowaj niezależną kopię danych, settings.key, konfiguracji i całego proxy-certs z mode, leaf/site.pem i leaf/root.crt. Sprawdź `bash setup.sh doctor` na zatrzymanej instalacji. Wymieniaj tylko panel według [procedury](distribution.md). Przy powrocie użyj pierwotnego images.json i jego niezależnie sprawdzonej sumy. Przy zmianach CA lub dostępu zatrzymaj powrót i uzgodnij historię. Migrację z 3.x wykonuj wyłącznie na kopiach według [instrukcji](migration.md). Nie cofaj CA. Windows wymaga dalszej próby na rzeczywistym hoście.

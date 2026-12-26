@@ -36,10 +36,10 @@ elif suite == 'panel':
     print('PASS Node', counts['tests'], 'skip 0')
 else:
     expected = {'config': {'compose'},
-                'installers': {'launcher', 'wizard', 'transfer', 'preflight'}}.get(suite, set())
+                'installers': {'launcher', 'wizard', 'transfer', 'preflight', 'release'}}.get(suite, set())
     seen = set()
     for line in sys.stdin:
-        found = re.fullmatch(r'PASS (compose|launcher|wizard|transfer|preflight) ([1-9]\d*) skip 0\n', line)
+        found = re.fullmatch(r'PASS (compose|launcher|wizard|transfer|preflight|release) ([1-9]\d*) skip 0\n', line)
         if found:
             seen.add(found.group(1))
             print(line.strip())

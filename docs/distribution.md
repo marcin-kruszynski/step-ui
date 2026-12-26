@@ -1,6 +1,6 @@
 # Linux offline installation rehearsal
 
-No release, production keys, public log or publishing job. Stay on 3.x with existing installations. Never use a diagnostic candidate for installation.
+For a public release use the [online installer](online.md). The offline procedure below is a separate lab rehearsal with no production key or public log. Never use a diagnostic candidate for installation.
 
 ## Build and test
 
@@ -17,7 +17,7 @@ arm=$(cat "$work/arm64.digest")
 bash scripts/distribution/run assemble "$work" "$run" "$amd" "$arm"
 ```
 
-Record the two output hashes separately at job completion. Reuse only the exact verified inputs. Create a fresh directory and ID for a new build. Assembly requires a clean commit, every current and historical CI check, two passing transfers, validated provenance and coverage, one signed UI index and all 24 final installation trials (12 per platform). The hosted rehearsal workflow reports native results through job dependencies. It cannot issue local acceptance or publish. PR jobs never pass artifacts to manual jobs. Use `bash scripts/distribution/updates` for a read-only dependency report.
+Record the two output hashes separately at job completion. Reuse only the exact verified inputs. Create a fresh directory and ID for a new build. Assembly requires a clean commit, every current and historical CI check, two passing transfers, validated provenance and coverage, one signed UI index and all 24 offline installation trials (12 per platform) and a registry pull and wizard trial per platform. The hosted rehearsal workflow reports native results through job dependencies. It cannot issue local acceptance or publish. PR jobs never pass artifacts to manual jobs. Use `bash scripts/distribution/updates` for a read-only dependency report.
 
 Exit 3 from a platform job means the scan rejected the result. Inspect findings.tsv, scan-proof.json, the full JSON reports and CycloneDX inventories. For local investigation only, run the other platform independently and pass both saved hashes to the same coordinator with diagnostic in place of assemble. A valid diagnostic run returns 3 and retains a signed candidate marked BLOCKED. The transport signature does not permit installation. Missing evidence, a failed command or a failed test stops the affected path. The signing containers use disposable keys without transparency logging. The trust directory holds public keys separately. Verify those independently.
 

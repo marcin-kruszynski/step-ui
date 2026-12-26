@@ -13,6 +13,26 @@ def docker(*args):
     return sp.check_output(['docker',*args],stderr=sp.DEVNULL,text=True,timeout=90).strip()
 
 
+def container_fields(run, cid, *fields):
+    """Project in Docker. A wizard container's Config.Env includes credentials."""
+    fmt='['+','.join('{{json '+field+'}}' for field in fields)+']'
+    values=json.loads(run('container','inspect','--format',fmt,cid))
+    require(isinstance(values,list) and len(values)==len(fields),'invalid container inspection')
+    return values
+
+
+def verify_container(run, cid, service, expected, selected, network, manifest=None):
+    fields=['.Image','.Config.Image','.HostConfig.PortBindings','.HostConfig.NetworkMode']
+    if manifest is not None:
+        fields.append('.ImageManifestDescriptor')
+    image,ref,ports,mode,*descriptor=container_fields(run,cid,*fields)
+    require(image==expected and ref==selected and ports in (None,{}) and mode==network,
+            'runtime identity '+service)
+    if manifest is not None:
+        require(isinstance(descriptor[0],dict) and manifest.items() <= descriptor[0].items(),
+                'runtime platform manifest '+service)
+
+
 def reserve(name):
     require(re.fullmatch(r's40[a-f0-9]{20}',name),'owner')
     for kind in ('container','network','volume'):
@@ -36,12 +56,13 @@ def sweep(name):
                 continue
             for obj in ids:
                 try:
-                    item,=json.loads(docker(kind,'inspect',obj))
-                    labels=item['Config']['Labels'] if kind=='container' else item['Labels']
-                    require(labels.get('s40.owner')==name,'owner changed')
                     if kind=='container':
-                        docker('rm','-fv',item['Id'])
+                        cid,owner=container_fields(docker,obj,'.Id','(index .Config.Labels "s40.owner")')
+                        require(cid==obj and owner==name,'owner changed')
+                        docker('rm','-fv',cid)
                     else:
+                        item,=json.loads(docker(kind,'inspect',obj))
+                        require(item['Labels'].get('s40.owner')==name,'owner changed')
                         docker(kind,'rm',obj)
                 except Exception:
                     failed=True

@@ -71,7 +71,7 @@ bash "$S/tools" "$HOME/bin"
 version=$(cat VERSION)
 [[ $version == "$(jq -r .version frontend/package.json)" ]]
 jq -e --arg v "$version" '.version==$v and .packages[""].version==$v' frontend/package-lock.json
-grep -Fq "Working version $version" README.md
+grep -Fq "Version $version" README.md
 python3 -IB "$S/policy.py"
 kit(){ python3 -B "$S/kit.py" "$@"; }
 gate(){ python3 -B "$S/gate.py" "$1"; }
@@ -80,6 +80,7 @@ hash(){ sha256sum "$1"|cut -d' ' -f1; }
 lab(){
   local path=$1 a=$2
   shift 2
+  kit lab-images "$@"
   local ca="smallstep/step-ca@$(jq -er --arg a "$a" '.[$a].manifest' scripts/issuer.json)"
   docker image inspect --platform "linux/$a" "$ca" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$ca"
   kit load "$path" "$a"
@@ -92,12 +93,13 @@ lab(){
 pack=$work/candidate
 trust=$work/trust
 container(){
-  local name
+  local name image=alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+  if [[ $1 == registry ]]; then image=python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7; fi
   name=$(python3 -c 'import secrets; print("s40"+secrets.token_hex(10))')
   PYTHONPATH=$S python3 -B -c 'import resources,sys; resources.reserve(sys.argv[1])' "$name"
   docker run -d --network none --log-driver none --label "s40.owner=$name" --user "$(id -u):$(id -g)" \
     -v "$HOME/bin:/tools:ro" -v "$PWD/$S/$1:/job:ro" -v "$pack:/work" -v "$trust:/trust" "${@:2}" \
-    --entrypoint sh alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e /job
+    --entrypoint sh "$image" /job
 }
 complete(){
   [[ $(timeout 180 docker wait "$1") == 0 ]]
@@ -110,6 +112,11 @@ final_test(){
   kit check "$pack/$a" "$a"
   gate "$pack/$a" || [[ $? == 3 && $mode == diagnostic ]]
   lab "$pack/$a" "$a" bundled-http bundled-https bundled-auto bundled-files external-http external-https external-auto external-files external-signed-files external-proxy external-ml external-wizard
+  if [[ $mode == native ]]; then
+    local official="smallstep/step-ca:0.31.0@$(jq -er .index scripts/issuer.json)"
+    docker image inspect --platform "linux/$a" "$official" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$official"
+    python3 -B "$S/online_lab.py" "$work" "$a"
+  fi
   echo "PASS $TREE $REV $RUN_ID $a $(hash "$pack/SHA256SUMS")" >"$work/$a.tested"
 }
 mode=$1
@@ -205,12 +212,19 @@ case $mode in
       cp -r "$work/$a"/{install,install-ca,fixture,*.json,findings.tsv,previous.tar} "$pack/$a/"
     done
     if [[ $mode == diagnostic ]]; then echo 'BLOCKED - local test only' >"$pack/BLOCKED"; fi
-    id=$(container registry -v "$work/amd64:/inputs/amd64:ro" -v "$work/arm64:/inputs/arm64:ro")
+    if [[ $mode == diagnostic ]]; then
+      PYTHONPATH=$S python3 -B -c 'from oci import *; import os,sys; p=Path(sys.argv[1]); export(p,p/"material/oci",os.environ["REV"],os.environ["TREE"],os.environ["RUN_ID"])' "$work"
+    else
+      python3 -B "$S/material.py" "$work"
+      safe "$work/material"
+    fi
+    id=$(container registry -v "$work/material/oci:/layout:ro" -v "$PWD/$S:/src/scripts/distribution:ro" -v "$PWD/VERSION:/src/VERSION:ro")
     deadline=$((SECONDS+300))
     until [[ -f $trust/ready ]]; do
       [[ $SECONDS -lt $deadline && $(docker inspect -f '{{.State.Running}}' "$id") == true ]]
       sleep 1
     done
+    cmp "$pack/ui.index" "$work/material/oci/index.json"
     kit index "$pack" all >"$pack/digests.txt"
     for a in amd64 arm64; do kit pull "$pack/$a" "$a"; done
     safe "$pack" "$trust/registry.log"

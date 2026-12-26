@@ -1,0 +1,72 @@
+#!/bin/bash
+# Cheap transport check, not an application test. Requires both cached Alpine platforms.
+set -euo pipefail
+if [[ ${1:-} != clean ]]; then
+  exec env -i HOME=/nonexistent PATH=/usr/local/bin:/usr/bin:/bin bash "$0" clean "${1:?private temp directory}" "${2:?verified tools cache}"
+fi
+umask 077
+export HOME
+HOME=$(mktemp -d "$2/registry.XXXXXXXX")
+export TMPDIR="$HOME" DOCKER_CONFIG="$HOME/.docker"
+case $(uname -m) in
+  x86_64) arch=x86_64 ;;
+  aarch64) arch=arm64 ;;
+  *) exit 1 ;;
+esac
+read -r pin url < <(grep "go-containerregistry_Linux_$arch.tar.gz" scripts/distribution/tools.lock)
+cp "$3/${url##*/}" "$HOME/tool.tar.gz"
+echo "${pin#*:}  $HOME/tool.tar.gz" | sha256sum --strict -c -
+tar xf "$HOME/tool.tar.gz" -C "$HOME" crane
+export PATH="$HOME:$PATH"
+cid=
+cleanup(){
+  if [[ -n $cid ]]; then docker rm -v "$cid" >/dev/null; fi
+  rm -rf "$HOME"
+}
+trap cleanup EXIT
+version=$(cat VERSION)
+source=https://github.com/marcin-kruszynski/step-ui
+base=alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+for arch in amd64 arm64; do
+  dir=$HOME/$arch
+  mkdir -p "$dir/src/bin" "$dir/src/lib"
+  cid=$(docker create --network none --pull never --platform "linux/$arch" "$base" true)
+  docker cp "$cid:/bin/busybox" "$dir/src/bin/"
+  docker cp "$cid:/lib/." "$dir/src/lib/"
+  docker rm -v "$cid" >/dev/null
+  cid=
+  printf 'FROM scratch\nCOPY bin/ /bin/\nCOPY lib/ /lib/\nCMD ["/bin/busybox","echo","S44 loopback"]\n' >"$dir/src/Dockerfile"
+  docker buildx build --network none --provenance=false --platform "linux/$arch" --metadata-file "$dir/ui.build.json" \
+    --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.source=$source" \
+    --label org.opencontainers.image.revision=smoke --label io.step-ui.run=smoke --label io.step-ui.tree=smoke \
+    --label "lab.id=${HOME##*/}" --output "type=docker,dest=$dir/ui.tar" "$dir/src"
+done
+PYTHONPATH=scripts/distribution python3 -B - <<'PY'
+from online_lab import *
+from resources import verify_container
+root=Path.home()
+index=oci.export(root,root/'oci','smoke','smoke','smoke')
+_,configs=oci.validate(index,lambda d,k:(root/'oci'/oci.blob(d)).read_bytes(),VERSION)
+for platform in oci.ARCHES:
+    with serve(root/'oci',index) as ref,pulled(root/platform,ref,platform,configs[platform],'smoke',index) as selected:
+        import tarfile
+        path = root/platform/'pulled.tar'
+        sp.run(['crane','pull','--platform','linux/'+platform,ref,path],check=True)
+        with tarfile.open(path) as tar:
+            row,=json.load(tar.extractfile('manifest.json'))
+            require(oci.sha(tar.extractfile(row['Config']).read())==configs[platform],'crane config')
+            entry = next(d for d in json.loads(index)['manifests'] if d['platform']['architecture']==platform)
+            manifest=json.loads((root/'oci'/oci.blob(entry['digest'])).read_bytes())
+            for name,desc in zip(row['Layers'],manifest['layers'],strict=True):
+                require(oci.sha(tar.extractfile(name).read())==desc['digest'],'crane layer')
+        cid=docker('create','--network','none','--pull','never','--platform','linux/'+platform,ref)
+        try:
+            require(selected==entry,'runtime platform manifest')
+            verify_container(docker,cid,'smoke',oci.sha(index),ref,'none',entry)
+            print('PASS platform manifest',platform,selected['digest'])
+            out=docker('start','-a',cid)
+            require(out=='S44 loopback','start failed')
+        finally:
+            docker('rm','-fv',cid)
+        print('PASS tiny container start',platform,configs[platform],ref)
+PY

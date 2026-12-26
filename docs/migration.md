@@ -2,7 +2,7 @@
 
 ## Before switching to one image
 
-Keep 3.x running until you have a verified backup and a migration plan. This development build does not provide a production 3.x migration. Test with separate copies and a disposable CA. The launchers stop on old services, live containers and retired variables. Inspect shell exports, .env, COMPOSE_FILE and site overrides. Direct Compose bypasses launcher checks.
+Keep 3.x running until you have a verified backup and a migration plan. First verify and pull the [online installer image](online.md) in a separate clean project. Test with separate copies and a disposable CA. The launchers stop on old services, live containers and retired variables. Inspect shell exports, .env, COMPOSE_FILE and site overrides. Direct Compose bypasses launcher checks.
 
 | Old | New |
 | --- | --- |

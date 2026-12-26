@@ -10,16 +10,37 @@ import resources
 import subprocess as sp
 import sys
 import tarfile
-from policy import require, refused
+from policy import require, refused, VERSION
+from installer import write_installer, save
 
 products=('ui','previous')
 arches=('amd64','arm64')
 run=os.environ['RUN_ID']
 tree=os.environ['TREE']
 rev=os.environ['REV']
-version=Path('VERSION').read_text().strip()
+version=VERSION
 versions={'ui':version}
 marker=b'S40_PRIVATE_'+run.encode()
+LAB_PYTHON='python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'
+LAB_GO='golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e'
+
+
+def prepare_helpers(scenarios):
+    """The loopback anchor and handshake client run on the engine's native platform."""
+    host = sp.check_output(['docker','version','--format','{{.Server.Arch}}'],text=True).strip()
+    require(host in arches,'unsupported lab host')
+    platform = 'linux/'+host
+    helpers = [LAB_PYTHON]
+    if any(mode.endswith('ml') for mode in scenarios):
+        helpers.append(LAB_GO)
+    for image in helpers:
+        inspect = ['docker','image','inspect','--platform',platform,'--format','{{.Os}}/{{.Architecture}}',image]
+        result = sp.run(inspect,capture_output=True,text=True)
+        if result.returncode:
+            sp.run(['docker','pull','--platform',platform,image],check=True)
+            result = sp.run(inspect,capture_output=True,text=True,check=True)
+        require(result.stdout.strip()==platform,'wrong lab helper platform')
+        print('Verified lab helper',platform,image)
 
 
 def sha(data):
@@ -31,10 +52,6 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def save(path,data):
-    path.write_text(json.dumps(data,sort_keys=True,indent=2)+'\n')
-
-
 def tag(p,a):
     return f's40-{run}-{p}:{a}'
 
@@ -44,53 +61,9 @@ def tag(p,a):
 # official Step CA image with the same isolation checks.
 INSTALLERS=(('install','ui',False),('fixture','previous',False),('install-ca','ui',True))
 
-BASE_FILES=('VERSION','example.env','setup.sh','setup.bat','docker-compose.yml',
-            'docker-compose.https.yml','docker-compose.provisioner.example.yml',
-            'scripts/preflight.py','scripts/switch-ui.py','scripts/configure.py',
-            'scripts/init-tls.sh','scripts/check-return.py','docs/START-PL.md','docs/distribution.md','docs/migration.md','docs/operations.md','docs/signing-operations.md')
-
-CA_FILES=('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json')
-
-
 def install(root,a,records):
     for folder,app,ca in INSTALLERS:
-        write_installer(root/folder,a,records,app,ca)
-
-
-def write_installer(dest,a,records,app,ca=False):
-    dest.mkdir()
-    files=BASE_FILES+(CA_FILES if ca else ())
-    for f in files:
-        dst=dest/f
-        dst.parent.mkdir(exist_ok=True)
-        s=Path(f).read_text()
-        if not ca:
-            s=s.replace("EXTERNAL_ONLY = False","EXTERNAL_ONLY = True")
-            if f=="example.env":
-                s="".join(line for line in s.splitlines(True) if "BUNDLED_CA_" not in line and "Bundled CA" not in line)
-                s=s.replace(" (unused with --with-ca)","")
-            if f in ("setup.sh","setup.bat"):
-                s=s.replace("[--with-ca] ","").replace("--with-ca) bundled=true ;;","--with-ca) echo 'Bundled issuer blocked.' >&2; exit 1 ;;")
-                s=s.replace('(set "bundled=1"& goto next)','(echo Bundled issuer blocked. 1>&2 & exit /b 1)')
-        for p,original in [(app,'step-ui:local')]:
-            s=s.replace(original,tag(p,a))
-        if f=='scripts/preflight.py':
-            mapping={}
-            mapping['ui']=[tag(app,a),records[app]['config']]
-            s=s.replace('PACKAGED = None','PACKAGED = '+repr(mapping))
-        dst.write_text(s)
-    save(dest/'images.json',dict(images=mapping,run=run,compat=dict(
-        arch=a,version=version,external=not ca,schema=400)))
-    pin=hashlib.sha256((dest/'images.json').read_bytes()).hexdigest()
-    script=dest/'scripts/preflight.py'
-    script.write_text(script.read_text().replace('PACKAGED_HASH = None','PACKAGED_HASH = '+repr(pin)))
-    # Authenticate every delivered Compose file, script and the data that
-    # identifies the expected image. The verifier itself is covered by the
-    # signed package inventory.
-    manifest={f:hashlib.sha256((dest/f).read_bytes()).hexdigest() for f in files if f!='scripts/preflight.py'}
-    save(dest/'files.json',dict(files=manifest,run=run,external=not ca))
-    pin2=hashlib.sha256((dest/'files.json').read_bytes()).hexdigest()
-    script.write_text(script.read_text().replace('FILES_HASH = None','FILES_HASH = '+repr(pin2)))
+        write_installer(root/folder,a,tag(app,a),records[app]["config"],ca,run)
 
 
 def inspect(root,p,a,pulled=False):
@@ -233,6 +206,9 @@ def images(root,a,load):
                     and image['Architecture']==a,'loaded '+ref)
             journal.write_text(image['Id'])
 if __name__=='__main__':
+    if sys.argv[1]=='lab-images':
+        prepare_helpers(sys.argv[2:])
+        sys.exit(0)
     mode,folder,a=sys.argv[1:]
     root=Path(folder)
     if mode in ('load','clean'):

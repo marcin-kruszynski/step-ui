@@ -64,7 +64,7 @@ Only that manual run on master transfers artifacts. The AMD64 and ARM64 jobs
 upload separate inputs. Stage checks both
 against the job digests, then passes the candidate and the public verification
 key to the two native jobs. Each transfer stays within one run and attempt,
-with one day of retention. Private signing keys stay on the signing runner.
+with one day of retention for intermediate TARs. TAR preserves hidden files and modes. The separate release artifact lasts seven days. It carries the original OCI bytes, provenance, scans and four verified online installers. Both native jobs check the same material digest and pull through a loopback registry. Only their joint success permits the final upload. The receipt job binds the service artifact ID, ZIP digest and TAR digest to this attempt. [Operator instructions](release.md). Private lab signing keys stay on the signing runner.
 There is no shared Actions cache, repository write, release or image publication.
 
 * Server runs Go 1.27 with CGO and SQLite, `go test -race -count=1 ./...`

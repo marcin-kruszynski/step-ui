@@ -2,7 +2,8 @@
 # Runs inside the Docker builder. Only the version and public Git refs are mounted.
 set -eu
 mkdir -p /build-info
-version=${APP_VERSION:-$(cat /source/VERSION)}
+version=$(cat /source/VERSION)
+test "${APP_VERSION:-$version}" = "$version"
 revision=${GIT_SHA:-}
 if [ -z "$revision" ] && [ -f /source/.git/HEAD ]; then
     head=$(cat /source/.git/HEAD)
