@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -496,14 +497,21 @@ func TestStartResumesRefusedSwitch(t *testing.T) {
 	// the one-time consent back, and nothing was signed.
 	killed, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	ca.interruptAfterRefusal("cli", cancel)
+	var interruptions atomic.Int32
+	ca.interruptAfterRefusal("cli", func() {
+		interruptions.Add(1)
+		cancel()
+	})
 	if _, err := Start(killed, dir, host, client, trust, store); err == nil || err.Error() == uncertain {
 		t.Fatalf("an interrupted refused switch did not stop the start: %v", err)
 	}
 	ca.disarm()
+	if got := interruptions.Load(); got != 1 {
+		t.Fatalf("the interruption ran %d times, want exactly 1", got)
+	}
 	requests, refusals, issued := ca.counts()
-	if issued != 0 || refusals != 1 {
-		t.Fatalf("after the interrupted refusal: %d requests, %d refusals, %d signatures", requests, refusals, issued)
+	if requests != 1 || refusals != 1 || issued != 0 {
+		t.Fatalf("after the interrupted refusal: %d requests, %d refusals, %d signatures, want 1/1/0", requests, refusals, issued)
 	}
 	if exists(t, leaf+".pending") || !exists(t, leaf+".denied") || !readyLink(dir) {
 		t.Fatal("the interruption left an unresolved reservation or a spent consent")
@@ -559,9 +567,16 @@ func TestUnknownSigningResultStopsWithoutRetry(t *testing.T) {
 	// definite refusal: the result stays unknown and the reservation stays.
 	killed, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	ca.interruptAfterRefusal("sign", cancel)
+	var interruptions atomic.Int32
+	ca.interruptAfterRefusal("sign", func() {
+		interruptions.Add(1)
+		cancel()
+	})
 	_, err := Start(killed, dir, host, client, trust, store)
 	ca.disarm()
+	if got := interruptions.Load(); got != 1 {
+		t.Fatalf("the interruption ran %d times, want exactly 1", got)
+	}
 	if !exists(t, leaf+".pending") {
 		t.Fatalf("the request that follows a definite refusal never reached the authority: %v", err)
 	}
@@ -569,8 +584,9 @@ func TestUnknownSigningResultStopsWithoutRetry(t *testing.T) {
 		t.Fatalf("an unknown signing result did not stop the start: %v", err)
 	}
 	beforeRequests, beforeRefusals, beforeIssued := ca.counts()
-	if beforeIssued != 0 {
-		t.Fatalf("an unknown signing result signed %d certificates", beforeIssued)
+	if beforeRequests != 2 || beforeRefusals != 1 || beforeIssued != 0 {
+		t.Fatalf("after the unknown result: %d requests, %d refusals, %d signatures, want 2/1/0",
+			beforeRequests, beforeRefusals, beforeIssued)
 	}
 
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
