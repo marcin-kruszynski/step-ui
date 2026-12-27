@@ -121,18 +121,23 @@ def login(password, version, variant="fresh", write=False, plain=False):
         sso = get('settings/sso')
         require(sso['enabled'] and sso['active'] and sso['admin_group']=='fixture-admin' and sso['client_secret']=='set' and
                 sso['redirect_url']==origin+'/api/auth/oidc/callback','OIDC callback or secret')
-        pref = get('settings/ca')
-        require(pref['default_dns_suffix']=='s45.invalid','preference changed')
-        if write:
+    suffix = 's45.invalid' if migrated else 's48.invalid'
+    pref = get('settings/ca')
+    if migrated:
+        require(pref['default_dns_suffix']==suffix,'preference changed')
+    if write:
+        if migrated:
             require(not pref['append_dns_suffix'],'not the original preference')
-            data = json.dumps(dict(default_dns_suffix='s45.invalid',append_dns_suffix=True)).encode()
-            req = http.Request(origin+'/api/settings/ca',data,{'Origin':origin,'Cookie':cookie,
-                               'Content-Type':'application/json'},method='PUT')
-            with client.open(req,timeout=30) as reply:
-                require(reply.status==200,'update preference')
-        require(get('settings/ca')['append_dns_suffix'] is True,'post-import write lost')
+        data = json.dumps(dict(default_dns_suffix=suffix,append_dns_suffix=True)).encode()
+        req = http.Request(origin+'/api/settings/ca',data,{'Origin':origin,'Cookie':cookie,
+                           'Content-Type':'application/json'},method='PUT')
+        with client.open(req,timeout=30) as reply:
+            require(reply.status==200,'update preference')
+    pref = get('settings/ca')
+    require(pref['default_dns_suffix']==suffix and pref['append_dns_suffix'] is True,'saved preference lost')
     print('PASS active API',os.environ['DOCKER_DEFAULT_PLATFORM'],variant,scheme,version,
-          'login, identity, role' + (', serial, audit, original + new setting, OIDC' if migrated else ''),flush=True)
+          'login, identity, role' + (', serial, audit, original + new setting, OIDC' if migrated else ', saved preference'),flush=True)
+    return user['admin']['id'],pref['root_fingerprint']
 
 
 def identity():
@@ -302,6 +307,22 @@ def rejected(*args, reason):
     require(proc.returncode and reason in proc.stderr+proc.stdout,'unexpected refusal')
 
 
+def missing_image(text,arch):
+    # A failed up may allocate volumes. Keep the README installation pristine.
+    project = 'missing'+secrets.token_hex(12)
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work)/'compose.yml'
+        path.write_text(text)
+        args = ('-p',project,'-f',str(path))
+        try:
+            rejected(*args,'pull','step-ui',reason=b'missing')
+            rejected(*args,'up','-d','--no-build','--pull','never','--no-deps','step-ui',reason=b':missing')
+            require(not compose(*args,'ps','-aq'),'unexpected start without image')
+            print('PASS missing image refused by up',arch,flush=True)
+        finally:
+            compose(*args,'down','-v')
+
+
 def lost_volumes(service):
     # Reuse a downloaded reference only after cold-pull checks. A different
     # project has empty volumes but an old installation witness on the host.
@@ -341,6 +362,23 @@ def refuse_downgrade(ref, service, mode):
     print('PASS HTTP auto rejected HTTPS evidence',service,mode,os.environ['DOCKER_DEFAULT_PLATFORM'],flush=True)
 
 
+def builds(importing):
+    return [('2','ui')] if importing else [('1','previous'),('2','ui')]
+
+
+def checked_start(reg, ref, index, log):
+    version = ref.rsplit(':',1)[1]
+    services = json.loads(compose('config','--format','json'))['services']
+    require(services['step-ui']['image']==ref and not any('build' in s for s in services.values()),
+            'unexpected Compose image')
+    require(not run('image','ls','-q',ref),'unexpected cached image')
+    require(oci.sha(reg.get(version,oci.INDEX))==index,'registry tag changed before startup')
+    # Count only requests made by Compose, never our own registry readback.
+    start = log.stat().st_size
+    compose('up','-d')
+    return start
+
+
 def external(project, source, candidate, arch, fp, plain=False):
     # A separate registry name keeps both pulls cold even on a shared daemon.
     saved = dict(os.environ)
@@ -376,19 +414,19 @@ def external(project, source, candidate, arch, fp, plain=False):
         existing = 'compose.existing.yml' if plain else 'compose.existing.https.yml'
         template = (ROOT/(existing if source else 'compose.external.yml')).read_text()
         with loopback(name) as (reg,base,log):
-            for number,product in [('1','previous'),('2','ui')]:
+            for number,product in builds(bool(source)):
                 version = trial(number)['image'].split(':')[-1]
                 ref = base+':'+version
                 index,entries = graph(reg,candidate,product,version)
                 require(not run('image','ls','-q',ref),'occupied external image')
                 refs[ref] = index
                 text = template.replace('localhost/step-ui:'+VERSION,ref)
-                if number=='2':
+                if number=='2' and not source:
                     require(text==previous.replace(PREVIOUS,VERSION),'external update drift')
                 previous = text
                 Path('compose.yml').write_text(text)
                 require(set(compose('config','--images').splitlines())=={ref},'unexpected issuer image')
-                if source and not plain and number=='1':
+                if source and not plain:
                     # Historical proxy-certs recorded files mode before Caddy started.
                     legacy = dict(services=dict(init=dict(image=helper,network_mode='none',
                         volumes=['proxy-certs:/managed'],user='0',entrypoint=['sh','-ec',
@@ -397,22 +435,21 @@ def external(project, source, candidate, arch, fp, plain=False):
                     compose('-f','legacy.json','run','--rm','--pull','never','init')
                 if plain:
                     check_http_model('init-state')
-                start = log.stat().st_size
-                compose('up','-d')
+                start = checked_start(reg,ref,index,log)
                 cid = ready()
                 endpoint = '/v2/'+name+'/manifests/'+version
                 traffic = log.read_text()[start:]
                 require(any(method+endpoint in traffic for method in ('GET ','HEAD ')),'external registry request')
                 expected = entries[arch]['digest']
                 manifest(cid,ref,expected)
-                if number=='1':
+                if source or number=='1':
                     if not source:
                         create_admin(password)
-                    login(password,version,variant,write=bool(source),plain=plain)
+                    account = login(password,version,variant,write=True,plain=plain)
                     compose('restart','--no-deps','step-ui')
                     cid = ready()
                     manifest(cid,ref,expected)
-                login(password,version,variant,plain=plain)
+                require(login(password,version,variant,plain=plain)==account,'external account or CA changed')
                 if source:
                     run('exec',cid,'sh','-ec',
                         'cd /app/state/current/store; cmp /app/data/certs.db backup/certs.db; '
@@ -549,8 +586,7 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
         try:
             if source:
                 old_fp = old_pair(source,project,password,plain)
-            builds = [('2','ui')] if clean else [('1','previous'),('2','ui')]
-            for number,product in builds:
+            for number,product in builds(clean or bool(source)):
                 release = trial(number)
                 require(release['assets']==[],'attachments')
                 version = release['image'].split(':')[-1]
@@ -563,7 +599,7 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                     template = 'compose.bundled-existing.yml' if plain else 'compose.bundled-existing.https.yml'
                     text = (ROOT/template).read_text().replace(
                         'localhost/step-ui:'+VERSION,ref)
-                if number=='2' and not clean:
+                if number=='2' and not (clean or source):
                     require(text==previous.replace(PREVIOUS,VERSION),'more than version changed')
                 previous = text
                 Path('compose.yml').write_text(text)
@@ -572,11 +608,8 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                 if clean:
                     require(text==(ROOT/'compose.yml').read_text().replace('localhost/step-ui',base),
                             'README Compose drift')
-                    Path('compose.yml').write_text(text.replace(ref,base+':missing'))
-                    rejected('pull','step-ui',reason=b'missing')
-                    Path('compose.yml').write_text(text)
-                start = log.stat().st_size
-                compose('up','-d')
+                    missing_image(text.replace(ref,base+':missing'),arch)
+                start = checked_start(reg,ref,index,log)
                 cid = ready()
                 init = compose('ps','-aq','init-ca')
                 require(run('inspect','--format','{{.State.Status}} {{.State.ExitCode}}',init)=='exited 0'
@@ -590,17 +623,18 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                 if source:
                     verify_import(cid,plain)
                     require(identity()[2]==old_fp,'replaced old root')
-                if number=='1' or clean:
+                if number=='1' or clean or source:
                     if not source:
                         create_admin(password)
-                    login(password,version,'bundled' if source else 'fresh',write=bool(source),plain=plain)
+                    account = login(password,version,'bundled' if source else 'fresh',write=True,plain=plain)
                     original = identity()
                     compose('restart','--no-deps','step-ui')
                     cid = ready()
                     manifest(cid,ref,expected)
                     if source:
                         verify_import(cid,plain)
-                login(password,version,'bundled' if source else 'fresh',plain=plain)
+                require(login(password,version,'bundled' if source else 'fresh',plain=plain)==account,
+                        'bundled account or CA changed')
                 require(original==identity(),'issuer, key or process changed')
                 print('PASS Compose pull','bundled' if source else 'fresh','https' if source and not plain else 'http',endpoint,index,arch,expected,'login, same CA and key, zero attachments',flush=True)
             if clean:

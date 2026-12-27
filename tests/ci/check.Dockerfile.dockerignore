@@ -34,6 +34,8 @@
 !tests/ci/server
 !scripts/distribution/installer.py
 !scripts/distribution/oci.py
+!scripts/distribution/compose_trial.py
+!scripts/distribution/online_lab.py
 !scripts/distribution/release.py
 !scripts/distribution/service.py
 !scripts/distribution/material.py

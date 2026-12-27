@@ -122,9 +122,10 @@ exit /b %errorlevel%
 :legacy_default
 if not exist compose.yml exit /b 0
 if defined COMPOSE_FILE exit /b 0
-py -3 -IB scripts/preflight.py legacy-default
-if "%errorlevel%"=="10" (set "files=-f docker-compose.yml"& exit /b 0)
-if errorlevel 1 exit /b 1
+set "selection="
+for /f "delims=" %%f in ('py -3 -IB scripts/preflight.py legacy-default') do set "selection=%%f"
+if not defined selection exit /b 1
+if not "%selection%"=="saved" set "files=%selection%"
 exit /b 0
 
 :preflight

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +48,53 @@ class ComposeTests(unittest.TestCase):
         self.assertFalse(any('build' in item for item in default.values()))
         self.assertEqual(default['step-ui']['image'],'localhost/step-ui:4.0.1-dev')
         self.assertEqual(config('bash','setup.sh','--'),config('docker','compose','-f','docker-compose.yml'))
+
+    def test_legacy_overrides_and_explicit_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'scripts').mkdir()
+            for name in ('setup.sh','scripts/preflight.py','docker-compose.yml','compose.external.yml'):
+                shutil.copyfile(ROOT/name,root/name)
+            env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],COMPOSE_PROJECT_NAME='fixture',
+                     CA_URL='https://issuer.invalid:9000',CA_ROOT_FINGERPRINT='1'*64,PROVISIONER_NAME='test')
+            def model(*args, launcher=False):
+                cmd=['bash','setup.sh','--'] if launcher else ['docker','compose']
+                return json.loads(subprocess.check_output([*cmd,*args,'config','--format','json'],
+                                  cwd=root,env=env,stderr=subprocess.PIPE))
+            names=('compose.override.yml','compose.override.yaml','docker-compose.override.yml',
+                   'docker-compose.override.yaml')
+            for n,name in enumerate(names):
+                (root/name).write_text('services:\n  step-ui:\n    extra_hosts: ["issuer.invalid:192.0.2.'+
+                                       str(n+1)+'"]\n    volumes: ["./vault:/app/data"]\n')
+            for name in names:
+                expected=model()
+                shutil.copyfile(ROOT/'compose.yml',root/'compose.yml')
+                self.assertEqual(expected,model(launcher=True))
+                self.assertEqual(expected,model('-f','docker-compose.yml','-f',name))
+                # Exercise the selection used by switch-ui before it appends its stdin overlay.
+                probe = '''import os,sys
+sys.path.insert(0,'scripts')
+import preflight
+files = preflight.legacy_default()
+os.environ.update(COMPOSE_PATH_SEPARATOR='|',COMPOSE_FILE='|'.join(files))
+os.execvp('docker',['docker','compose','config','--format','json'])
+'''
+                switched = subprocess.check_output([sys.executable,'-IB','-c',probe],cwd=root,env=env)
+                self.assertEqual(expected,json.loads(switched))
+                (root/'compose.yml').unlink()
+                (root/name).unlink()
+            shutil.copyfile(ROOT/'compose.yml',root/'compose.yml')
+            (root/names[0]).write_text('services: {step-ui: {environment: {EXTRA: wrong}}}')
+            (root/'site.yml').write_text('services: {step-ui: {environment: {SITE: test}}}')
+            for args in (('-f','compose.external.yml'),('--file','compose.external.yml'),
+                         ('-f','compose.external.yml','-f','site.yml')):
+                self.assertEqual(model(*args),model(*args,launcher=True))
+            saved='COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=compose.external.yml|site.yml\n'
+            (root/'.env').write_text(saved)
+            self.assertEqual(model(),model(launcher=True))
+            self.assertEqual((root/'.env').read_text(),saved)
+            env['COMPOSE_FILE']='docker-compose.yml'
+            self.assertEqual(model(),model(launcher=True))
 
     def test_standalone_transition(self):
         for kind in ("existing", "bundled-existing"):

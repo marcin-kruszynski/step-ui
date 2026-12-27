@@ -114,7 +114,13 @@ preserves their volumes. Rerun `configure` to change the saved default.
 
 **Archived launcher files only.**
 
-Prefer the launchers to protect the inventory selection across restarts. Direct Compose omits that check. After a guided start, Compose reads the saved file selection from `.env`. To start manually, use `docker compose -f docker-compose.yml up -d --no-build --pull never --wait --wait-timeout 120` for an external CA over HTTP. For other modes, put `-f docker-compose.yml` after `docker compose`, followed by `-f docker-compose.https.yml` for HTTPS and/or `-f docker-compose.ca.yml` for the bundled CA. Use the same files for subsequent actions. For example, to start a local bundled CA and create the first administrator:
+### Legacy file selection
+
+The checkout defaults to the new `compose.yml`. For an existing launcher project use `setup.sh` or `setup.bat`. Without explicit files, the original base is `docker-compose.yml`. The first existing override wins in this order on Compose 5.8.1: `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, `docker-compose.override.yaml`. The wizard records the selection. The verified UI switch retains the project files and mounts.
+
+An explicit file list in the shell or `.env` takes precedence over automatic discovery. With `-f`, repeat every required file in its original order, including any override. For example, check `./setup.sh -- -f docker-compose.yml -f docker-compose.override.yml config` privately before starting. Check the CA address, host mapping and data mounts. Never share the rendered configuration.
+
+Prefer the launchers to protect the inventory selection across restarts. Direct Compose omits that check. After a guided start, Compose reads the saved file selection from `.env`. To start manually, use `docker compose -f docker-compose.yml up -d --no-build --pull never --wait --wait-timeout 120` for an external CA over HTTP without overrides. For other modes, put `-f docker-compose.yml` after `docker compose`, followed by `-f docker-compose.https.yml` for HTTPS and/or `-f docker-compose.ca.yml` for the bundled CA. Use the same files for subsequent actions. For example, to start a local bundled CA and create the first administrator:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --no-build --pull never --wait --wait-timeout 120
@@ -232,7 +238,7 @@ services:
       - "${STEP_CA_HOST:?Set the CA hostname}:${STEP_CA_IP:?Set the CA address}"
 ```
 
-The default local Compose command loads this override automatically. To save it
+For a legacy HTTP project without a saved file list, the launcher loads this override if no higher-priority override exists. To save it
 with a guided HTTPS configuration, use
 `./setup.sh --https --override docker-compose.override.yml configure`.
 

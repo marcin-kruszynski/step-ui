@@ -30,13 +30,13 @@ retire_deselected_services() {
 # Keep saved selections. With both files present the launcher still uses its legacy base.
 legacy_default() {
     [[ -f compose.yml && -z ${COMPOSE_FILE:-} ]] || return 0
-    local result=0
-    python3 -IB scripts/preflight.py legacy-default || result=$?
-    case $result in
-        0) ;;
-        10) compose+=(-f docker-compose.yml) ;;
-        *) exit "$result" ;;
-    esac
+    local selection
+    local -a options
+    selection=$(python3 -IB scripts/preflight.py legacy-default "$@")
+    if [[ "$selection" != saved ]]; then
+        read -r -a options <<< "$selection"
+        compose+=("${options[@]}")
+    fi
 }
 
 preflight() {
@@ -149,26 +149,31 @@ elif $bundled || $https; then
     if $https; then compose+=(-f docker-compose.https.yml); fi
     if $bundled; then compose+=(-f docker-compose.ca.yml); fi
     if [[ -n "$override" ]]; then compose+=(-f "$override"); fi
-else
+elif ! $raw; then
     legacy_default
 fi
 # Keep diagnostic access without a second path to start or replace services.
 if $raw; then
     [[ -z "$action" && "$no_build" == false ]] || { usage >&2; exit 2; }
     raw_files=()
+    explicit=false
     while (($# >= 2)); do
         case "$1" in
             -f|--file|-p|--project-name|--env-file|--profile|--project-directory)
+                if [[ $1 == -f || $1 == --file ]]; then explicit=true; fi
                 raw_files+=("$1" "$2")
                 shift 2 ;;
             *) break ;;
         esac
     done
-    compose+=("${raw_files[@]}")
     case "${1:-}" in
         config|version|logs|ps|images|top) ;;
         *) echo "Only Compose diagnostics are allowed after --. Use doctor before up." >&2; exit 2 ;;
     esac
+    if ! $explicit && ! $https && ! $bundled && [[ -z "$override" ]]; then
+        legacy_default "${raw_files[@]}"
+    fi
+    compose+=("${raw_files[@]}")
     exec "${compose[@]}" "$@"
 fi
 action=${action:-up}

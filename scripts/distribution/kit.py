@@ -63,7 +63,13 @@ INSTALLERS=(('install','ui',False),('fixture','previous',False),('install-ca','u
 
 def install(root,a,records):
     for folder,app,ca in INSTALLERS:
-        write_installer(root/folder,a,tag(app,a),records[app]["config"],ca,run)
+        write_installer(root/folder,a,tag(app,a),records[app]["config"],ca,run,
+                        previous=app=='previous',local_pair=not ca)
+
+
+def compiled_footer(chunk, compiled, expected):
+    return (b'"footer"' in chunk and json.dumps(compiled).encode() in chunk
+            and b' Build '+expected+b'`' in chunk)
 
 
 def inspect(root,p,a,pulled=False):
@@ -108,7 +114,7 @@ def inspect(root,p,a,pulled=False):
                     if f.isfile() and f.name.startswith('app/web/') and f.name.endswith('.js'):
                         chunk=layer.extractfile(f).read()
                         expected=(tree+('-previous' if p=='previous' else '')).encode()
-                        if b'"footer"' in chunk and json.dumps(compiled).encode() in chunk and b'"'+expected+b'"' in chunk:
+                        if compiled_footer(chunk,compiled,expected):
                             footer=True
                     if f.isfile() and f.name in ('runtime.packages','runtime.files'):
                         meta[f.name]=layer.extractfile(f).read().decode()

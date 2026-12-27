@@ -1,6 +1,7 @@
 """Check the platform handoff inventory against the installers the kit delivers."""
 
 import hashlib
+import runpy
 import json
 import os
 import re
@@ -46,6 +47,44 @@ def refused(call, reason):
             raise SystemExit("unexpected refusal " + str(error))
         return
     raise SystemExit("accepted " + reason)
+
+
+def versions(root):
+    kit, _ = package(root)
+    from compose_trial import builds, checked_start
+    old, new = '4.0.1-0', '4.0.1-dev'
+    for version,tree in [(old,b'abc-previous'),(new,b'abc')]:
+        chunk = b'let a="'+version.encode()+b'";jsxs("footer",{children:["Step UI",a&&` ${a} Build '+tree+b'`]})'
+        assert kit.compiled_footer(chunk,version,tree)
+        assert not kit.compiled_footer(chunk,version,tree+b'-other')
+        assert not kit.compiled_footer(chunk,old if version==new else new,tree)
+        if version==old:
+            assert not kit.compiled_footer(chunk,version,b'abc')
+    assert builds(True)==[('2','ui')]
+    assert builds(False)==[('1','previous'),('2','ui')]
+    reg = Mock()
+    reg.get.return_value=b'wrong index'
+    with patch('compose_trial.run',return_value=''), patch('compose_trial.compose') as compose:
+        compose.return_value=json.dumps({'services':{'step-ui':{'image':'lab:'+new}}})
+        refused(lambda: checked_start(reg,'lab:'+new,'sha256:'+'1'*64,None),'registry tag changed before startup')
+        compose.assert_called_once_with('config','--format','json')
+    maps = {}
+    for folder,product,_ in kit.INSTALLERS:
+        version = old if product=='previous' else new
+        mapping = json.loads((root/folder/'images.json').read_text())
+        assert (root/folder/'VERSION').read_text().strip()==mapping['compat']['version']==version
+        maps[folder]=mapping
+    a,b=maps['fixture'],maps['install']
+    ordinary=runpy.run_path(str(ROOT/'scripts/switch-ui.py'))['compatible']
+    assert ordinary(a,a) and not ordinary(a,b) and not ordinary(b,a)
+    for folder in ('fixture','install'):
+        check=runpy.run_path(str(root/folder/'scripts/switch-ui.py'))['compatible']
+        assert check(a,b) and check(b,a) and check(a,a) and check(b,b)
+        assert not check(a,maps['install-ca'])
+        for key,value in [('arch','arm64'),('schema',399),('external',False),('other',1),
+                          ('version',old),('version','4.0.1-dev.0'),('version','4.0.0')]:
+            bad=dict(b,compat={**b['compat'],key:value})
+            assert not check(a,bad), key
 
 
 def accepted(root):
@@ -242,7 +281,7 @@ def escrow(root):
                 raise SystemExit(name + " repeats the unsafe removal order")
 
 
-SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record,
+SCENARIOS = dict(versions=versions, accepted=accepted, unknown=unknown, missing=missing, record=record,
                  references=references, tampered=tampered, escrow=escrow)
 
 
@@ -360,6 +399,9 @@ esac
                                 cwd=ROOT, env=dict(os.environ, **ENV), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS " + scenario, result.stdout)
+
+    def test_compiled_versions_and_local_switch(self):
+        self.check('versions')
 
     def test_delivered_installers_pass_the_inventory(self):
         self.check("accepted")

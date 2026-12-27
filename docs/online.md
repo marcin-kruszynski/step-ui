@@ -11,7 +11,7 @@ STEP_UI_IMAGE=localhost/step-ui:4.0.1-dev scripts/build.sh &&
 docker image inspect localhost/step-ui:4.0.1-dev --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-Expect `4.0.1-dev` and the output of `git rev-parse HEAD`. Stop on any mismatch. For a previous launcher project keep its original file selection, including `-f docker-compose.yml` for the base file. Never copy a new default over an existing installation.
+Expect `4.0.1-dev` and the output of `git rev-parse HEAD`. Stop on any mismatch. A tag is a mutable name. Compose can use a cached image and does not check the application version, revision or signed index. Compare the image identity with the trusted build before each start or update. For a previous launcher project keep its original base and [all overlays in order](deployment.md#legacy-file-selection). Never copy a new default over an existing installation.
 
 ## New installation with Step CA
 

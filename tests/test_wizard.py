@@ -36,6 +36,17 @@ class WizardTests(unittest.TestCase):
             saved = wizard.configure(self.root, opts)
         return saved, output.getvalue()
 
+    def test_implicit_override_and_saved_order(self):
+        (self.root/'compose.yml').touch()
+        (self.root/'docker-compose.override.yml').touch()
+        answers = ['n','n','n','3005','https://ca.example:9000','ab'*32,'test-ui','']
+        self.assertTrue(self.run_wizard(answers,['example','example'])[0])
+        self.assertIn('COMPOSE_FILE=docker-compose.yml|docker-compose.override.yml',self.path.read_text())
+        self.path.write_text('COMPOSE_FILE=docker-compose.yml:private.yml:second.yml\n')
+        self.assertTrue(self.run_wizard(answers,['example','example'])[0])
+        self.assertIn('COMPOSE_FILE=docker-compose.yml:private.yml:second.yml',self.path.read_text())
+        self.assertNotIn('docker-compose.override.yml',self.path.read_text())
+
     def test_new_requires_explicit_consent(self):
         ok, text = self.run_wizard([""],new=True)
         self.assertFalse(ok)

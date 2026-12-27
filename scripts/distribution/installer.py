@@ -2,7 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
-from policy import VERSION
+from policy import VERSION, PREVIOUS, upgrade
 
 
 def save(path,data):
@@ -47,7 +47,8 @@ For a **3.3.0 rehearsal**, keep the original Compose files and file selection in
     return guide+'\n'+''.join(f'- [{name}](../{name}.md)\n' for name in BUNDLED_EXAMPLES)
 
 
-def write_installer(dest,a,ref,config,ca,run):
+def write_installer(dest,a,ref,config,ca,run,*,previous=False,local_pair=False):
+    version = upgrade(PREVIOUS,VERSION) if previous else VERSION
     dest.mkdir()
     files=BASE_FILES+(CA_FILES if ca else ())
     delivered=[]
@@ -58,6 +59,10 @@ def write_installer(dest,a,ref,config,ca,run):
         dst=dest/name
         dst.parent.mkdir(exist_ok=True)
         s=Path(f).read_text()
+        if f=='VERSION':
+            s=version+'\n'
+        if local_pair and f=='scripts/switch-ui.py':
+            s=s.replace('LOCAL_PAIR = None','LOCAL_PAIR = '+repr((PREVIOUS,VERSION)))
         if not ca:
             if reference:
                 s=f'# {f} — reference only\n\n```yaml\n{s}```\n'
@@ -79,7 +84,7 @@ def write_installer(dest,a,ref,config,ca,run):
         if f == "setup.sh":
             dst.chmod(0o755)
     save(dest/'images.json',dict(images=mapping,run=run,compat=dict(
-        arch=a,version=VERSION,external=not ca,schema=400)))
+        arch=a,version=version,external=not ca,schema=400)))
     pin=hashlib.sha256((dest/'images.json').read_bytes()).hexdigest()
     script=dest/'scripts/preflight.py'
     script.write_text(script.read_text().replace('PACKAGED_HASH = None','PACKAGED_HASH = '+repr(pin)))
