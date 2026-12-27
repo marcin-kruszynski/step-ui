@@ -106,8 +106,11 @@ def login(password, version, variant="fresh", write=False, plain=False):
     require((info['version'],info['commit'])==(version,os.environ['REV']),'running API version')
     if variant in ('fresh','fresh-external'):
         build = os.environ['TREE']+('-previous' if version==PREVIOUS else '')
-        sp.run(['node',ROOT/'tests/ci/compose-footer.cjs',origin,version,build],
-               input=password.encode(),check=True,timeout=90,stderr=sp.DEVNULL)
+        # Chromium's profile socket must fit the Unix-domain path limit even with a long lab HOME.
+        with tempfile.TemporaryDirectory(dir='/tmp',prefix='ui-') as tmp:
+            sp.run(['node',ROOT/'tests/ci/compose-footer.cjs',origin,version,build],
+                   env=dict(os.environ,TMPDIR=tmp),input=password.encode(),
+                   check=True,timeout=90,stderr=sp.DEVNULL)
     user = get('auth/me')
     require(user['authenticated'] and user['username']=='operator' and
             user['role']=='admin' and user['auth_source']=='local','identity or role changed')
