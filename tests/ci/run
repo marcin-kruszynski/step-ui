@@ -141,6 +141,11 @@ for task in $jobs; do
       ;;
     browser|dev|compare|transition|baseline)
       bash tests/ci/check browser >/dev/null 2>&1
+      if [[ $task == browser && ${6:-} == compose-browser ]]; then
+        # Reuse the pinned browser client for the local Compose checks after CI cleanup.
+        (set -C; docker run --rm --pull never --network none --log-driver none \
+          --label "s37.owner=$owner" "$project-browser" cat /pw.tgz > "$base/pw.tgz")
+      fi
       version=current
       if [[ $task != browser && $task != dev ]]; then
         version=3.3.0

@@ -9,7 +9,7 @@ def save(path,data):
     path.write_text(json.dumps(data,sort_keys=True,indent=2)+'\n')
 
 
-BUNDLED_EXAMPLES=('compose.trial.yml','compose.bundled-existing.yml','compose.bundled-existing.https.yml')
+BUNDLED_EXAMPLES=('compose.yml','compose.bundled-existing.yml','compose.bundled-existing.https.yml')
 
 BASE_FILES=BUNDLED_EXAMPLES+('compose.external.yml','compose.existing.yml','compose.existing.https.yml',
             'VERSION','example.env','setup.sh','setup.bat','docker-compose.yml',
@@ -25,7 +25,7 @@ CA_FILES=('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json
 def external_guide():
     guide="""# Step UI preview with an external CA
 
-Use disposable data and a test CA only. This branch has no public UI image. Build it locally for the standalone examples on Linux AMD64 or ARM64 with Docker Engine 29, the containerd image store and Compose 5.8.1. From the matching Git checkout (separate from this kit), run `STEP_UI_IMAGE=localhost/step-ui:0.0.0-trial.1 scripts/build.sh` with Bash and Buildx. The panel version comes from the checkout’s `VERSION` file, independent of the trial tag. Keep the authenticated kit intact.
+Use disposable data and a test CA only. Keep the authenticated kit intact. For standalone examples, follow **Prepare the local image** in docs/online.md in the matching source checkout. Use the same Docker engine and verify the image version and commit before starting.
 
 ## I already have a CA
 

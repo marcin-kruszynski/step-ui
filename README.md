@@ -6,20 +6,13 @@ Issue TLS certificates for your homelab, track expiry and renew them in one web 
 
 ## Quick start with Step CA
 
-**Isolated preview only.** Version 4.0.0 was withdrawn. This branch has no public UI image, so build it locally. Use a disposable Linux AMD64 or ARM64 host with Git, Bash, Docker Engine 29 (containerd image store), Buildx, Compose 5.8.1 and network access.
+**Version 4.0.1-dev is local only.** Use disposable data and a test CA. [Prepare the local image](docs/online.md#prepare-the-local-image) on your Docker host. Copy [compose.yml](compose.yml) into a new private directory with a unique project name. Open a terminal there and run
 
-Start at the root of this branch’s Git checkout in a clean shell. The build tags the image for [this Compose file](compose.trial.yml). No private registry is needed. Use an unused project name (`step-ui-preview` below).
-
-```bash
-STEP_UI_IMAGE=localhost/step-ui:0.0.0-trial.1 scripts/build.sh &&
-mkdir -m 700 "$HOME/step-ui-preview" &&
-cp compose.trial.yml "$HOME/step-ui-preview/compose.yml" &&
-cd "$HOME/step-ui-preview" &&
-docker compose up -d &&
-docker compose ps -a
+```sh
+docker compose up -d
 ```
 
-Stay in the new directory. Compose selects a different file in the checkout. Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to show **healthy**. Create your administrator in a private interactive terminal.
+Check `docker compose ps -a`. Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to show **healthy**. Create your administrator in a private interactive terminal.
 
 ```bash
 docker compose exec step-ui ./main admin create

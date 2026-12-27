@@ -1,4 +1,4 @@
-x-ui: &ui localhost/step-ui:0.0.0-trial.1
+x-ui: &ui localhost/step-ui:4.0.1-dev
 services:
   init-state:
     image: *ui

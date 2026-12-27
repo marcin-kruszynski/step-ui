@@ -23,6 +23,7 @@ def build_proof(root,p,a,record):
     args=prov['invocation']['parameters']['args']
     target=result['containerimage.descriptor']['platform']
     require(target['architecture']==a and target['os']=='linux' and
+            args['build-arg:APP_VERSION']==record['footer'] and
             args['build-arg:SOURCE_TREE']==record['tree'] and
             args['build-arg:GIT_SHA']==record['revision'] and args['label:io.step-ui.run']==record['run'],p+' build arguments')
     recipe=Path('Dockerfile')

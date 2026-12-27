@@ -34,6 +34,20 @@ def render(*overlays, via_setup=False, **settings):
 
 
 class ComposeTests(unittest.TestCase):
+    def test_default_and_legacy_selection(self):
+        def config(*cmd):
+            return json.loads(subprocess.check_output([*cmd,'config','--format','json'],
+                              cwd=ROOT,env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],
+                              COMPOSE_PROJECT_NAME='isolated-config')))['services']
+        default = config('docker','compose')
+        self.assertEqual(set(default),{'init-ca','step-ca','step-ui'})
+        pin = json.loads((ROOT/'scripts/issuer.json').read_text())['index']
+        for service in ('init-ca','step-ca'):
+            self.assertEqual(default[service]['image'],'smallstep/step-ca:0.31.0@'+pin)
+        self.assertFalse(any('build' in item for item in default.values()))
+        self.assertEqual(default['step-ui']['image'],'localhost/step-ui:4.0.1-dev')
+        self.assertEqual(config('bash','setup.sh','--'),config('docker','compose','-f','docker-compose.yml'))
+
     def test_standalone_transition(self):
         for kind in ("existing", "bundled-existing"):
             for mode in ("files", "auto", "step-ca"):

@@ -19,7 +19,7 @@ env -i HOME="$lab/home" TMPDIR="$lab/tmp" PATH=/usr/local/bin:/usr/bin:/bin \
 bash tests/ci/registry-smoke "$lab/tmp" "$lab/tools"
 ```
 
-The CLI tests use a pseudo-terminal for decisions, a separate pipe for a synthetic credential and anonymous pipes for simulated service responses. They replace only the checkout and transport. They exercise account changes, rejected grants, failed readbacks, lost replies and recovery without network access. The separate registry smoke test checks byte preservation, setup pull and execution on AMD64 and ARM64. It does not test the Step UI application.
+The CLI tests use a pseudo-terminal for decisions, a separate pipe for a synthetic credential and anonymous pipes for simulated service responses. The archived simulations use a synthetic historical version and replace the publication gate, checkout and transport inside the tests. Separate tests exercise the live refusal gate. They exercise account changes, rejected grants, failed readbacks, lost replies and recovery without network access. The separate registry smoke test checks byte preservation, setup pull and execution on AMD64 and ARM64. It does not test the Step UI application.
 
 After review, use the [full rehearsal](distribution.md) on the final clean commit. With the five historical commits present but no Git tags, use the following local-only variant. Keep enough disk space for both architectures, scan reports, registry, TARs and temporary exports.
 
@@ -27,6 +27,7 @@ After review, use the [full rehearsal](distribution.md) on the final clean commi
 set -euo pipefail
 work=$(mktemp -d "$lab/tmp/full.XXXXXXXX")
 cp -R "$lab/tools" "$work/tools"
+bash tests/ci/s45-prepare "$work"
 run=$(openssl rand -hex 12)
 bash scripts/distribution/run amd64 "$work" "$run"
 amd=$(cat "$work/amd64.digest")

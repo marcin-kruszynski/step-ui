@@ -15,6 +15,8 @@ import tarfile
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
+from contextlib import ExitStack
 from urllib.parse import urlsplit, parse_qs
 import zipfile
 
@@ -24,7 +26,9 @@ import material
 import oci
 import release
 import service
-from policy import VERSION, SOURCE, tags
+import policy
+from policy import SOURCE, tags
+VERSION = "4.0.0"  # archived operator fixture only
 from oci import encode,sha,descriptor,blob
 from service import PROJECT,REPO,USER,UID
 
@@ -41,11 +45,11 @@ REPOSITORY = dict(id=45,owner=WHO,full_name=REPO,default_branch='master',permiss
                   archived=False,private=False)
 
 
-def fixture(root):
+def fixture(root, version=VERSION):
     for arch in oci.ARCHES:
         folder = root/arch
         folder.mkdir()
-        labels = {'org.opencontainers.image.source':SOURCE,'org.opencontainers.image.version':VERSION,
+        labels = {'org.opencontainers.image.source':SOURCE,'org.opencontainers.image.version':version,
                   'org.opencontainers.image.revision':REV,'io.step-ui.tree':TREE,'io.step-ui.run':RUN}
         layer = b'lab-layer'
         config = encode(dict(os='linux',architecture=arch,config=dict(Labels=labels),rootfs=dict(diff_ids=[sha(layer)])))
@@ -64,7 +68,7 @@ def fixture(root):
             (folder/name).write_bytes(encode(value))
         save('ui.build.json',{'containerimage.digest':sha(manifest)})
         ident = dict(revision=REV,tree=TREE,run=RUN,arch=arch)
-        save('ui.provenance.json',dict(ident,product='ui',config=sha(config),footer=VERSION,
+        save('ui.provenance.json',dict(ident,product='ui',config=sha(config),footer=version,
              manifest=sha(manifest),build=material.digest(folder/'ui.build.json')))
         save('ui.cdx.json',dict(metadata=dict(component=dict(properties=[
              dict(name='aquasecurity:trivy:ImageID',value=sha(config))]))))
@@ -245,6 +249,62 @@ class Fake:
                 for i,(k,v) in enumerate(self.assets.items(),1)]
 
 
+def archived_operator():
+    # Keep historical operator coverage behind test-only pipe doubles.
+    stack = ExitStack()
+    for module in (release, service, material, oci):
+        stack.enter_context(patch.object(module, 'VERSION', VERSION))
+    for module in (service,release):
+        stack.enter_context(patch.object(module, 'publication', policy.stable))
+    stack.enter_context(patch.object(release,'TAG','v'+VERSION))
+    stack.enter_context(patch.object(release,'REF',PROJECT+'/git/ref/tags/v'+VERSION))
+    return stack
+
+
+class LocalPolicy(unittest.TestCase):
+    def test_refusal_before_operator_inputs(self):
+        for version in ('4.0.1-dev','4.0.0'):
+            with patch.object(release,'VERSION',version), patch.object(service,'VERSION',version):
+                with self.assertRaises(ValueError):
+                    release.main()
+                with self.assertRaises(ValueError):
+                    service.Service(None,REV,TREE,1,1)
+                with self.assertRaises(ValueError):
+                    service.Service.__new__(service.Service).bind_release(None,None,'images',release.IMAGE,version)
+
+    def test_local_index(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fixture(root,policy.VERSION)
+            layout = root/'material/oci'
+            index = material.verify(root/'material',REV,TREE,RUN)
+            def fetch(digest,kind):
+                return (layout/blob(digest)).read_bytes()
+            for wrong in (policy.PREVIOUS,'4.0.1-dev.0','4.0.0'):
+                with self.assertRaises(ValueError):
+                    oci.validate(index,fetch,wrong,REV,TREE,RUN)
+            with self.assertRaises(ValueError):
+                oci.validate(index,fetch,policy.VERSION,REV,TREE,'other')
+            with self.assertRaises(ValueError):
+                oci.validate(index,fetch,policy.PREVIOUS,REV,TREE,RUN,fixture=True)
+
+    def test_upgrade_direction(self):
+        self.assertEqual(policy.upgrade(policy.PREVIOUS,policy.VERSION),'4.0.1-0')
+        for wrong in ('4.0.1-dev.0',policy.VERSION,'4.0.0','4.0.2-0'):
+            with self.assertRaises(ValueError):
+                policy.upgrade(wrong,policy.VERSION)
+            with self.assertRaises(ValueError):
+                oci.validate(b'',None,wrong,fixture=True)
+        with self.assertRaises(ValueError):
+            policy.upgrade(policy.VERSION,policy.PREVIOUS)
+
+    def test_local_examples(self):
+        self.assertEqual(policy.VERSION,'4.0.1-dev')
+        self.assertEqual(release.trial('2')['image'],'localhost/step-ui:'+policy.VERSION)
+        for file in ROOT.glob('compose*.yml'):
+            self.assertEqual(file.read_text().splitlines()[0],'x-ui: &ui '+release.trial('2')['image'])
+
+
 def local_cli():
     """Only replace the wire and the checkout. The real operator runs without sockets."""
     requests = os.fdopen(int(sys.argv.pop(1)),'wb')
@@ -264,11 +324,13 @@ def local_cli():
         if event.startswith('socket.') or event in ('subprocess.Popen','os.system','os.exec','os.posix_spawn'):
             raise RuntimeError('network or child process')
     sys.addaudithook(audit)
-    release.main()
+    with archived_operator():
+        release.main()
 
 
 class Operator(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(archived_operator().close)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)

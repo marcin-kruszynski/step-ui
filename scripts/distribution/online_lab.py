@@ -13,7 +13,7 @@ import tempfile
 
 import material
 import oci
-from policy import require, VERSION, tags
+from policy import require, VERSION
 from transport import Registry, request, transfer
 
 
@@ -49,9 +49,8 @@ def serve(layout, index):
     with loopback(repo) as (reg,base,log):
         prefix = '/v2/'+repo+'/'
         require(transfer(reg,layout)==index, 'registry transfer')
-        for ref in tags(VERSION)[0]:
-            reg.put(ref,oci.INDEX,index)
-            require(reg.get(ref,oci.INDEX)==index, 'lab tag')
+        reg.put(VERSION,oci.INDEX,index)
+        require(reg.get(VERSION,oci.INDEX)==index, 'lab tag')
         oci.validate(reg.get(target,oci.INDEX),reg.get,VERSION)
         start = log.stat().st_size
         yield base+'@'+target

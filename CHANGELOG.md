@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- [Start locally](docs/online.md) with one Compose file, Step UI 4.0.1-dev and a separate pinned Step CA. This development image is for isolated testing only.
+- Verify both architectures against the same OCI index and rehearse updates using two compiled versions.
+
 ## 4.0.0
 
 **Withdrawn.** The following describes the historical release. For the isolated source preview use [standalone Compose](docs/online.md).

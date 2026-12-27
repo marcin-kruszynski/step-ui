@@ -660,6 +660,18 @@ def maintenance(model, files, action):
         sys.exit(result.returncode)
 
 
+def legacy_default():
+    """Preserve the launcher's original base without overriding saved file lists."""
+    delivered_files()
+    if not Path("compose.yml").exists() or os.environ.get("COMPOSE_FILE"):
+        return False
+    output = subprocess.check_output(
+        ["docker", "compose", "-f", "docker-compose.yml", "config", "--environment"],
+        text=True, stderr=subprocess.DEVNULL)
+    return not any(line.startswith("COMPOSE_FILE=") and line != "COMPOSE_FILE="
+                   for line in output.splitlines())
+
+
 def check(files, phase="check"):
     delivered_files()
 
@@ -716,4 +728,9 @@ def check(files, phase="check"):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["legacy-default"]:
+        try:
+            sys.exit(10 if legacy_default() else 0)
+        except (OSError, subprocess.SubprocessError):
+            sys.exit("Cannot resolve the original Compose file selection.")
     check(sys.argv[2:], sys.argv[1])

@@ -403,7 +403,7 @@ def configure(directory, args):
         extras.append(args.override)
     if any("|" in f for f in selected + extras):
         raise ValueError("A Compose path contains the list separator |.")
-    if bundled or https or extras:
+    if bundled or https or extras or (directory / "compose.yml").exists():
         edits.update(COMPOSE_PATH_SEPARATOR="|", COMPOSE_FILE="|".join(selected + extras))
     else:
         edits.update(COMPOSE_PATH_SEPARATOR=None, COMPOSE_FILE=None)

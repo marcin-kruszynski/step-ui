@@ -1,12 +1,21 @@
 # Step UI with Docker Compose
 
-## New installation with Step CA
+## Prepare the local image
 
 Run this preview in isolation with disposable data. Compose pulls the pinned official Smallstep image separately. Use Linux AMD64 or ARM64, Docker Engine 29 with the containerd image store and Compose 5.8.1. Free loopback ports 3000 and 9000. Use a clean shell without inherited Compose, CA or panel settings.
 
-All six examples use the local tag `localhost/step-ui:0.0.0-trial.1`. Build the UI locally because this branch has no public UI image. The panel reports the checkout’s `VERSION` (currently 4.0.0), independent of the trial tag. That release was withdrawn. For this preview, run `STEP_UI_IMAGE=localhost/step-ui:0.0.0-trial.1 scripts/build.sh` from the matching Git checkout with Bash and Buildx. Use the same Docker engine for build and startup. If you have a test kit, obtain the matching checkout separately. Never edit authenticated kit files.
+From the root of a clean Git checkout of this version, use Bash and Buildx with network access for build dependencies. Keep the same Docker engine for startup. No public UI image is available. If you have an internal test kit, obtain the source separately and keep the authenticated files intact.
 
-1. Copy [the standalone file](../compose.trial.yml) as `compose.yml` to a new private directory outside the checkout. Choose a unique directory name so Compose cannot reuse an old project’s volumes. Change into that directory. Keep it and the project name for subsequent commands.
+```bash
+STEP_UI_IMAGE=localhost/step-ui:4.0.1-dev scripts/build.sh &&
+docker image inspect localhost/step-ui:4.0.1-dev --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+```
+
+Expect `4.0.1-dev` and the output of `git rev-parse HEAD`. Stop on any mismatch. For a previous launcher project keep its original file selection, including `-f docker-compose.yml` for the base file. Never copy a new default over an existing installation.
+
+## New installation with Step CA
+
+1. Copy [the standalone file](../compose.yml) as `compose.yml` to a new private directory outside the checkout. Choose a unique directory name so Compose cannot reuse an old project’s volumes. Change into that directory. Keep it and the project name for subsequent commands.
 2. Run `docker compose up -d` and check `docker compose ps -a`. The offline initializer prepares the pinned official Step CA, isolates its root key and sets up verified access for the panel. Expect `init-ca` to exit with code 0, then `step-ca` and `step-ui` to become healthy. On failure check `docker compose logs init-ca step-ca step-ui` privately. If the UI image is missing, verify the local tag and Docker context.
 3. In a private interactive terminal run `docker compose exec step-ui ./main admin create`. Enter a username and a unique password of at least 12 characters at the prompts. Sign in at http://localhost:3000 on the host. Port 9000 serves the CA.
 

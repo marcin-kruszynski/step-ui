@@ -27,6 +27,18 @@ retire_deselected_services() {
     fi
 }
 
+# Keep saved selections. With both files present the launcher still uses its legacy base.
+legacy_default() {
+    [[ -f compose.yml && -z ${COMPOSE_FILE:-} ]] || return 0
+    local result=0
+    python3 -IB scripts/preflight.py legacy-default || result=$?
+    case $result in
+        0) ;;
+        10) compose+=(-f docker-compose.yml) ;;
+        *) exit "$result" ;;
+    esac
+}
+
 preflight() {
     python3 -IB scripts/preflight.py "${1:-check}" "${compose[@]:2}"
 }
@@ -97,6 +109,7 @@ if [[ "$action" == configure || ( "$action" == new && "$no_build" == false ) ]];
     if [[ -n "$override" ]]; then args+=(--override "$override"); fi
     compose=(docker compose)
     if [[ -n "$override" ]]; then compose+=(-f docker-compose.yml -f "$override"); fi
+    if [[ -z "$override" ]]; then legacy_default; fi
     preflight legacy
     python3 -IB scripts/configure.py "${args[@]}"
     # Apply the answers just saved, even if the terminal has older values.
@@ -106,6 +119,7 @@ if [[ "$action" == configure || ( "$action" == new && "$no_build" == false ) ]];
         BUNDLED_CA_HOST BUNDLED_CA_PORT BUNDLED_CA_MAX_CERT_DAYS CA_URL CA_ROOT_FINGERPRINT PROVISIONER_NAME \
         PROVISIONER_PASSWORD STEP_UI_ORIGIN CORS_ALLOWED_ORIGIN API_URL NEXT_PUBLIC_API_URL
     compose=(docker compose)
+    legacy_default
     start_ui
     exit 0
 fi
@@ -135,6 +149,8 @@ elif $bundled || $https; then
     if $https; then compose+=(-f docker-compose.https.yml); fi
     if $bundled; then compose+=(-f docker-compose.ca.yml); fi
     if [[ -n "$override" ]]; then compose+=(-f "$override"); fi
+else
+    legacy_default
 fi
 # Keep diagnostic access without a second path to start or replace services.
 if $raw; then

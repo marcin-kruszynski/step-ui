@@ -1,4 +1,4 @@
-x-ui: &ui localhost/step-ui:0.0.0-trial.1
+x-ui: &ui localhost/step-ui:4.0.1-dev
 services:
   init-ca:
     image: &ca smallstep/step-ca:0.31.0@sha256:6ff9152b060fda4002b866be24f483d2ec306e73ddcf5be7a6b0dea0c4da296a

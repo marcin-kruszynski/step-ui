@@ -114,7 +114,7 @@ preserves their volumes. Rerun `configure` to change the saved default.
 
 **Archived launcher files only.**
 
-Prefer the launchers to protect the inventory selection across restarts. Direct Compose omits that check. After a guided start, Compose reads the saved file selection from `.env`. To start manually, use `docker compose up -d --no-build --pull never --wait --wait-timeout 120` for an external CA over HTTP. For other modes, put `-f docker-compose.yml` after `docker compose`, followed by `-f docker-compose.https.yml` for HTTPS and/or `-f docker-compose.ca.yml` for the bundled CA. Use the same files for subsequent actions. For example, to start a local bundled CA and create the first administrator:
+Prefer the launchers to protect the inventory selection across restarts. Direct Compose omits that check. After a guided start, Compose reads the saved file selection from `.env`. To start manually, use `docker compose -f docker-compose.yml up -d --no-build --pull never --wait --wait-timeout 120` for an external CA over HTTP. For other modes, put `-f docker-compose.yml` after `docker compose`, followed by `-f docker-compose.https.yml` for HTTPS and/or `-f docker-compose.ca.yml` for the bundled CA. Use the same files for subsequent actions. For example, to start a local bundled CA and create the first administrator:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --no-build --pull never --wait --wait-timeout 120

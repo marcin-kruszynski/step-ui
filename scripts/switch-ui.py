@@ -28,6 +28,8 @@ def switch(path, expected):
     require(original['images']==preflight.PACKAGED and original['compat'].get('schema')==400 and original['compat']==target['compat'],
             'Incompatible issuer or inventory')
     require(preflight.RECORD.is_file() and not preflight.PENDING.exists(),'Missing stable inventory')
+    if preflight.legacy_default():
+        os.environ['COMPOSE_FILE']='docker-compose.yml'
     preflight.check([], 'switch')
     model=json.loads(compose('config','--format','json'))
     live=None

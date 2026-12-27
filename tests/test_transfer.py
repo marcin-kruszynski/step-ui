@@ -165,7 +165,7 @@ def references(root):
             if anchor and anchor not in anchors(target):
                 raise SystemExit(folder + " references a missing section " + name + "#" + anchor)
 
-        if examples != {"compose.trial.yml", "compose.external.yml", "compose.existing.yml",
+        if examples != {"compose.yml", "compose.external.yml", "compose.existing.yml",
                         "compose.existing.https.yml", "compose.bundled-existing.yml",
                         "compose.bundled-existing.https.yml"}:
             raise SystemExit(folder + " incomplete Compose references")
@@ -180,7 +180,7 @@ def tampered(root):
         delivered = root / folder
         subprocess.run(check, cwd=delivered, check=True)
         for name in ("docs/online.md", "compose.external.yml",
-                     "compose.trial.yml" if ca else "compose.trial.yml.md"):
+                     "compose.yml" if ca else "compose.yml.md"):
             path = delivered / name
             original = path.read_bytes()
             path.unlink()

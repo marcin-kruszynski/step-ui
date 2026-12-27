@@ -68,6 +68,7 @@ if defined override if not defined files (
 )
 if defined https set "files=%files% -f docker-compose.https.yml"
 if defined bundled set "files=%files% -f docker-compose.ca.yml"
+if not defined files call :legacy_default || exit /b 1
 set "phase=check"
 if "%action%"=="pull" set "phase=fetch"
 for %%a in (stop status logs) do if /i "%action%"=="%%a" set "phase=diagnostics"
@@ -117,6 +118,14 @@ call :preflight record || exit /b 1
 if defined no_build exit /b 0
 call :compose exec %tty% step-ui ./main setup
 exit /b %errorlevel%
+
+:legacy_default
+if not exist compose.yml exit /b 0
+if defined COMPOSE_FILE exit /b 0
+py -3 -IB scripts/preflight.py legacy-default
+if "%errorlevel%"=="10" (set "files=-f docker-compose.yml"& exit /b 0)
+if errorlevel 1 exit /b 1
+exit /b 0
 
 :preflight
 if defined override (
@@ -171,6 +180,7 @@ exit /b 0
 
 :wizard
 if defined override set "files=-f docker-compose.yml"
+if not defined files call :legacy_default || exit /b 1
 call :preflight legacy || exit /b 1
 set "files="
 set "wizard_flags="
@@ -191,6 +201,7 @@ if errorlevel 1 exit /b 1
 rem Apply the answers just saved, even if the terminal has older values.
 for %%v in (COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE STEP_UI_BIND_ADDRESS STEP_UI_LAN_REQUESTED STEP_UI_LOOPBACK_REQUESTED STEP_UI_HOST STEP_UI_TLS_MODE STEP_UI_PORT STEP_UI_API_PORT STEP_UI_HTTPS_PORT STEP_UI_HTTPS_BIND BUNDLED_CA_BIND BUNDLED_CA_HOST BUNDLED_CA_PORT BUNDLED_CA_MAX_CERT_DAYS CA_URL CA_ROOT_FINGERPRINT PROVISIONER_NAME PROVISIONER_PASSWORD STEP_UI_ORIGIN CORS_ALLOWED_ORIGIN API_URL NEXT_PUBLIC_API_URL) do set "%%v="
 set "override="
+call :legacy_default || exit /b 1
 goto start_ui
 
 :invalid

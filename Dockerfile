@@ -11,7 +11,11 @@ ARG GIT_SHA=uncommitted
 ARG SOURCE_TREE=unknown
 ARG UI_FIXTURE
 ARG APP_VERSION
-RUN --network=none test "$APP_VERSION" = "$(cat /VERSION)" && NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
+RUN --network=none case "$UI_FIXTURE" in \
+    "") test "$APP_VERSION" = "$(cat /VERSION)" ;; \
+    -previous) test "$(cat /VERSION)" = 4.0.1-dev && test "$APP_VERSION" = 4.0.1-0 ;; \
+    *) exit 1 ;; esac && \
+    NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
 COPY tests/ci/inventory.cjs ./
 RUN --network=none node inventory.cjs > web.required && cd out && sha256sum -c ../web.required > /dev/null
 RUN --network=none cd out && find . -type f -exec sha256sum {} + > /src/web.sha256

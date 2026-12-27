@@ -1,5 +1,4 @@
 """Local only. Use both private, verified fixture builds from one assembly."""
-import gzip
 import json
 import os
 from pathlib import Path
@@ -11,53 +10,50 @@ import ssl
 import sqlite3
 import subprocess as sp
 import sys
-import tarfile
+import tempfile
 import time
 import urllib.request as http
 
 import oci
 from online_lab import loopback
-from policy import require
+from transport import transfer
+from policy import require, VERSION, PREVIOUS, upgrade
 from release import trial
 
 
 def graph(reg, candidate, product, version):
-    # Preserve the two different web builds and every rootfs diff ID.
-    # Only the trial config supplies the local version to /api/version.
-    def store(raw, kind):
-        desc = oci.descriptor(raw, kind)
-        ref = desc['digest']
-        if reg.get(ref, kind, True) is None:
-            reg.put(ref, kind, raw)
-        require(reg.get(ref, kind)==raw, 'trial registry readback')
-        return desc
-
-    entries = {}
-    for arch in oci.ARCHES:
-        folder = candidate/arch
-        record = json.loads((folder/(product+'.provenance.json')).read_bytes())
-        with tarfile.open(folder/(product+'.tar')) as archive:
-            row, = json.load(archive.extractfile('manifest.json'))
-            raw = archive.extractfile(row['Config']).read()
-            require(oci.sha(raw)==record['config'], 'changed trial input')
-            config = json.loads(raw)
-            require(config['architecture']==arch and config['os']=='linux', 'platform')
-            fields = config['config']
-            fields['Env'] = [v for v in fields['Env'] if not v.startswith('APP_VERSION=')]+['APP_VERSION='+version]
-            fields['Labels']['org.opencontainers.image.version'] = version
-            layers = []
-            for name,diff in zip(row['Layers'],config['rootfs']['diff_ids'],strict=True):
-                layer = archive.extractfile(name).read()
-                if not layer.startswith(b'\x1f\x8b'):
-                    layer = gzip.compress(layer,compresslevel=1,mtime=0)
-                require(oci.sha(gzip.decompress(layer))==diff,'layer changed')
-                layers.append(store(layer,oci.LAYER))
-            manifest = oci.encode(dict(schemaVersion=2,mediaType=oci.MANIFEST,
-                config=store(oci.encode(config),oci.CONFIG),layers=layers))
-            entries[arch] = dict(store(manifest,oci.MANIFEST),platform=dict(os='linux',architecture=arch))
-    index = oci.encode(dict(schemaVersion=2,mediaType=oci.INDEX,manifests=list(entries.values())))
-    reg.put(version,oci.INDEX,index)
-    return oci.sha(index),entries
+    upgrade(PREVIOUS,VERSION)
+    require((product,version) in (('previous',PREVIOUS),('ui',VERSION)),'wrong build version')
+    fixture = product == 'previous'
+    provenance = tuple(os.environ[key] for key in ('REV','TREE','RUN_ID'))
+    with tempfile.TemporaryDirectory() as work:
+        if fixture:
+            layout = Path(work)/'oci'
+            index = oci.export(candidate,layout,*provenance,fixture=True)
+        else:
+            layout = candidate.parent/'material/oci'
+            index = (candidate/'ui.index').read_bytes()
+            require(index==(layout/'index.json').read_bytes(),'different signed index')
+        _, configs = oci.validate(index,lambda d,k:(layout/oci.blob(d)).read_bytes(),
+                                     version,*provenance,fixture=fixture)
+        entries = dict(zip(oci.ARCHES,json.loads(index)['manifests'],strict=True))
+        for arch,entry in entries.items():
+            record = json.loads((candidate/arch/(product+'.provenance.json')).read_bytes())
+            require((entry['digest'],configs[arch],version)==
+                    (record['manifest'],record['config'],record['footer']),'different build')
+        if fixture:
+            try:
+                oci.validate(index,lambda d,k:(layout/oci.blob(d)).read_bytes(),VERSION,*provenance)
+            except ValueError as error:
+                require(str(error)=='index source','unexpected image refusal')
+            else:
+                raise RuntimeError('previous build accepted as target')
+            print('PASS wrong image refused before transfer',version,VERSION,flush=True)
+        require(transfer(reg,layout)==index,'changed local index')
+        reg.put(version,oci.INDEX,index)
+        require(reg.get(version,oci.INDEX)==index,'changed version tag')
+        oci.validate(reg.get(oci.sha(index),oci.INDEX),reg.get,version,*provenance,fixture=fixture)
+        return oci.sha(index),entries
 
 
 def run(*args):
@@ -106,7 +102,12 @@ def login(password, version, variant="fresh", write=False, plain=False):
         req = http.Request(origin+'/api/'+path,headers={'Cookie':cookie})
         with client.open(req,timeout=30) as reply:
             return json.load(reply)
-    require(get('version')['version']==version,'running trial version')
+    info = get('version')
+    require((info['version'],info['commit'])==(version,os.environ['REV']),'running API version')
+    if variant in ('fresh','fresh-external'):
+        build = os.environ['TREE']+('-previous' if version==PREVIOUS else '')
+        sp.run(['node',ROOT/'tests/ci/compose-footer.cjs',origin,version,build],
+               input=password.encode(),check=True,timeout=90,stderr=sp.DEVNULL)
     user = get('auth/me')
     require(user['authenticated'] and user['username']=='operator' and
             user['role']=='admin' and user['auth_source']=='local','identity or role changed')
@@ -209,6 +210,9 @@ def legacy_transport(mode):
 
 
 def manifest(cid, ref, expected):
+    labels = json.loads(run('inspect','--format','{{json .Config.Labels}}',cid))
+    require(labels['org.opencontainers.image.version']==ref.rsplit(':',1)[1] and
+            labels['org.opencontainers.image.revision']==os.environ['REV'],'wrong image labels')
     image = json.loads(run('inspect','--format','{{json .ImageManifestDescriptor}}',cid))
     require(image['digest']==expected and
             run('inspect','--format','{{.Config.Image}}',cid)==ref,'wrong trial image')
@@ -378,9 +382,9 @@ def external(project, source, candidate, arch, fp, plain=False):
                 index,entries = graph(reg,candidate,product,version)
                 require(not run('image','ls','-q',ref),'occupied external image')
                 refs[ref] = index
-                text = template.replace('localhost/step-ui:0.0.0-trial.1',ref)
+                text = template.replace('localhost/step-ui:'+VERSION,ref)
                 if number=='2':
-                    require(text==previous.replace('0.0.0-trial.1','0.0.0-trial.2'),'external update drift')
+                    require(text==previous.replace(PREVIOUS,VERSION),'external update drift')
                 previous = text
                 Path('compose.yml').write_text(text)
                 require(set(compose('config','--images').splitlines())=={ref},'unexpected issuer image')
@@ -527,7 +531,7 @@ test "$(stat -c '%u:%g' /ca-ui-data)" = 12345:12346
             os.environ['STEP_UI_TLS_MODE']='auto'
 
 
-def exercise(candidate, arch, source=None, plain=False):
+def exercise(candidate, arch, source=None, plain=False, clean=False):
     project = 's45'+secrets.token_hex(12)
     work = Path.home()/project
     work.mkdir(mode=0o700)
@@ -537,14 +541,16 @@ def exercise(candidate, arch, source=None, plain=False):
             sock.bind(('127.0.0.1',0))
         os.environ.update(COMPOSE_PROJECT_NAME=project,STEP_UI_PORT=str(ui.getsockname()[1]),
                           BUNDLED_CA_PORT=str(ca.getsockname()[1]),DOCKER_DEFAULT_PLATFORM='linux/'+arch)
-    print('Compose trial',arch,'engine',run('version','--format','{{.Server.Arch}}'),flush=True)
+    host = run('version','--format','{{.Server.Arch}}')
+    print('Compose',arch,'engine',host,'native' if host==arch else 'emulated',flush=True)
     password = secrets.token_urlsafe(34)
     with loopback(project) as (reg,base,log):
         refs = {}
         try:
             if source:
                 old_fp = old_pair(source,project,password,plain)
-            for number,product in [('1','previous'),('2','ui')]:
+            builds = [('2','ui')] if clean else [('1','previous'),('2','ui')]
+            for number,product in builds:
                 release = trial(number)
                 require(release['assets']==[],'attachments')
                 version = release['image'].split(':')[-1]
@@ -556,16 +562,26 @@ def exercise(candidate, arch, source=None, plain=False):
                 if source:
                     template = 'compose.bundled-existing.yml' if plain else 'compose.bundled-existing.https.yml'
                     text = (ROOT/template).read_text().replace(
-                        'localhost/step-ui:0.0.0-trial.1',ref)
-                if number=='2':
-                    require(text==previous.replace('0.0.0-trial.1','0.0.0-trial.2'),'more than version changed')
+                        'localhost/step-ui:'+VERSION,ref)
+                if number=='2' and not clean:
+                    require(text==previous.replace(PREVIOUS,VERSION),'more than version changed')
                 previous = text
                 Path('compose.yml').write_text(text)
                 if plain:
                     check_http_model('init-ca')
+                if clean:
+                    require(text==(ROOT/'compose.yml').read_text().replace('localhost/step-ui',base),
+                            'README Compose drift')
+                    Path('compose.yml').write_text(text.replace(ref,base+':missing'))
+                    rejected('pull','step-ui',reason=b'missing')
+                    Path('compose.yml').write_text(text)
                 start = log.stat().st_size
                 compose('up','-d')
                 cid = ready()
+                init = compose('ps','-aq','init-ca')
+                require(run('inspect','--format','{{.State.Status}} {{.State.ExitCode}}',init)=='exited 0'
+                        and run('inspect','--format','{{.State.Health.Status}}',compose('ps','-q','step-ca'))=='healthy',
+                        'initializer or issuer failed')
                 traffic = log.read_text()[start:]
                 endpoint = '/v2/'+project+'/manifests/'+version
                 require(any(method+endpoint in traffic for method in ('GET ','HEAD ')),'no registry request')
@@ -574,7 +590,7 @@ def exercise(candidate, arch, source=None, plain=False):
                 if source:
                     verify_import(cid,plain)
                     require(identity()[2]==old_fp,'replaced old root')
-                if number=='1':
+                if number=='1' or clean:
                     if not source:
                         create_admin(password)
                     login(password,version,'bundled' if source else 'fresh',write=bool(source),plain=plain)
@@ -587,6 +603,8 @@ def exercise(candidate, arch, source=None, plain=False):
                 login(password,version,'bundled' if source else 'fresh',plain=plain)
                 require(original==identity(),'issuer, key or process changed')
                 print('PASS Compose pull','bundled' if source else 'fresh','https' if source and not plain else 'http',endpoint,index,arch,expected,'login, same CA and key, zero attachments',flush=True)
+            if clean:
+                return
             if not source:
                 lost_volumes('init-ca')
             external(project,source,candidate,arch,original[2],plain)
@@ -607,6 +625,7 @@ if __name__=='__main__':
     candidate = Path(sys.argv[1]).resolve()
     source = candidate.parent/'s45-fixture'
     check_fixture(source)
+    exercise(candidate,sys.argv[2],clean=True)
     exercise(candidate,sys.argv[2])
     exercise(candidate,sys.argv[2],source,plain=True)
     exercise(candidate,sys.argv[2],source)

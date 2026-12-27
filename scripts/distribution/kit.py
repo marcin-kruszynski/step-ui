@@ -10,7 +10,7 @@ import resources
 import subprocess as sp
 import sys
 import tarfile
-from policy import require, refused, VERSION
+from policy import require, refused, VERSION, PREVIOUS
 from installer import write_installer, save
 
 products=('ui','previous')
@@ -67,6 +67,7 @@ def install(root,a,records):
 
 
 def inspect(root,p,a,pulled=False):
+    compiled = PREVIOUS if p=='previous' else VERSION
     path=root/(p+'.tar')
     record=dict(product=p,arch=a,run=run,tree=tree,revision=rev,recipe='scripts/distribution/build')
     meta={}
@@ -87,8 +88,10 @@ def inspect(root,p,a,pulled=False):
         record.update(config=sha(cfg),labels=labels,files={})
         if p=='previous':
             require(labels['io.step-ui.fixture']=='previous','fixture')
-        if p in versions:
-            for k,v in dict(version=versions[p],revision=rev,source='https://github.com/marcin-kruszynski/step-ui').items():
+        require([v for v in c['config']['Env'] if v.startswith('APP_VERSION=')]==['APP_VERSION='+compiled],
+                p+' runtime version')
+        if p in products:
+            for k,v in dict(version=compiled,revision=rev,source='https://github.com/marcin-kruszynski/step-ui').items():
                 require(labels['org.opencontainers.image.'+k]==v,p+' '+k)
         if pulled:
             manifest=read(root/(p+'.manifest'))
@@ -105,7 +108,7 @@ def inspect(root,p,a,pulled=False):
                     if f.isfile() and f.name.startswith('app/web/') and f.name.endswith('.js'):
                         chunk=layer.extractfile(f).read()
                         expected=(tree+('-previous' if p=='previous' else '')).encode()
-                        if b'"footer"' in chunk and version.encode() in chunk and expected in chunk:
+                        if b'"footer"' in chunk and json.dumps(compiled).encode() in chunk and b'"'+expected+b'"' in chunk:
                             footer=True
                     if f.isfile() and f.name in ('runtime.packages','runtime.files'):
                         meta[f.name]=layer.extractfile(f).read().decode()
@@ -130,7 +133,7 @@ def inspect(root,p,a,pulled=False):
         runtime(record,meta,a)
     if p in ('ui','previous'):
         require(footer,'compiled footer version/tree')
-        record['footer']=version
+        record['footer']=compiled
     build_proof(root,p,a,record)
     return record
 

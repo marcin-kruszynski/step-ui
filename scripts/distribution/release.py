@@ -13,10 +13,11 @@ import tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oci
-from policy import require, stable, tags, VERSION, IMAGE, SOURCE
+from policy import require, stable, tags, VERSION, PREVIOUS, publication, IMAGE, SOURCE
 from service import Service, PROJECT, PACKAGE, credential, owner, download
 from transport import objects
 
+LOCAL_IMAGE = 'localhost/step-ui:'+VERSION
 TAG = 'v'+VERSION
 REF = PROJECT+'/git/ref/tags/'+TAG
 PACKAGE_PAGE = SOURCE+'/pkgs/container/step-ui'
@@ -165,17 +166,17 @@ def channels(registry, index, anonymous):
 
 
 def standalone(image):
-    template = (Path(__file__).resolve().parents[2]/'compose.trial.yml').read_text()
-    require(template.count('localhost/step-ui:0.0.0-trial.1')==1, 'one application version required')
-    return template.replace('localhost/step-ui:0.0.0-trial.1',image)
+    template = (Path(__file__).resolve().parents[2]/'compose.yml').read_text()
+    require(template.count(LOCAL_IMAGE)==1, 'one application version required')
+    return template.replace(LOCAL_IMAGE,image)
 
 
 def trial(number):
     """Render a local rehearsal without a service, account, tag or upload."""
     require(number in ('1','2'), 'unknown trial')
-    image = 'localhost/step-ui:0.0.0-trial.'+number
+    image = 'localhost/step-ui:'+(PREVIOUS if number=='1' else VERSION)
     compose = standalone(image)
-    body = ('Local trial only. Save as `compose.yml` in an empty directory. '
+    body = ('Local development only. Save as `compose.yml` in an empty directory. '
             'Run `docker compose up -d` for Step UI and Step CA. '
             'Create the first account with `docker compose exec step-ui ./main admin create`. '
             'Open http://localhost:3000. Change only the UI version for updates.\n\n'
@@ -184,11 +185,18 @@ def trial(number):
 
 
 def release_text(notes):
+    publication(VERSION)
     compose = standalone(f'{IMAGE}:{VERSION}')
     require(all(word not in notes+compose for word in ('compose.trial','localhost/step-ui','0.0.0-trial')),
             'trial reference in release')
     return (notes.strip()+'\n\n'+f'[Container package]({PACKAGE_PAGE})\n\n'
-            'For a new installation save this as `compose.yml` in an empty directory. '
+            '**Upgrading from 3.3.0**\n\nStop the original project and verify a full backup. '
+            f'Follow the [migration guide]({SOURCE}/blob/{TAG}/docs/online.md#existing-installations) '
+            'for your existing CA and transport. After automatic migration check the original account, '
+            'CA fingerprint and inventory before resuming work.\n\n'
+            '**Later updates**\n\nBack up the stopped project, keep its name, volumes, data and CA settings. '
+            'Change only the Step UI version in `x-ui` and run `docker compose up -d`.\n\n'
+            '**New installation**\n\nFor a new installation save this as `compose.yml` in an empty directory. '
             'Run `docker compose up -d` for Step UI and Step CA. '
             'Create the first account with `docker compose exec step-ui ./main admin create`. '
             'Open http://localhost:3000. Change only the UI version for updates.\n\n'
@@ -379,6 +387,7 @@ def execute(service, root, phase, state):
 
 
 def main():
+    publication(VERSION)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=('plan','execute','resume'))
     parser.add_argument('phase',choices=('export','images','draft','publish','channels'))
@@ -444,7 +453,6 @@ if __name__=='__main__':
         if len(sys.argv)==3 and sys.argv[1]=='trial':
             print(json.dumps(trial(sys.argv[2])))
         else:
-            require(VERSION!='4.0.0','withdrawn release')
             main()
     except (Exception,KeyboardInterrupt) as error:
         # Remote errors, headers, signed URLs and local paths never go to logs.
