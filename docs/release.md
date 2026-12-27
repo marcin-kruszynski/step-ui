@@ -1,8 +1,10 @@
 # Release operator
 
+**Archived procedure for a withdrawn release.** Do not publish, install or advance any tags from this runbook. For the isolated preview see [standalone Compose](online.md).
+
 **The account and registry checks below apply only to `ghcr.io/marcin-kruszynski/step-ui` 4.0.0.** They cover the verified linux/amd64 and linux/arm64 images, their shared index and the tags v4.0.0, 4.0.0, 4.0, 4 and latest. GHCR confirms acceptance of data without independently identifying the writer of each request. This decision covers no other release, package or deployment.
 
-These are future operator steps, each subject to approval. Nothing in CI publishes to Git, GitHub Releases or a registry. Only use a trusted Linux workstation, the reviewed clean master checkout, a private directory on local storage and an exclusive publication window. Prevent concurrent writers. Registry tags lack an atomic compare-and-swap guarantee. Never use a diagnostic bundle, fixture, candidate, local signature, copied artifact name or a local description of a run as authorization.
+These historical steps required separate approval. Nothing in CI publishes to Git, GitHub Releases or a registry. Only use a trusted Linux workstation, the reviewed clean master checkout, a private directory on local storage and an exclusive publication window. Prevent concurrent writers. Registry tags lack an atomic compare-and-swap guarantee. Never use a diagnostic bundle, fixture, candidate, local signature, copied artifact name or a local description of a run as authorization.
 
 ## Rehearse locally
 

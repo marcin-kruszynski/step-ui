@@ -6,9 +6,11 @@ Administrators can add users, change roles, reset passwords and delete accounts
 from Settings. Viewers can inspect inventory, archived certificates, retained
 public PEM and alert status. Certificate and configuration changes require an administrator. The last local
 administrator is protected so recovery remains available when the identity
-provider is offline. For automated first installation, set
-`INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` (at least 12 characters)
-before startup. The values are used only while the account table is empty.
+provider is offline.
+
+For the first local administrator use `docker compose exec step-ui ./main admin create` in a private interactive terminal.
+
+For unattended setup with standalone Compose, mount a private password file read-only on step-ui. Set `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD_FILE` to the username and the file’s container path. Use a unique password of at least 12 characters and remove the inputs and mount after setup. The values are used only while the account table is empty.
 
 Local administrators and viewers can use **Settings → Change my password** and confirm their current password. This keeps the current session open and signs out their other sessions. When an administrator resets someone’s password, all sessions for that account end. SSO users change their password at their identity provider.
 

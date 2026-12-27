@@ -15,35 +15,32 @@ BASE_FILES=BUNDLED_EXAMPLES+('compose.external.yml','compose.existing.yml','comp
             'VERSION','example.env','setup.sh','setup.bat','docker-compose.yml',
             'docker-compose.https.yml','docker-compose.provisioner.example.yml',
             'scripts/preflight.py','scripts/switch-ui.py','scripts/configure.py',
-            'scripts/init-tls.sh','scripts/check-return.py','docs/online.md','docs/START-PL.md','docs/distribution.md','docs/migration.md','docs/operations.md','docs/signing-operations.md')
+            'scripts/init-tls.sh','scripts/check-return.py','docs/online.md',
+            'docs/administration.md','docs/certificates.md','docs/deployment.md',
+            'docs/distribution.md','docs/migration.md','docs/operations.md','docs/signing-operations.md')
 
 CA_FILES=('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json')
 
 
-def external_guide(polish):
-    if polish:
-        guide="""# Wewnętrzna próba Step UI z zewnętrznym CA
+def external_guide():
+    guide="""# Step UI preview with an external CA
 
-Nowy panel — [Compose bez lokalnego CA](../compose.external.yml). Ustaw CA_URL, CA_ROOT_FINGERPRINT, PROVISIONER_NAME i PROVISIONER_PASSWORD_FILE ze ścieżką do zamontowanego sekretu.
-
-Istniejący panel — po zatrzymaniu starego zestawu zachowaj projekt, ./data, konfigurację, montowania i klucze. Użyj [HTTP](../compose.existing.yml) albo [HTTPS](../compose.existing.https.yml) zgodnie z poprzednim trybem.
-
-Zapisz wybrany plik jako `compose.yml`. Użyj tylko tego pliku w COMPOSE_FILE, bez starych nakładek. Podaj nazwę obrazu z laboratorium i uruchom `docker compose up -d`. Tylko dla nowego panelu wykonaj `docker compose exec step-ui ./main admin create`.
-
-## Przykłady z lokalnym CA tylko do wglądu
-"""
-    else:
-        guide="""# Internal Step UI trial with an external CA
+Use disposable data and a test CA only. This branch has no public UI image. Build it locally for the standalone examples on Linux AMD64 or ARM64 with Docker Engine 29, the containerd image store and Compose 5.8.1. From the matching Git checkout (separate from this kit), run `STEP_UI_IMAGE=localhost/step-ui:0.0.0-trial.1 scripts/build.sh` with Bash and Buildx. The panel version comes from the checkout’s `VERSION` file, independent of the trial tag. Keep the authenticated kit intact.
 
 ## I already have a CA
 
-For a new panel use [external Compose](../compose.external.yml). Set CA_URL, CA_ROOT_FINGERPRINT, PROVISIONER_NAME and PROVISIONER_PASSWORD_FILE pointing to the mounted secret.
+For a **new panel only**, copy [external Compose](../compose.external.yml) as `compose.yml` into a new private directory with a unique project name. Change into that directory and set `COMPOSE_FILE` to `compose.yml` alone. Set CA_URL to a reachable HTTPS URL, CA_ROOT_FINGERPRINT to the independently verified fingerprint, PROVISIONER_NAME to the JWK name and PROVISIONER_PASSWORD_FILE to the container path of a read-only secret mounted on step-ui.
+
+From that directory run `docker compose up -d`. Check `docker compose ps -a` for a successful init-state exit and a healthy step-ui. In a private interactive terminal run `docker compose exec step-ui ./main admin create`. Enter a username and a unique password of at least 12 characters. Sign in at http://localhost:3000 on the Docker host.
 
 ## Existing installations
 
-Stop the old stack and keep the project, ./data, configuration and keys. Preserve the existing protocol with [HTTP](../compose.existing.yml) or [HTTPS](../compose.existing.https.yml). See [storage and recovery](operations.md#storage-and-backups).
+For a **3.3.0 rehearsal**, keep the original Compose files and file selection in place until the old stack is stopped and the backup is verified.
 
-Save your selection as `compose.yml` and use only that file in COMPOSE_FILE. Keep existing mounts. Use the lab image reference and run `docker compose up -d`. Only for a new panel run `docker compose exec step-ui ./main admin create`.
+1. Stop writes. In the original project directory, run `docker compose down` with the original project name, old files and overlays. Never use `down -v`.
+2. Confirm that both `frontend` and `backend` have stopped. Verify a [complete backup](operations.md#storage-and-backups) of the stopped installation. If either check fails, stop here.
+3. Only then copy the matching [HTTP](../compose.existing.yml) or [HTTPS](../compose.existing.https.yml) file into the original directory. Set `COMPOSE_FILE` to the copied filename alone, without the old overlays. Preserve the project name, `./data`, configuration, mounts, keys, CA identity and provisioner. Keep the TLS mode, host, port, certificates and OIDC callback. If unsure, stop and recover the original settings. Never downgrade to bypass a refusal.
+4. Run `docker compose up -d`. Check `docker compose ps -a` for a successful init-state exit and a healthy step-ui. Sign in with the existing account and verify the original CA fingerprint and inventory before resuming writes.
 
 ## Bundled CA examples for reference only
 """
@@ -63,9 +60,9 @@ def write_installer(dest,a,ref,config,ca,run):
         s=Path(f).read_text()
         if not ca:
             if reference:
-                s=f'# {f} — reference only / tylko do wglądu\n\n```yaml\n{s}```\n'
-            if f in ('docs/START-PL.md','docs/online.md'):
-                s=external_guide(f=='docs/START-PL.md')
+                s=f'# {f} — reference only\n\n```yaml\n{s}```\n'
+            if f=='docs/online.md':
+                s=external_guide()
             s=s.replace("EXTERNAL_ONLY = False","EXTERNAL_ONLY = True")
             if f=="example.env":
                 s="".join(line for line in s.splitlines(True) if "BUNDLED_CA_" not in line and "Bundled CA" not in line)

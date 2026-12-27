@@ -2,7 +2,7 @@
 
 ## Storage and backups
 
-[Start with Step CA](../README.md#quick-start) · [Automatic transition, including HTTPS](online.md#existing-installations) · [Update and rollback](#update-only-the-application-and-roll-back)
+[Compose guide](online.md) · [Automatic transition, including HTTPS](online.md#existing-installations) · [Update and rollback](#update-only-the-application-and-roll-back)
 
 Stop all writers before taking a consistent private backup. In every current variant the active database, journals and settings key live under `current/store/data` in the project’s `state` volume. Preserve the whole volume including proofs, links and the pre-import `current/store/backup`. Keep separately mounted keys, configuration, secret files, the hidden .step-ui directory, inventory markers, proxy-certs and ./tls. Keep the original ./data or ca-ui-data unchanged, or the identity volume for a fresh external panel.
 
@@ -224,7 +224,7 @@ account's existing sessions.
 
 ## Update only the application and roll back
 
-Back up the matching stopped set first. Record the current version, CA identity and an inventory record. Change only the Step UI number on `x-ui` and run `docker compose up -d`. Leave the CA image unchanged.
+Back up the matching stopped set first. Record the current version, CA identity and an inventory record. Ensure the matching replacement image is available locally. Change only the Step UI number on `x-ui` and run `docker compose up -d`. Leave the CA image unchanged.
 
 Check /readyz, sign in through the public address, compare the footer and /api/version and check the original record and CA. Compose allows 85 seconds before forced termination. At 70 seconds the server closes remaining HTTP connections and waits for handlers and workers. A blocked worker may still require forced termination. After interruption check Inventory → Operations and the actual CA before retrying. Never assume a lost reply means no signature.
 
@@ -236,7 +236,9 @@ For a compatible rollback change only the UI number back and repeat the same com
 
 ### Managed HTTPS does not start
 
-Run `./setup.sh logs` with the same mode flags used at startup. The
+For standalone HTTPS check `docker compose logs step-ui` privately. Preserve the original TLS mode, certificate mounts and keys. Never fall back to HTTP to force a start.
+
+**Archived launcher only.** Run `./setup.sh logs` with the same mode flags used at startup. The
 `init-tls` output identifies an incomplete PEM pair or a LAN binding with
 a loopback hostname. For a first Step CA certificate, the backend must reach
 `CA_URL`, verify the configured fingerprint and issue for the requested
@@ -246,7 +248,7 @@ described under [Native HTTPS](deployment.md#native-https).
 
 ### Error: 'step ca token' requires the '--root' flag
 
-This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env` file. Follow the [external CA setup](deployment.md#connect-an-existing-step-ca) to obtain and set the correct fingerprint.
+This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env` file. Follow the [external CA setup](online.md#i-already-have-a-ca) to obtain and set the correct fingerprint.
 
 ### Error: connection refused
 

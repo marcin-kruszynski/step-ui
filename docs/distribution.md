@@ -1,6 +1,6 @@
 # Linux offline installation rehearsal
 
-For a public release use the [online installer](online.md). The offline procedure below is a separate lab rehearsal with no production key or public log. Never use a diagnostic candidate for installation.
+For the local source preview use [standalone Compose](online.md). There is no public installer for this preview. The offline procedure below is a separate lab rehearsal with no production key or public log. Never use a diagnostic candidate for installation.
 
 ## Build and test
 
@@ -21,9 +21,11 @@ Record the two output hashes separately at job completion. Reuse only the exact 
 
 Exit 3 from a platform job means the scan rejected the result. Inspect findings.tsv, scan-proof.json, the full JSON reports and CycloneDX inventories. For local investigation only, run the other platform independently and pass both saved hashes to the same coordinator with diagnostic in place of assemble. A valid diagnostic run returns 3 and retains a signed candidate marked BLOCKED. The transport signature does not permit installation. Missing evidence, a failed command or a failed test stops the affected path. The signing containers use disposable keys without transparency logging. The trust directory holds public keys separately. Verify those independently.
 
-Only the UI is built and signed. The source lab pins the independent test issuer by platform in scripts/issuer.json. Every delivered directory authenticates its own Compose files, scripts and image data through files.json, which the packaged preflight verifies before any Docker call. The signed external installer includes no issuer image, lock, Compose overlay or initializer. Its checks and loader use only the application. The separate install-ca directory delivers the explicit local-CA choice: the pinned official Smallstep 0.31.0 image from Docker Hub, never built or signed here, verified by index, platform manifest, config and layers, also offline. The platform handoff requires successful issuer-proof.json matching the tree, revision, architecture and manifest. Only the isolated source lab creates a temporary bundled fixture. Its scan currently blocks distribution. Never load it for an external installation. The previous UI fixture is for upgrade tests only.
+Only the UI is built and signed. The source lab pins the independent test issuer by platform in scripts/issuer.json. Every delivered directory authenticates its own Compose files, scripts and image data through files.json, which the packaged preflight verifies before any Docker call. The signed external installer includes no issuer image, lock, Compose overlay or initializer. Its checks and loader use only the application. The separate install-ca directory delivers the explicit local-CA choice: the pinned official Smallstep 0.31.0 image from Docker Hub, never built or signed here, verified by index, platform manifest, config and layers, also offline. The platform handoff requires successful issuer-proof.json matching the tree, revision, architecture and manifest. Only the isolated source lab creates a temporary bundled fixture. The scan gate covers the UI, the previous UI fixture and dependencies. Issuer verification is separate and does not assess outstanding upstream vulnerabilities. Never load it for an external installation. The previous UI fixture is for upgrade tests only.
 
 ## Start a passing test kit
+
+This procedure uses the packaged launchers. Never mix them with the standalone examples or modify the authenticated originals.
 
 Use a new private empty directory, Docker, Compose 5.8.1, Python 3.10+, Bash, OpenSSL, jq and GNU utilities. No Go, Node, source checkout or network pull is required. Obtain the verifier and both pinned test keys independently of the media. Check the entire bundle before loading any image. The example uses amd64. Use arm64 on ARM.
 

@@ -1,6 +1,8 @@
 # Deployment
 
-Use [Step UI with Step CA](../README.md#quick-start) for a new installation. For an existing installation use the [automatic transition](online.md#existing-installations), including HTTPS. [External CA only](online.md#i-already-have-a-ca) · [Current storage and recovery](operations.md#storage-and-backups)
+Use [the standalone Compose guide](online.md) for a new installation. For an existing installation use the [automatic transition](online.md#existing-installations), including HTTPS. [External CA only](online.md#i-already-have-a-ca) · [Current storage and recovery](operations.md#storage-and-backups)
+
+<a id="starting-the-current-stack"></a>
 
 ## Archived launcher reference
 
@@ -71,10 +73,6 @@ Only trailing CR and LF bytes are removed from files. Spaces are preserved. An u
 
 <a id="start-without-the-wizard"></a>
 
-## Starting the current stack
-
-Use [one Compose file](online.md#existing-installations) for automatic migration. Start a [new pair](../README.md#quick-start) only in an empty directory.
-
 ## Legacy network settings
 
 For LAN access, set `STEP_UI_HOST` to the server's reachable name or IPv4 address and use that address in the browser. With a bundled CA, set `BUNDLED_CA_BIND=127.0.0.1` to keep its own port local while sharing the UI. The UI's protocol choice is separate from the Step CA connection, which uses HTTPS.
@@ -113,6 +111,8 @@ preserves their volumes. Rerun `configure` to change the saved default.
 | `test-issuance` | Explicitly issue a real test certificate for `test.example.com` and revoke its serial at the selected CA. This diagnostic bypasses the inventory. |
 
 ## Direct Docker Compose
+
+**Archived launcher files only.**
 
 Prefer the launchers to protect the inventory selection across restarts. Direct Compose omits that check. After a guided start, Compose reads the saved file selection from `.env`. To start manually, use `docker compose up -d --no-build --pull never --wait --wait-timeout 120` for an external CA over HTTP. For other modes, put `-f docker-compose.yml` after `docker compose`, followed by `-f docker-compose.https.yml` for HTTPS and/or `-f docker-compose.ca.yml` for the bundled CA. Use the same files for subsequent actions. For example, to start a local bundled CA and create the first administrator:
 
@@ -238,7 +238,7 @@ with a guided HTTPS configuration, use
 
 ## Certificate algorithms
 
-The official issuer uses Go 1.27.5. The image is blocked for distribution pending upstream fixes. See the [issuer lock](../scripts/issuer.json).
+Smallstep supplies the issuer image separately. The UI build does not rebuild or sign it. See `scripts/issuer.json` in the source checkout.
 
 New bundled installations create an ECDSA P-384 root and intermediate and an ES384 enrollment provisioner. Existing installations retain their CA identity and enrollment keys. Managed HTTPS issues a P-384 service key and rotates an older managed key after startup. The bundled step-ca server generates a P-256 key for its own HTTPS listener. Step UI offers hybrid X25519MLKEM768 key exchange with TLS 1.3 and supports classical clients.
 

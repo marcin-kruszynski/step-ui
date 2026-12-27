@@ -2,12 +2,12 @@
 
 ## Before switching to one image
 
-Keep 3.x running until you have a verified backup and a migration plan. First verify and pull the [online installer image](online.md) in a separate clean project. Test with separate copies and a disposable CA. The launchers stop on old services, live containers and retired variables. Inspect shell exports, .env, COMPOSE_FILE and site overrides. Direct Compose bypasses launcher checks.
+Keep 3.x running until you have a verified backup and a migration plan. For a 3.3.0 preview, follow the [standalone transition](online.md#existing-installations) with the matching local build. The launcher procedure below is archived and uses different storage. Test with separate copies and a disposable CA. The launchers stop on old services, live containers and retired variables. Inspect shell exports, .env, COMPOSE_FILE and site overrides. Direct Compose bypasses launcher checks.
 
 | Old | New |
 | --- | --- |
 | frontend and backend | step-ui, internal port 8080 |
-| STEP_UI_FRONTEND_IMAGE and STEP_UI_BACKEND_IMAGE | STEP_UI_IMAGE |
+| STEP_UI_FRONTEND_IMAGE and STEP_UI_BACKEND_IMAGE | `x-ui` in standalone Compose, STEP_UI_IMAGE in the launcher |
 | STEP_UI_API_PORT | STEP_UI_PORT for HTTP, STEP_UI_HTTPS_PORT for HTTPS |
 | API_URL, NEXT_PUBLIC_API_URL and INTERNAL_BACKEND_URL | /api on the panel origin, STEP_UI_ORIGIN for the public address |
 
@@ -15,7 +15,7 @@ For example, move a test client from http://localhost:8080/api/certs to http://l
 
 ## Rehearse on isolated copies
 
-Use the packaged Linux image with Docker Compose and Python 3 on the operator computer. No local Go or Node installation is needed. The package supplies the local commands `step-ui doctor` and `step-ui migrate`. Run them through the launchers below. They do not expose a restore API.
+**Archived launcher rehearsal only.** Do not run these commands against the standalone project. Use the packaged Linux image with Docker Compose and Python 3 on the operator computer. No local Go or Node installation is needed. The package supplies the local commands `step-ui doctor` and `step-ui migrate`. Run them through the launchers below. They do not expose a restore API.
 
 * For a **new** installation only, run `bash setup.sh new` or `setup.bat new` in a clean directory and type `NEW`. Enter cancels. For an unattended first installation with a prepared configuration, explicitly request `--no-build new`. Only the one-shot initializer receives permission to create a database. Servers always restart. A pending reservation, lost files or an uncertain history requires recovery of the complete set. Never use new to recover an existing installation.
 * For **4.x restart**, keep the original project, inventory, key and issuer. Leave migration inputs unset. Use `configure` only to edit an existing verified installation. With the panel stopped and original CA available (see [restart](operations.md)), run `bash setup.sh doctor`, then `bash setup.sh up`. Use the same mode flags and override on both commands. Startup rechecks the live issuer, the project, schema 400, protected settings and journal before opening the inventory for writes.
