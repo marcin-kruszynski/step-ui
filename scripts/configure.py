@@ -399,14 +399,25 @@ def configure(directory, args):
 
     selected = [BASE] + ([HTTPS] if https else []) + ([CA] if bundled else [])
     extras = [f for f in files if f not in (BASE, HTTPS, CA)]
-    if args.override and args.override not in extras:
+    if not files and not args.override:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from preflight import auto_override
+            extras = auto_override(directory)
+        finally:
+            sys.path.pop(0)
+    if files and (HTTPS in files)==https and (CA in files)==bundled:
+        selected, extras = files, []
+    if args.override and args.override not in selected + extras:
         extras.append(args.override)
     if any("|" in f for f in selected + extras):
         raise ValueError("A Compose path contains the list separator |.")
-    if bundled or https or extras:
-        edits.update(COMPOSE_PATH_SEPARATOR="|", COMPOSE_FILE="|".join(selected + extras))
-    else:
-        edits.update(COMPOSE_PATH_SEPARATOR=None, COMPOSE_FILE=None)
+    # Preserve the original spelling, order and separator for an unchanged list.
+    if selected + extras != files:
+        if bundled or https or extras or (directory / "compose.yml").exists():
+            edits.update(COMPOSE_PATH_SEPARATOR="|", COMPOSE_FILE="|".join(selected + extras))
+        else:
+            edits.update(COMPOSE_PATH_SEPARATOR=None, COMPOSE_FILE=None)
     # Custom reverse-proxy URLs remain an explicit operator choice.
     network_changed = https != (HTTPS in files) or any(
         key in edits and values.get(key) != edits[key]

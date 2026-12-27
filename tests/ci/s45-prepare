@@ -1,0 +1,21 @@
+#!/bin/bash
+# Local, non-root lab only. Pass a new private work directory outside this repo.
+set -euo pipefail
+umask 077
+work=$(realpath "${1:?private work directory}")
+[[ -O $work && $work != "$PWD"* && $(id -u) != 0 && $(stat -c %a "$work") == 700 ]]
+out="$work/s45-fixture"
+mkdir "$out"
+tmp=$(mktemp -d "$work/seed.XXXXXXXX")
+export HOME=$tmp DOCKER_CONFIG=$tmp/docker
+mkdir "$DOCKER_CONFIG"
+old=cde7536392ee6d52b308910b38300bffa7d751df
+git archive "$old" backend | tar -xf - -C "$tmp"
+git show "$old:scripts/init-step-ca.sh" > "$out/init.sh"
+cp tests/ci/s45-seed.go "$tmp/backend/seed.go"
+docker run --rm --name "s45-seed-$(cat /proc/sys/kernel/random/uuid)" --pull never \
+  --user "$(id -u):$(id -g)" -v "$tmp:/build" -w /build/backend -e HOME=/build -e GOPATH=/build/go \
+  golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e \
+  sh -ec 'GOPROXY=https://proxy.golang.org go mod download; GOPROXY=off go build -mod=readonly -o /build/seed seed.go'
+mv "$tmp/seed" "$out/seed"
+(cd "$out"; sha256sum seed init.sh > checks)

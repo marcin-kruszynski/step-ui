@@ -10,7 +10,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from policy import require
+from policy import require, PREVIOUS, VERSION
 from kit import LAB_GO, LAB_PYTHON, tag as local_tag, read
 
 SAFE_ENV=set('''STEP_UI_PROJECT STEP_UI_INSTALL DB_PATH PORT STEPPATH STEP_UI_ORIGIN STEP_UI_ORIGIN_EXPLICIT INITIAL_ADMIN_USERNAME
@@ -597,6 +597,10 @@ s.serve_forever()""")
             if rotate:
                 proxy_before=proxy_identity()
             def probe():
+                compiled = (root/'VERSION').read_text().strip()
+                require(compiled==read(root/'images.json')['compat']['version']==
+                        (PREVIOUS if baseline else VERSION),'installed product version')
+                compiled = PREVIOUS if ui['image']==previous else VERSION
                 actual(name,m)
                 app=cid('step-ui')
                 require(docker('exec',app,'id','-u').decode()==str(uid),'uid')
@@ -614,7 +618,7 @@ s.serve_forever()""")
                     return
                 print(docker('exec','-i',anchor,'python','-c',client+rotation if rotate else client,
                              'https://localhost:8443' if tls or proxy else 'http://localhost:8080',
-                             (root/'VERSION').read_text().strip(),os.environ['REV'] if os.environ['REV']!='uncommitted' else 'tree:'+os.environ['TREE'],
+                             compiled,os.environ['REV'] if os.environ['REV']!='uncommitted' else 'tree:'+os.environ['TREE'],
                              data=json.dumps(dict(username='operator',password=password)).encode()).decode())
             if rotate or files:
                 # The same established TCP/TLS socket must remain usable across reloads.

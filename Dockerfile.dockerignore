@@ -20,3 +20,6 @@ backend/**/*_test.go
 
 !scripts/distribution/*.lock
 !VERSION
+!scripts/init-step-ca.sh
+!scripts/issuer-start.sh
+!scripts/prepare-state.sh

@@ -123,6 +123,10 @@ func inventoryDigest(dir, original string) ([32]byte, error) {
 }
 
 func digestFiles(dir, original string, visit func(os.FileInfo) error) ([32]byte, error) {
+	return digestTree(dir, original, visit, "")
+}
+
+func digestTree(dir, original string, visit func(os.FileInfo) error, marker string) ([32]byte, error) {
 	h := sha256.New()
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -131,6 +135,9 @@ func digestFiles(dir, original string, visit func(os.FileInfo) error) ([32]byte,
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
+		}
+		if path == marker && info.IsDir() {
+			return filepath.SkipDir
 		}
 		meta := info
 		if original != "" {
@@ -240,6 +247,10 @@ func validateInventory(c *config.Config, source string, maintenance bool) error 
 	return checkInventory(c, source, maintenance, false)
 }
 func checkInventory(c *config.Config, source string, maintenance, allowStaged bool) error {
+	return inspectInventory(c, source, maintenance, allowStaged, false)
+}
+
+func inspectInventory(c *config.Config, source string, maintenance, allowStaged, automatic bool) error {
 	if _, e := os.Lstat(filepath.Join(filepath.Dir(c.DBPath), ".step-ui-copying")); !os.IsNotExist(e) && !allowStaged {
 		return errors.New("incomplete copy; restore into empty storage")
 	}
@@ -277,25 +288,38 @@ func checkInventory(c *config.Config, source string, maintenance, allowStaged bo
 		if version != 0 || schemas[source] != layout {
 			return errors.New("unknown or mismatched 3.x schema; verify the exact source release")
 		}
-		if project != os.Getenv("STEP_UI_EXPECTED_PROJECT") {
-			return errors.New("compare the original Compose project name with STEP_UI_EXPECTED_PROJECT")
-		}
-		var count int
-		record := os.Getenv("STEP_UI_KNOWN_RECORD")
-		if conn.QueryRow("SELECT count(*) FROM certificates").Scan(&count) != nil || count == 0 && record != "empty" {
-			return errors.New("verify original inventory count before upgrading")
-		}
-		if count > 0 {
-			id, serial, ok := strings.Cut(record, "/")
-			if !ok || id == "" || serial == "" || conn.QueryRow("SELECT count(*) FROM certificates WHERE id=? AND serial=?", id, serial).Scan(&count) != nil || count != 1 {
-				return errors.New("compare STEP_UI_KNOWN_RECORD with an original certificate ID and full serial")
+		if automatic {
+			// External CA installs can have an empty ca_settings table. A
+			// verified signing journal also records the original issuer.
+			query := "SELECT EXISTS(SELECT 1 FROM ca_settings WHERE root_fingerprint=?1)"
+			if source == "3.3.0" {
+				query += " OR EXISTS(SELECT 1 FROM operation_authorities WHERE id=1 AND fingerprint=?1)"
 			}
-		}
-		if db.RootID(os.Getenv("STEP_UI_TRUSTED_ROOT")) != c.CARootFingerprint {
-			return errors.New("compare STEP_UI_TRUSTED_ROOT with the original CA")
-		}
-		if err = checkBackup(c); err != nil {
-			return err
+			var matched bool
+			if conn.QueryRow(query, c.CARootFingerprint).Scan(&matched) != nil || !matched {
+				return errors.New("no recorded issuer match; verify the original CA offline")
+			}
+		} else {
+			if project != os.Getenv("STEP_UI_EXPECTED_PROJECT") {
+				return errors.New("compare the original Compose project name with STEP_UI_EXPECTED_PROJECT")
+			}
+			var count int
+			record := os.Getenv("STEP_UI_KNOWN_RECORD")
+			if conn.QueryRow("SELECT count(*) FROM certificates").Scan(&count) != nil || count == 0 && record != "empty" {
+				return errors.New("verify original inventory count before upgrading")
+			}
+			if count > 0 {
+				id, serial, ok := strings.Cut(record, "/")
+				if !ok || id == "" || serial == "" || conn.QueryRow("SELECT count(*) FROM certificates WHERE id=? AND serial=?", id, serial).Scan(&count) != nil || count != 1 {
+					return errors.New("compare STEP_UI_KNOWN_RECORD with an original certificate ID and full serial")
+				}
+			}
+			if db.RootID(os.Getenv("STEP_UI_TRUSTED_ROOT")) != c.CARootFingerprint {
+				return errors.New("compare STEP_UI_TRUSTED_ROOT with the original CA")
+			}
+			if err = checkBackup(c); err != nil {
+				return err
+			}
 		}
 	} else {
 		var name, pin, signature, proof string
@@ -322,6 +346,10 @@ func checkInventory(c *config.Config, source string, maintenance, allowStaged bo
 }
 
 func verifyConfig(c *config.Config) error {
+	return verifyStart(c, os.Getenv("STEP_UI_INSTALL") == "restart")
+}
+
+func verifyStart(c *config.Config, committed bool) error {
 	origin, err := c.BrowserOrigin()
 
 	u, parseErr := url.Parse(origin)
@@ -355,7 +383,7 @@ func verifyConfig(c *config.Config) error {
 		if errors.As(e, &identity) || !(errors.As(e, &network) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, catrust.ErrUnavailable) || errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
 			return false
 		}
-		if os.Getenv("STEP_UI_INSTALL") != "restart" || os.Getenv("STEP_UI_SOURCE") != "" || !uitls.Cached(os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_HOST"), c.CARootFingerprint) {
+		if !committed || os.Getenv("STEP_UI_SOURCE") != "" || !uitls.Cached(os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_HOST"), c.CARootFingerprint) {
 			return false
 		}
 		log.Print("CA unreachable. Using verified cached HTTPS identity. Issuance unavailable until CA recovery.")

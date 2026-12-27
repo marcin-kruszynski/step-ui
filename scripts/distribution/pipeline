@@ -17,6 +17,9 @@ HOME=$(mktemp -d "$work/home.XXXXXXXX")
 export HOME DOCKER_CONFIG=$HOME/.docker TMPDIR=$HOME
 export RUN_ID=${3:?run identifier}
 [[ $RUN_ID =~ ^[a-z0-9-]{8,50}$ ]]
+if [[ -z ${GITHUB_SHA:-} && $1 =~ ^(amd64|arm64|assemble|native)$ ]]; then
+  PYTHONPATH=scripts/distribution python3 -B -c 'from compose_trial import check_fixture, Path, sys; check_fixture(Path(sys.argv[1])/"s45-fixture")' "$work"
+fi
 source tests/ci/tree
 snapshot "$HOME" >"$HOME/tree"
 read -r TREE <"$HOME/tree"
@@ -115,6 +118,13 @@ final_test(){
   if [[ $mode == native ]]; then
     local official="smallstep/step-ca:0.31.0@$(jq -er .index scripts/issuer.json)"
     docker image inspect --platform "linux/$a" "$official" >/dev/null 2>&1 || docker pull --platform "linux/$a" "$official"
+    if [[ -z ${GITHUB_SHA:-} ]]; then
+      pin=$(sed -n 's/.*sha512.*pw.tgz.* = "\([^"]*\)".*/\1/p' tests/ci/check.Dockerfile)
+      [[ -n $pin && $(openssl dgst -sha512 -binary "$work/pw.tgz" | openssl base64 -A) == "$pin" ]]
+      mkdir "$HOME/browser"
+      tar -xf "$work/pw.tgz" --strip-components=1 -C "$HOME/browser"
+      python3 -B "$S/compose_trial.py" "$pack" "$a"
+    fi
     python3 -B "$S/online_lab.py" "$work" "$a"
   fi
   echo "PASS $TREE $REV $RUN_ID $a $(hash "$pack/SHA256SUMS")" >"$work/$a.tested"
@@ -188,7 +198,8 @@ case $mode in
   assemble|stage|diagnostic)
     if [[ $mode == assemble ]]; then
       [[ $REV != uncommitted ]] || { echo 'Rejected uncommitted source'; exit 1; }
-      (cd "$repo"; bash tests/ci/run all "$TREE" "" "$HOME" "${6:-checkout}")
+      (cd "$repo"; bash tests/ci/run all "$TREE" "" "$HOME" "${6:-checkout}" compose-browser)
+      (set -C; cp -n "$HOME/pw.tgz" "$work/pw.tgz"; cmp "$HOME/pw.tgz" "$work/pw.tgz")
     fi
     if [[ $mode == stage ]]; then [[ $REV != uncommitted && $REV == "$GITHUB_SHA" ]]; fi
     anchors=("${4:?amd64 proof}" "${5:?arm64 proof}")

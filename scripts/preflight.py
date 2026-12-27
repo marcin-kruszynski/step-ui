@@ -481,7 +481,10 @@ def original_mapping():
     raw = Path("images.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != PACKAGED_HASH:
         sys.exit("Original package mapping changed")
-    return json.loads(raw)
+    mapping = json.loads(raw)
+    if mapping["compat"]["version"] != Path("VERSION").read_text().strip():
+        sys.exit("Original package version changed")
+    return mapping
 
 
 def issuer(services):
@@ -660,6 +663,32 @@ def maintenance(model, files, action):
         sys.exit(result.returncode)
 
 
+def auto_override(directory):
+    # Compose 5 selects the first existing override independently of the base name.
+    for stem in ("compose", "docker-compose"):
+        for suffix in ("yml", "yaml"):
+            name = f"{stem}.override.{suffix}"
+            if (directory / name).exists():
+                return [name]
+    return []
+
+
+def legacy_default(*options):
+    """Preserve the launcher's original base without overriding saved file lists."""
+    delivered_files()
+    if os.environ.get("COMPOSE_FILE"):
+        return []
+    if len(options)%2 or any(key not in ("-p","--project-name","--env-file","--profile","--project-directory")
+                             for key in options[::2]):
+        sys.exit("Invalid diagnostic options.")
+    output = subprocess.check_output(
+        ["docker", "compose", *options, "-f", "docker-compose.yml", "config", "--environment"],
+        text=True, stderr=subprocess.DEVNULL)
+    if any(line.startswith("COMPOSE_FILE=") and line != "COMPOSE_FILE=" for line in output.splitlines()):
+        return []
+    return ["docker-compose.yml", *auto_override(Path.cwd())]
+
+
 def check(files, phase="check"):
     delivered_files()
 
@@ -716,4 +745,11 @@ def check(files, phase="check"):
 
 
 if __name__ == "__main__":
-    check(sys.argv[2:], sys.argv[1])
+    if sys.argv[1] == "legacy-default":
+        try:
+            names = legacy_default(*sys.argv[2:])
+            print(" ".join("-f "+name for name in names) or "saved")
+        except (OSError, subprocess.SubprocessError):
+            sys.exit("Cannot resolve the original Compose file selection.")
+    else:
+        check(sys.argv[2:], sys.argv[1])

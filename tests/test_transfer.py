@@ -1,6 +1,7 @@
 """Check the platform handoff inventory against the installers the kit delivers."""
 
 import hashlib
+import runpy
 import json
 import os
 import re
@@ -46,6 +47,44 @@ def refused(call, reason):
             raise SystemExit("unexpected refusal " + str(error))
         return
     raise SystemExit("accepted " + reason)
+
+
+def versions(root):
+    kit, _ = package(root)
+    from compose_trial import builds, checked_start
+    old, new = '4.0.1-0', '4.0.1-dev'
+    for version,tree in [(old,b'abc-previous'),(new,b'abc')]:
+        chunk = b'let a="'+version.encode()+b'";jsxs("footer",{children:["Step UI",a&&` ${a} Build '+tree+b'`]})'
+        assert kit.compiled_footer(chunk,version,tree)
+        assert not kit.compiled_footer(chunk,version,tree+b'-other')
+        assert not kit.compiled_footer(chunk,old if version==new else new,tree)
+        if version==old:
+            assert not kit.compiled_footer(chunk,version,b'abc')
+    assert builds(True)==[('2','ui')]
+    assert builds(False)==[('1','previous'),('2','ui')]
+    reg = Mock()
+    reg.get.return_value=b'wrong index'
+    with patch('compose_trial.run',return_value=''), patch('compose_trial.compose') as compose:
+        compose.return_value=json.dumps({'services':{'step-ui':{'image':'lab:'+new}}})
+        refused(lambda: checked_start(reg,'lab:'+new,'sha256:'+'1'*64,None),'registry tag changed before startup')
+        compose.assert_called_once_with('config','--format','json')
+    maps = {}
+    for folder,product,_ in kit.INSTALLERS:
+        version = old if product=='previous' else new
+        mapping = json.loads((root/folder/'images.json').read_text())
+        assert (root/folder/'VERSION').read_text().strip()==mapping['compat']['version']==version
+        maps[folder]=mapping
+    a,b=maps['fixture'],maps['install']
+    ordinary=runpy.run_path(str(ROOT/'scripts/switch-ui.py'))['compatible']
+    assert ordinary(a,a) and not ordinary(a,b) and not ordinary(b,a)
+    for folder in ('fixture','install'):
+        check=runpy.run_path(str(root/folder/'scripts/switch-ui.py'))['compatible']
+        assert check(a,b) and check(b,a) and check(a,a) and check(b,b)
+        assert not check(a,maps['install-ca'])
+        for key,value in [('arch','arm64'),('schema',399),('external',False),('other',1),
+                          ('version',old),('version','4.0.1-dev.0'),('version','4.0.0')]:
+            bad=dict(b,compat={**b['compat'],key:value})
+            assert not check(a,bad), key
 
 
 def accepted(root):
@@ -99,31 +138,27 @@ DELETE_KEY = re.compile(r"(?m)^\s*rm\s+[^\n]*root_ca_key")
 
 
 def references_of(folder):
-    """Every file a delivered package points at, with the anchor it names.
-
-    The start instruction and the delivered scripts must find every file they
-    name. A shipped document may also point at documentation the package does
-    not carry; such a target only has to resolve when it is inside the package.
-    """
+    """Resolve all local links, counting Compose examples from the start guide only."""
     found = []
     for doc in sorted((folder / "docs").glob("*.md")):
-        required = doc.name == "START-PL.md"
+        start = doc.name == "online.md"
         for target in DOC_LINK.findall(doc.read_text()):
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
             name, _, anchor = target.partition("#")
-            found.append((doc.parent, name, anchor, required))
+            found.append((doc.parent, name or doc.name, anchor, start))
     for script in DELIVERED:
         path = folder / script
         if path.is_file():
             for name in re.findall(r"docs/[A-Za-z0-9._-]+\.md", path.read_text()):
-                found.append((folder, name, "", True))
+                found.append((folder, name, "", False))
     return found
 
 
 def anchors(path):
-    found = set()
-    for line in path.read_text().splitlines():
+    content = path.read_text()
+    found = set(re.findall(r'<a id="([^"]+)"', content))
+    for line in content.splitlines():
         if line.startswith("#"):
             text = re.sub(r"[^\w\s-]", "", line.lstrip("#").strip().lower())
             found.add(re.sub(r"\s+", "-", text))
@@ -133,24 +168,69 @@ def anchors(path):
 def references(root):
     """Every package carries the files its own instructions and scripts name."""
     kit, _ = package(root)
-    for folder, _, _ in kit.INSTALLERS:
+    for folder, _, ca in kit.INSTALLERS:
         delivered = root / folder
         manifest = json.loads((delivered / "files.json").read_text())["files"]
-        instructions = delivered / "docs/operations.md"
-        if "docs/operations.md" not in manifest or not instructions.is_file():
-            raise SystemExit(folder + " does not deliver docs/operations.md")
-        digest = hashlib.sha256(instructions.read_bytes()).hexdigest()
-        if manifest["docs/operations.md"] != digest:
-            raise SystemExit(folder + " authenticates a different docs/operations.md")
-        for base, name, anchor, required in references_of(delivered):
+        for name in ("docs/online.md", "docs/operations.md"):
+            instructions = delivered / name
+            if not instructions.is_file():
+                raise SystemExit(folder + " does not deliver " + name)
+            if manifest.get(name) != hashlib.sha256(instructions.read_bytes()).hexdigest():
+                raise SystemExit(folder + " authenticates a different " + name)
+        if not ca and any((delivered / name).exists() for name in
+                          ("docker-compose.ca.yml", "scripts/init-step-ca.sh", "scripts/issuer.json")):
+            raise SystemExit(folder + " includes bundled CA files")
+        examples = set()
+        for base, name, anchor, start in references_of(delivered):
             target = base / name
             inside = target.is_file() and delivered.resolve() in target.resolve().parents
             if not inside:
-                if required:
-                    raise SystemExit(folder + " references a missing file " + name)
-                continue
+                raise SystemExit(folder + " references a missing file " + name)
+            rel = target.resolve().relative_to(delivered.resolve()).as_posix()
+            if manifest.get(rel) != hashlib.sha256(target.read_bytes()).hexdigest():
+                raise SystemExit(folder + " does not authenticate " + rel)
+            if start and rel.startswith("compose."):
+                original = rel.removesuffix(".md")
+                examples.add(original)
+                source = (ROOT / original).read_text()
+                example = target.read_text()
+                if not ca and "smallstep/step-ca" in source:
+                    if (delivered / original).exists() or not rel.endswith(".md"):
+                        raise SystemExit(folder + " has runnable issuer material in " + rel)
+                    if not example.endswith("```yaml\n" + source + "```\n"):
+                        raise SystemExit(folder + " changed the reference " + rel)
+                elif rel != original or example != source:
+                    raise SystemExit(folder + " changed the linked example " + rel)
             if anchor and anchor not in anchors(target):
                 raise SystemExit(folder + " references a missing section " + name + "#" + anchor)
+
+        if examples != {"compose.yml", "compose.external.yml", "compose.existing.yml",
+                        "compose.existing.https.yml", "compose.bundled-existing.yml",
+                        "compose.bundled-existing.https.yml"}:
+            raise SystemExit(folder + " incomplete Compose references")
+
+
+def tampered(root):
+    """Both the transfer and the installed verifier reject incomplete or edited files."""
+    kit, transfer = package(root)
+    check = [sys.executable, "-IB", "-c",
+             "import runpy; runpy.run_path('scripts/preflight.py')['delivered_files']()"]
+    for folder, _, ca in kit.INSTALLERS:
+        delivered = root / folder
+        subprocess.run(check, cwd=delivered, check=True)
+        for name in ("docs/online.md", "compose.external.yml",
+                     "compose.yml" if ca else "compose.yml.md"):
+            path = delivered / name
+            original = path.read_bytes()
+            path.unlink()
+            for missing in (True, False):
+                if not missing:
+                    path.write_bytes(original + b"changed")
+                refused(lambda: transfer.inventory(root, ARCH, "pending"), "installer mismatch " + name)
+                result = subprocess.run(check, cwd=delivered, capture_output=True, text=True)
+                if result.returncode != 1 or result.stderr.strip() != "Delivered package file changed: " + name:
+                    raise SystemExit(folder + " unexpected verification result for " + name)
+            path.write_bytes(original)
 
 
 def escrow(root):
@@ -195,14 +275,14 @@ def escrow(root):
             raise SystemExit("the original must be removed once, in the last step")
         if "cmp -s" not in removal[0] or "/escrow:ro" not in removal[0] or "/backup:ro" not in removal[0]:
             raise SystemExit("the removal is not guarded by the escrow and the verified backup")
-        for name in ("docs/START-PL.md", "docs/migration.md", "scripts/init-step-ca.sh"):
+        for name in ("docs/online.md", "docs/migration.md", "scripts/init-step-ca.sh"):
             path = delivered / name
             if path.is_file() and DELETE_KEY.search(path.read_text()):
                 raise SystemExit(name + " repeats the unsafe removal order")
 
 
-SCENARIOS = dict(accepted=accepted, unknown=unknown, missing=missing, record=record,
-                 references=references, escrow=escrow)
+SCENARIOS = dict(versions=versions, accepted=accepted, unknown=unknown, missing=missing, record=record,
+                 references=references, tampered=tampered, escrow=escrow)
 
 
 class ContainerInspectionTests(unittest.TestCase):
@@ -320,6 +400,9 @@ esac
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS " + scenario, result.stdout)
 
+    def test_compiled_versions_and_local_switch(self):
+        self.check('versions')
+
     def test_delivered_installers_pass_the_inventory(self):
         self.check("accepted")
 
@@ -334,6 +417,9 @@ esac
 
     def test_every_package_carries_the_files_it_references(self):
         self.check("references")
+
+    def test_missing_and_modified_guides_and_examples_are_rejected(self):
+        self.check("tampered")
 
     def test_escrow_migration_removes_only_after_offline_verification(self):
         self.check("escrow")

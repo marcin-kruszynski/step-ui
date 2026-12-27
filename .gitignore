@@ -105,3 +105,4 @@ __pycache__/
 /.step-ui-inventory
 /.step-ui-inventory.pending
 /.step-ui-transport
+/.step-ui/

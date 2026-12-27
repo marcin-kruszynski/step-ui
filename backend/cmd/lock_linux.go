@@ -105,3 +105,47 @@ func readOnly(path string) bool {
 	var stat unix.Statfs_t
 	return unix.Statfs(path, &stat) == nil && stat.Flags&unix.ST_RDONLY != 0
 }
+
+// An idle DELETE-mode connection holds no POSIX lock. A write lease
+// detects even this case. Never rely on the probe for exclusion: keep
+// the SQLite byte range locked across all opens, copies and validation.
+func freezeSource(path string) (func() error, func(), error) {
+	busy := fmt.Errorf("stop all processes using the original SQLite database")
+	f, err := os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, busy
+	}
+	initial, err := f.Stat()
+	probe := func() error {
+		if !sameInventory(path, initial) {
+			return busy
+		}
+		if _, e := unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_WRLCK); e != nil {
+			return busy
+		}
+		if _, e := unix.FcntlInt(f.Fd(), unix.F_SETLEASE, unix.F_UNLCK); e != nil {
+			return busy
+		}
+		return nil
+	}
+	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 0}
+	if err != nil || !initial.Mode().IsRegular() || initial.Sys().(*syscall.Stat_t).Nlink != 1 ||
+		syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil ||
+		syscall.FcntlFlock(f.Fd(), unix.F_OFD_SETLK, &lock) != nil || probe() != nil {
+		f.Close()
+		return nil, nil, busy
+	}
+	return probe, func() { f.Close() }, nil
+}
+
+func lockFolder(path string) (func(), error) {
+	f, e := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
+	if e != nil {
+		return nil, e
+	}
+	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		f.Close()
+		return nil, e
+	}
+	return func() { f.Close() }, nil
+}

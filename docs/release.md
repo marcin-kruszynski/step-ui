@@ -1,8 +1,10 @@
 # Release operator
 
+**Archived procedure for a withdrawn release.** Do not publish, install or advance any tags from this runbook. For the isolated preview see [standalone Compose](online.md).
+
 **The account and registry checks below apply only to `ghcr.io/marcin-kruszynski/step-ui` 4.0.0.** They cover the verified linux/amd64 and linux/arm64 images, their shared index and the tags v4.0.0, 4.0.0, 4.0, 4 and latest. GHCR confirms acceptance of data without independently identifying the writer of each request. This decision covers no other release, package or deployment.
 
-These are future operator steps, each subject to approval. Nothing in CI publishes to Git, GitHub Releases or a registry. Only use a trusted Linux workstation, the reviewed clean master checkout, a private directory on local storage and an exclusive publication window. Prevent concurrent writers. Registry tags lack an atomic compare-and-swap guarantee. Never use a diagnostic bundle, fixture, candidate, local signature, copied artifact name or a local description of a run as authorization.
+These historical steps required separate approval. Nothing in CI publishes to Git, GitHub Releases or a registry. Only use a trusted Linux workstation, the reviewed clean master checkout, a private directory on local storage and an exclusive publication window. Prevent concurrent writers. Registry tags lack an atomic compare-and-swap guarantee. Never use a diagnostic bundle, fixture, candidate, local signature, copied artifact name or a local description of a run as authorization.
 
 ## Rehearse locally
 
@@ -17,7 +19,7 @@ env -i HOME="$lab/home" TMPDIR="$lab/tmp" PATH=/usr/local/bin:/usr/bin:/bin \
 bash tests/ci/registry-smoke "$lab/tmp" "$lab/tools"
 ```
 
-The CLI tests use a pseudo-terminal for decisions, a separate pipe for a synthetic credential and anonymous pipes for simulated service responses. They replace only the checkout and transport. They exercise account changes, rejected grants, failed readbacks, lost replies and recovery without network access. The separate registry smoke test checks byte preservation, setup pull and execution on AMD64 and ARM64. It does not test the Step UI application.
+The CLI tests use a pseudo-terminal for decisions, a separate pipe for a synthetic credential and anonymous pipes for simulated service responses. The archived simulations use a synthetic historical version and replace the publication gate, checkout and transport inside the tests. Separate tests exercise the live refusal gate. They exercise account changes, rejected grants, failed readbacks, lost replies and recovery without network access. The separate registry smoke test checks byte preservation, setup pull and execution on AMD64 and ARM64. It does not test the Step UI application.
 
 After review, use the [full rehearsal](distribution.md) on the final clean commit. With the five historical commits present but no Git tags, use the following local-only variant. Keep enough disk space for both architectures, scan reports, registry, TARs and temporary exports.
 
@@ -25,6 +27,7 @@ After review, use the [full rehearsal](distribution.md) on the final clean commi
 set -euo pipefail
 work=$(mktemp -d "$lab/tmp/full.XXXXXXXX")
 cp -R "$lab/tools" "$work/tools"
+bash tests/ci/s45-prepare "$work"
 run=$(openssl rand -hex 12)
 bash scripts/distribution/run amd64 "$work" "$run"
 amd=$(cat "$work/amd64.digest")

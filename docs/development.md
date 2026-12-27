@@ -65,3 +65,15 @@ The image provides its own health check. Compare /api/version with the
 image revision before switching users over.
 
 See [Local checks and the 3.x reference](ci.md) for all CI jobs, offline browser tests and release rehearsals.
+
+## Configuration and script map
+
+| Path | Consumers and dependencies |
+| --- | --- |
+| [Standalone Compose](online.md) | The default `compose.yml` and five `compose.*.yml` files are independent. Two start new panels and four preserve the CA and transport choices of existing installations. The installer, transfer tests and `scripts/distribution/compose_trial.py` depend on these examples. |
+| Source build | `scripts/build.sh` snapshots the checkout via `tests/ci/tree` and combines `docker-compose.yml` with `docker-compose.build.yml`. Set `STEP_UI_IMAGE` for the preview as shown in [image preparation](online.md#prepare-the-local-image). The default `step-ui:local` does not match the examples. |
+| Runtime | The Dockerfile copies `issuer-start.sh`, `init-step-ca.sh` and `prepare-state.sh` from `scripts/` into the UI image. Standalone initialization depends on these files even without a launcher. |
+| [Archived launchers](deployment.md#archived-launcher-reference) | `setup.sh` and `setup.bat` use `scripts/configure.py`, `scripts/preflight.py`, `example.env` and the base file. The CA and HTTPS overlays use `init-step-ca.sh` and `init-tls.sh`. The provisioner example mounts a secret. The kit and launcher tests still exercise these paths. |
+| [Distribution rehearsal](distribution.md) | `scripts/distribution/` builds and verifies kits. The issuer lock pins the CA. `switch-ui.py` and `check-return.py` support switching and recovery checks. Keep the authenticated file lists and CI build context in sync. |
+
+`scripts/image-info.sh` is a removal candidate. The Dockerfile writes build metadata directly and no in-tree caller was found. Check external builders before retiring it. Retiring the launcher overlays would first require replacing their kit, migration and CI consumers. Keep the base file for builds.

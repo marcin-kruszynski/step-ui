@@ -11,7 +11,11 @@ ARG GIT_SHA=uncommitted
 ARG SOURCE_TREE=unknown
 ARG UI_FIXTURE
 ARG APP_VERSION
-RUN --network=none test "$APP_VERSION" = "$(cat /VERSION)" && NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
+RUN --network=none case "$UI_FIXTURE" in \
+    "") test "$APP_VERSION" = "$(cat /VERSION)" ;; \
+    -previous) test "$(cat /VERSION)" = 4.0.1-dev && test "$APP_VERSION" = 4.0.1-0 ;; \
+    *) exit 1 ;; esac && \
+    NEXT_PUBLIC_APP_VERSION=$APP_VERSION NEXT_PUBLIC_BUILD_ID=$SOURCE_TREE$UI_FIXTURE API_URL=s38-ignored-marker npm run build && ! grep -rq s38-ignored-marker out
 COPY tests/ci/inventory.cjs ./
 RUN --network=none node inventory.cjs > web.required && cd out && sha256sum -c ../web.required > /dev/null
 RUN --network=none cd out && find . -type f -exec sha256sum {} + > /src/web.sha256
@@ -27,7 +31,7 @@ RUN if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then apt-get update && apt-ge
 RUN --network=none if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then cd /var/cache/apt/archives && sha256sum -c /cross.lock && dpkg -i *.deb; fi
 COPY backend/ .
 RUN --network=none set -eu; if [ "$BUILDARCH:$TARGETARCH" = amd64:arm64 ]; then export CC=aarch64-linux-gnu-gcc; fi; CGO_ENABLED=1 GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /rootfs/app/main ./cmd
-RUN --network=none install -d -m 0700 -o 1000 -g 1000 /rootfs/app/data
+RUN --network=none install -d -m 0700 -o 1000 -g 1000 /rootfs/app/data /rootfs/app/state
 RUN --network=none mkdir -p /rootfs/usr/local/bin && ln -s /app/main /rootfs/usr/local/bin/step-ui
 ARG APP_VERSION
 ARG GIT_SHA=uncommitted
@@ -62,3 +66,6 @@ CMD ["./main"]
 COPY --from=web /src/out /app/web
 COPY --from=web /src/web.sha256 /app/web.sha256
 COPY --from=web /src/web.required /app/web.required
+COPY scripts/init-step-ca.sh /app/issuer/bootstrap.sh
+COPY scripts/issuer-start.sh /app/issuer/start.sh
+COPY scripts/prepare-state.sh /app/issuer/prepare-state.sh

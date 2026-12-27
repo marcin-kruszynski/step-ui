@@ -76,10 +76,10 @@ func CheckMigration(dir, host, fp, source string) error {
 	if dir == "" || source == "" {
 		return errors.New("supply STEP_UI_TLS_SOURCE_ID and the stopped TLS copies")
 	}
-	return checkCopies(dir, "/backup-tls", "/supplied", "/backup-supplied", host, fp, source)
+	return CheckCopies(dir, "/backup-tls", "/supplied", "/backup-supplied", host, fp, source)
 }
 
-func checkCopies(dir, backup, live, saved, host, fp, source string) error {
+func CheckCopies(dir, backup, live, saved, host, fp, source string) error {
 	managed, err := IsManaged(dir)
 	if err != nil {
 		return err

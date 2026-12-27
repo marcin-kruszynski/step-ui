@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tarfile
 
-from policy import require, SOURCE, VERSION, stable
+from policy import require, SOURCE, VERSION, PREVIOUS, stable, upgrade
 
 ARCHES = ('amd64', 'arm64')
 OCI = 'application/vnd.oci.image.'
@@ -36,9 +36,12 @@ def labels(config):
     return config['config']['Labels']
 
 
-def validate(index, fetch, version, revision=None, tree=None, run=None):
+def validate(index, fetch, version, revision=None, tree=None, run=None, *, fixture=False):
     """Fetch by digest, never by a tag supplied in metadata."""
-    stable(version)
+    if fixture:
+        upgrade(version, VERSION)
+    elif not (version == VERSION == '4.0.1-dev'):
+        stable(version)
     doc = json.loads(index)
     require(doc['schemaVersion']==2 and doc['mediaType']==INDEX and len(doc['manifests'])==2, 'index')
     metadata = doc['annotations']
@@ -69,21 +72,22 @@ def validate(index, fetch, version, revision=None, tree=None, run=None):
         fields = {'org.opencontainers.image.source':SOURCE, 'org.opencontainers.image.version':version,
                   'org.opencontainers.image.revision':revision, 'io.step-ui.tree':tree, 'io.step-ui.run':run}
         require(all(v is None or labels(cfg).get(k)==v for k,v in fields.items())
-                and 'io.step-ui.fixture' not in labels(cfg), 'image source')
+                and (labels(cfg).get('io.step-ui.fixture')=='previous' if fixture else 'io.step-ui.fixture' not in labels(cfg)), 'image source')
         for layer in manifest['layers']:
             check(layer, LAYER)
     return refs, configs
 
 
-def export(work, dest, revision, tree, run):
+def export(work, dest, revision, tree, run, *, fixture=False):
+    product, version = ('previous', PREVIOUS) if fixture else ('ui', VERSION)
     (dest/'blobs/sha256').mkdir(parents=True)
     descriptors = []
     for arch in ARCHES:
         folder = work/arch
-        with tarfile.open(folder/'ui.tar') as archive:
+        with tarfile.open(folder/(product+'.tar')) as archive:
             entry, = json.load(archive.extractfile('index.json'))['manifests']
             manifest = archive.extractfile(blob(entry['digest'])).read()
-            require(entry['digest']==json.loads((folder/'ui.build.json').read_bytes())['containerimage.digest'],
+            require(entry['digest']==json.loads((folder/(product+'.build.json')).read_bytes())['containerimage.digest'],
                     'different build manifest')
             desc = descriptor(manifest, MANIFEST)
             require(desc.items() <= entry.items(), 'build descriptor')
@@ -97,9 +101,9 @@ def export(work, dest, revision, tree, run):
                     (dest/name).write_bytes(data)
     index = encode(dict(schemaVersion=2, mediaType=INDEX, manifests=descriptors,
                         annotations={'org.opencontainers.image.source':SOURCE,
-                                     'org.opencontainers.image.version':VERSION,
+                                     'org.opencontainers.image.version':version,
                                      'org.opencontainers.image.revision':revision}))
-    validate(index, lambda d,k: (dest/blob(d)).read_bytes(), VERSION, revision, tree, run)
+    validate(index, lambda d,k: (dest/blob(d)).read_bytes(), version, revision, tree, run, fixture=fixture)
     (dest/'index.json').write_bytes(index)
     (dest/'oci-layout').write_bytes(encode({'imageLayoutVersion':'1.0.0'}))
     return index

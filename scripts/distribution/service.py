@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urljoin
 import zipfile
 
 from oci import sha, encode
-from policy import require, REPO, VERSION, tags
+from policy import require, REPO, VERSION, tags, publication
 from transport import request, Registry
 import material
 import oci
@@ -60,6 +60,7 @@ def download(url, headers):
 
 class Service:
     def __init__(self, token, revision, tree, run, attempt):
+        publication(VERSION)
         self.token = token
         self.rev, self.tree = revision,tree
         self.run, self.attempt = run,attempt
@@ -74,6 +75,7 @@ class Service:
 
     def bind_release(self, root, index, phase, image, version):
         """Limit the account-based GHCR evidence to the verified S44 graph."""
+        publication(version)
         require(version==VERSION=='4.0.0' and tags(version)==(FIXED,MOVING)
                 and (USER,UID)==('marcin-kruszynski',3131341)
                 and REPO=='marcin-kruszynski/step-ui' and image=='ghcr.io/'+REPO

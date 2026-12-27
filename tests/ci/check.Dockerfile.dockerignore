@@ -34,7 +34,15 @@
 !tests/ci/server
 !scripts/distribution/installer.py
 !scripts/distribution/oci.py
+!scripts/distribution/compose_trial.py
+!scripts/distribution/online_lab.py
 !scripts/distribution/release.py
 !scripts/distribution/service.py
 !scripts/distribution/material.py
 !scripts/distribution/transport.py
+!compose.yml
+!compose.external.yml
+!compose.existing.yml
+!compose.existing.https.yml
+!compose.bundled-existing.yml
+!compose.bundled-existing.https.yml

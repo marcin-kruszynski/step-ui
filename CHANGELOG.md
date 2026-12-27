@@ -1,10 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- [Start locally](docs/online.md) with one Compose file, Step UI 4.0.1-dev and a separate pinned Step CA. This development image is for isolated testing only.
+- Verify both architectures against the same OCI index and rehearse updates using two compiled versions.
+
 ## 4.0.0
 
-- Install the tested Linux AMD64 or ARM64 image by index digest with [Compose](docs/online.md). Use an external CA by default. Keep the optional Smallstep issuer separate.
+**Withdrawn.** The following describes the historical release. For the isolated source preview use [standalone Compose](docs/online.md).
+
+- The Linux AMD64 and ARM64 images used an index digest and an external CA by default, with a separate optional Smallstep issuer.
 - Before moving from 3.x, stop writers, verify a full backup and rehearse [migration](docs/migration.md) on copies. Keep the old set for rollback. Never open migrated data in 3.x.
-- Terminate HTTPS in Go and reload verified certificates. Use the original Step CA 0.31.0 only in isolated tests while its image fails the security gate.
+- Terminate HTTPS in Go and reload verified certificates. The isolated trial uses the separate official Step CA 0.31.0 image.
 
 - Rehearse offline installation on Linux amd64 and arm64 with a single UI index, signed checksums and test-only keys.
 - Serve the exported panel and API from one Go image and one address. Compose uses prepared images. Review old API clients, image overrides and file permissions before installing.

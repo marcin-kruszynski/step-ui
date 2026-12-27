@@ -300,11 +300,11 @@ func TestSuppliedCopyCommitment(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	check := func() error { return checkCopies(dir, backup, live, saved, host, "", id) }
+	check := func() error { return CheckCopies(dir, backup, live, saved, host, "", id) }
 	if e = check(); e != nil {
 		t.Fatal(e)
 	}
-	if checkCopies(dir, backup, live, live, host, "", id) == nil {
+	if CheckCopies(dir, backup, live, live, host, "", id) == nil {
 		t.Fatal("alias")
 	}
 	other, second, _ := testPEM(t, time.Now())

@@ -20,14 +20,38 @@ def compose(*args, data=None):
                            stderr=sp.DEVNULL, timeout=180).strip()
 
 
+# Only authenticated local test kits enable a version transition.
+LOCAL_PAIR = None
+
+
+def compatible(original, target):
+    old, new = original['compat'], target['compat']
+    if old.get('schema') != 400 or not old.get('version'):
+        return False
+    if LOCAL_PAIR is None:
+        return old == new
+    if old['version'] not in LOCAL_PAIR or new.get('version') not in LOCAL_PAIR:
+        return False
+    def local_ref(mapping):
+        product = 'previous' if mapping['compat']['version']==LOCAL_PAIR[0] else 'ui'
+        return mapping['images']['ui'][0] == f"s40-{mapping['run']}-{product}:{old['arch']}"
+    return (dict(old, version=new['version']) == new and old.get('external') is True
+            and old.get('arch') in ('amd64','arm64')
+            and local_ref(original) and local_ref(target))
+
+
 def switch(path, expected):
     original=preflight.original_mapping()
     raw=Path(path).read_bytes()
     require(hashlib.sha256(raw).hexdigest()==expected,'Unverified target mapping')
     target=json.loads(raw)
-    require(original['images']==preflight.PACKAGED and original['compat'].get('schema')==400 and original['compat']==target['compat'],
+    require(original['images']==preflight.PACKAGED and compatible(original,target),
             'Incompatible issuer or inventory')
     require(preflight.RECORD.is_file() and not preflight.PENDING.exists(),'Missing stable inventory')
+    defaults = preflight.legacy_default()
+    if defaults:
+        os.environ['COMPOSE_PATH_SEPARATOR']='|'
+        os.environ['COMPOSE_FILE']='|'.join(defaults)
     preflight.check([], 'switch')
     model=json.loads(compose('config','--format','json'))
     live=None
@@ -37,6 +61,10 @@ def switch(path, expected):
         require(actual==preflight.issuer(model['services']),'Running issuer mismatch')
     ref,config=target['images']['ui']
     image=preflight.verified_id('ui','step-ui', (ref,config))
+    if LOCAL_PAIR is not None:
+        label = '{{index .Config.Labels "org.opencontainers.image.version"}}'
+        actual = sp.check_output(['docker','image','inspect','--format',label,image],text=True).strip()
+        require(actual==target['compat']['version'],'Target version mismatch')
     # Resolve the original file order including the wizard's separator.
     settings=dict(line.split('=',1) for line in compose('config','--environment').splitlines() if '=' in line)
     files=settings.get('COMPOSE_FILE','docker-compose.yml').split(settings.get('COMPOSE_PATH_SEPARATOR') or os.pathsep)

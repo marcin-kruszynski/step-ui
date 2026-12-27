@@ -1,0 +1,73 @@
+x-ui: &ui localhost/step-ui:4.0.1-dev
+services:
+  init-state:
+    image: *ui
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    healthcheck: {disable: true}
+    command: [sh, /app/issuer/prepare-state.sh, existing]
+    environment:
+      STEP_UI_UID: ${STEP_UI_UID:-1000}
+      STEP_UI_GID: ${STEP_UI_GID:-1000}
+    volumes:
+      - {type: volume, source: state, target: /app/state, volume: {nocopy: true}}
+  step-ui:
+    image: *ui
+    depends_on:
+      init-state: {condition: service_completed_successfully}
+    stop_grace_period: 85s
+    restart: unless-stopped
+    user: "${STEP_UI_UID:-1000}:${STEP_UI_GID:-1000}"
+    ports:
+      - "${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}:8443"
+    environment:
+      - STEP_UI_ORIGIN_EXPLICIT=${STEP_UI_ORIGIN:+1}${CORS_ALLOWED_ORIGIN:+1}
+      - STEP_UI_PUBLISHED_HTTPS=${STEP_UI_HTTPS_BIND:-${STEP_UI_BIND_ADDRESS:-127.0.0.1}:${STEP_UI_HTTPS_PORT:-443}}
+      - STEP_UI_TLS_DIR=/managed
+      - STEP_UI_TLS_HOST=${STEP_UI_HOST:-localhost}
+      - STEP_UI_TLS_KEY_TYPE=${STEP_UI_TLS_KEY_TYPE:-ec-p384}
+      - STEP_UI_TLS_CERT_FILE=${STEP_UI_TLS_CERT_FILE:-}
+      - STEP_UI_TLS_KEY_FILE=${STEP_UI_TLS_KEY_FILE:-}
+      - STEP_UI_DISABLE_REPAIR=${STEP_UI_DISABLE_REPAIR:-}
+      - CA_URL=${CA_URL:-}
+      - CA_ROOT_FINGERPRINT=${CA_ROOT_FINGERPRINT:-}
+      - PROVISIONER_NAME=${PROVISIONER_NAME:-}
+      - PROVISIONER_PASSWORD=${PROVISIONER_PASSWORD:-}
+      - PROVISIONER_PASSWORD_FILE=${PROVISIONER_PASSWORD_FILE:-}
+      - STEP_UI_PROJECT=${COMPOSE_PROJECT_NAME}
+      - STEP_UI_INSTALL=existing
+      - DB_PATH=/app/data/certs.db
+      - PORT=8443
+      - STEP_UI_TLS_MODE=${STEP_UI_TLS_MODE:-auto}
+      - STEPPATH=/tmp/step
+      - STEP_UI_ORIGIN=${STEP_UI_ORIGIN:-${CORS_ALLOWED_ORIGIN:-https://${STEP_UI_HOST:-localhost}}}
+      - STEP_UI_LAN_REQUESTED=${STEP_UI_LAN_REQUESTED:-}
+      - STEP_UI_RETIRED_API_TOKEN=${API_AUTH_TOKEN:+1}${API_AUTH_TOKEN_FILE:+1}${NEXT_PUBLIC_API_AUTH_TOKEN:+1}${NEXT_PUBLIC_API_AUTH_TOKEN_FILE:+1}
+      - SETTINGS_KEY_FILE=${SETTINGS_KEY_FILE:-}
+      - STEP_UI_MIGRATE_FROM=${STEP_UI_MIGRATE_FROM:-}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_CLIENT_SECRET_FILE=${OIDC_CLIENT_SECRET_FILE:-}
+      - OIDC_REDIRECT_URL=${OIDC_REDIRECT_URL:-}
+      - OIDC_ADMIN_GROUP=${OIDC_ADMIN_GROUP:-}
+      - OIDC_VIEWER_GROUP=${OIDC_VIEWER_GROUP:-}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-}
+      - OIDC_USERNAME_CLAIM=${OIDC_USERNAME_CLAIM:-}
+      - OIDC_SCOPES=${OIDC_SCOPES:-}
+      - OIDC_PROVIDER_NAME=${OIDC_PROVIDER_NAME:-}
+      - OIDC_CA_FILE=${OIDC_CA_FILE:-}
+    networks:
+      - default
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind: {create_host_path: false}
+      - {type: volume, source: state, target: /app/state, volume: {nocopy: true}}
+      - proxy-certs:/managed
+      - ./tls:/supplied:ro
+volumes:
+  state:
+  proxy-certs: {}

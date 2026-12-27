@@ -32,7 +32,7 @@ func main() {
 
 	if len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "healthcheck" {
 		dir, mode := os.Getenv("STEP_UI_TLS_DIR"), os.Getenv("STEP_UI_TLS_MODE")
-		if dir != "" || config.Port() == 8443 || mode == "files" || mode == "step-ca" || os.Getenv("STEP_UI_PUBLISHED_HTTPS") != "" {
+		if dir != "" || config.Port() == 8443 || mode == "files" || mode == "step-ca" || autoMode() && mode == "auto" || os.Getenv("STEP_UI_PUBLISHED_HTTPS") != "" {
 			if dir != "/managed" || config.Port() != 8443 || mode == "off" || os.Getenv("STEP_UI_TLS_HOST") == "" {
 				log.Fatal("Inconsistent HTTPS listener configuration")
 			}
@@ -96,9 +96,29 @@ func main() {
 	}
 	fresh := false
 	var verified os.FileInfo
+	var export web.Export
 	if installed {
-		if err = verifyConfig(cfg); err != nil {
-			log.Fatal(err)
+		if !autoMode() {
+			if err = verifyConfig(cfg); err != nil {
+				log.Fatal(err)
+			}
+		}
+		export, err = web.Load("/app/web", "/app/web.sha256", "/app/web.required")
+		if err != nil {
+			log.Fatalf("Invalid web export: %v", err)
+		}
+		if autoMode() {
+			if initialize {
+				log.Fatal("Use the normal Compose command")
+			}
+			if err = preflight(cfg); err != nil {
+				log.Fatal(err)
+			}
+			release, e := startStore(cfg, "/app/state", os.Getenv("STEP_UI_INSTALL") == "existing", verifyStart)
+			if e != nil {
+				log.Fatal(e)
+			}
+			defer release()
 		}
 		if initialize {
 			if err = checkFresh(cfg); err != nil {
@@ -122,15 +142,8 @@ func main() {
 				log.Fatal(e)
 			}
 		}
-	}
-	var export web.Export
-	if os.Getenv("STEP_UI_WEB") == "1" {
-		if err := preflight(cfg); err != nil {
+		if err = preflight(cfg); err != nil {
 			log.Fatal(err)
-		}
-		export, err = web.Load("/app/web", "/app/web.sha256", "/app/web.required")
-		if err != nil {
-			log.Fatalf("Invalid web export: %v", err)
 		}
 	}
 

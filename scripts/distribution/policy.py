@@ -16,6 +16,21 @@ def require(ok, reason):
         raise error
 
 
+PREVIOUS = '4.0.1-0'
+
+
+def upgrade(previous, current):
+    # SemVer orders numeric prerelease identifiers before non-numeric ones.
+    require((previous, current) == ('4.0.1-0', '4.0.1-dev'), 'wrong local upgrade pair')
+    return previous
+
+
+def publication(version):
+    stable(version)
+    require(version != '4.0.0', 'withdrawn release')
+    require(version == VERSION, 'only this UI version')
+
+
 def stable(version):
     require(re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', version), 'stable version')
     return tuple(map(int, version.split('.')))
@@ -31,6 +46,7 @@ def plan(version, tag, commit, expected, target, checked, existing, product='ui'
     require(re.fullmatch('sha256:[a-f0-9]{64}', target) and target == checked, 'digest')
     require(tag not in existing, 'overwrite')
     require(product == 'ui' and version == VERSION, 'only this UI version')
+    publication(version)
     fixed, moving = tags(version)
     require(tag in fixed + moving, 'channel')
     return IMAGE, tag, target
@@ -48,12 +64,13 @@ def refused(fn, *args):
 if __name__ == '__main__':
     c, d = 'a'*40, 'sha256:'+'1'*64
     args = [VERSION, 'v'+VERSION, c, c, d, d, []]
-    print('Plan only', plan(*args))
+    refused(plan,*args)
+    refused(publication,'4.0.0')
     for pos, value in [(1,'v0.0.1'),(2,'uncommitted'),(3,'b'*40),(4,'sha256:'+'2'*64),(6,[args[1]])]:
         bad = args.copy()
         bad[pos] = value
         refused(plan,*bad)
     for v in [VERSION+'-dev', VERSION+'-rc.1']:
         refused(tags, v)
-        for tag in ['v'+v, v, *tags(VERSION)[1]]:
+        for tag in ['v'+v, v, *tags('4.0.1')[1]]:
             refused(plan,v,tag,*args[2:])

@@ -1,4 +1,4 @@
-"""Private handoff from the sealed stage. Only assets/ is for release users."""
+"""Private handoff from the sealed stage. All files remain internal."""
 import io
 import json
 import os

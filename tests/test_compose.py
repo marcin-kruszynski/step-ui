@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +35,99 @@ def render(*overlays, via_setup=False, **settings):
 
 
 class ComposeTests(unittest.TestCase):
+    def test_default_and_legacy_selection(self):
+        def config(*cmd):
+            return json.loads(subprocess.check_output([*cmd,'config','--format','json'],
+                              cwd=ROOT,env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],
+                              COMPOSE_PROJECT_NAME='isolated-config')))['services']
+        default = config('docker','compose')
+        self.assertEqual(set(default),{'init-ca','step-ca','step-ui'})
+        pin = json.loads((ROOT/'scripts/issuer.json').read_text())['index']
+        for service in ('init-ca','step-ca'):
+            self.assertEqual(default[service]['image'],'smallstep/step-ca:0.31.0@'+pin)
+        self.assertFalse(any('build' in item for item in default.values()))
+        self.assertEqual(default['step-ui']['image'],'localhost/step-ui:4.0.1-dev')
+        self.assertEqual(config('bash','setup.sh','--'),config('docker','compose','-f','docker-compose.yml'))
+
+    def test_legacy_overrides_and_explicit_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'scripts').mkdir()
+            for name in ('setup.sh','scripts/preflight.py','docker-compose.yml','compose.external.yml'):
+                shutil.copyfile(ROOT/name,root/name)
+            env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],COMPOSE_PROJECT_NAME='fixture',
+                     CA_URL='https://issuer.invalid:9000',CA_ROOT_FINGERPRINT='1'*64,PROVISIONER_NAME='test')
+            def model(*args, launcher=False):
+                cmd=['bash','setup.sh','--'] if launcher else ['docker','compose']
+                return json.loads(subprocess.check_output([*cmd,*args,'config','--format','json'],
+                                  cwd=root,env=env,stderr=subprocess.PIPE))
+            names=('compose.override.yml','compose.override.yaml','docker-compose.override.yml',
+                   'docker-compose.override.yaml')
+            for n,name in enumerate(names):
+                (root/name).write_text('services:\n  step-ui:\n    extra_hosts: ["issuer.invalid:192.0.2.'+
+                                       str(n+1)+'"]\n    volumes: ["./vault:/app/data"]\n')
+            for name in names:
+                expected=model()
+                shutil.copyfile(ROOT/'compose.yml',root/'compose.yml')
+                self.assertEqual(expected,model(launcher=True))
+                self.assertEqual(expected,model('-f','docker-compose.yml','-f',name))
+                # Exercise the selection used by switch-ui before it appends its stdin overlay.
+                probe = '''import os,sys
+sys.path.insert(0,'scripts')
+import preflight
+files = preflight.legacy_default()
+os.environ.update(COMPOSE_PATH_SEPARATOR='|',COMPOSE_FILE='|'.join(files))
+os.execvp('docker',['docker','compose','config','--format','json'])
+'''
+                switched = subprocess.check_output([sys.executable,'-IB','-c',probe],cwd=root,env=env)
+                self.assertEqual(expected,json.loads(switched))
+                (root/'compose.yml').unlink()
+                (root/name).unlink()
+            shutil.copyfile(ROOT/'compose.yml',root/'compose.yml')
+            (root/names[0]).write_text('services: {step-ui: {environment: {EXTRA: wrong}}}')
+            (root/'site.yml').write_text('services: {step-ui: {environment: {SITE: test}}}')
+            for args in (('-f','compose.external.yml'),('--file','compose.external.yml'),
+                         ('-f','compose.external.yml','-f','site.yml')):
+                self.assertEqual(model(*args),model(*args,launcher=True))
+            saved='COMPOSE_PATH_SEPARATOR=|\nCOMPOSE_FILE=compose.external.yml|site.yml\n'
+            (root/'.env').write_text(saved)
+            self.assertEqual(model(),model(launcher=True))
+            self.assertEqual((root/'.env').read_text(),saved)
+            env['COMPOSE_FILE']='docker-compose.yml'
+            self.assertEqual(model(),model(launcher=True))
+
+    def test_standalone_transition(self):
+        for kind in ("existing", "bundled-existing"):
+            for mode in ("files", "auto", "step-ca"):
+                with self.subTest(kind=kind, mode=mode), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    shutil.copyfile(ROOT / f"compose.{kind}.https.yml", root / "compose.yml")
+                    callback = "https://localhost:9345/api/auth/oidc/callback"
+                    old = "docker-compose.yml:docker-compose.https.yml"
+                    if kind.startswith("bundled"):
+                        old += ":docker-compose.ca.yml"
+                    config = (f"COMPOSE_FILE={old}\nSTEP_UI_TLS_MODE={mode}\n"
+                              f"STEP_UI_HTTPS_PORT=9345\nOIDC_REDIRECT_URL={callback}\n"
+                              "STEP_UI_UID=12345\nSTEP_UI_GID=12346\n")
+                    (root / ".env").write_text(config.replace(old, "compose.yml"))
+                    model = json.loads(subprocess.check_output(
+                        ["docker", "compose", "config", "--format", "json"], cwd=root,
+                        env={k: os.environ[k] for k in ("PATH","HOME","DOCKER_CONFIG") if k in os.environ}))
+                    services = model["services"]
+                    self.assertFalse({"frontend","backend","caddy"} & services.keys())
+                    ui = services["step-ui"]
+                    self.assertEqual(ui["user"], "12345:12346")
+                    port, = ui["ports"]
+                    self.assertEqual((port["target"],port["published"]), (8443,"9345"))
+                    env = ui["environment"]
+                    self.assertEqual(env["STEP_UI_TLS_MODE"],mode)
+                    self.assertEqual(env["STEP_UI_PUBLISHED_HTTPS"],"127.0.0.1:9345")
+                    self.assertEqual(env["OIDC_REDIRECT_URL"],callback)
+                    mounts = {v["target"]:v for v in ui["volumes"]}
+                    self.assertEqual(mounts[env["STEP_UI_TLS_DIR"]]["source"],"proxy-certs")
+                    self.assertTrue(mounts["/supplied"]["read_only"])
+                    self.assertTrue(mounts["/app/state"]["volume"]["nocopy"])
+
     def test_file_secrets(self):
         paths = {name + "_FILE": "/run/secrets/" + name.lower() for name in (
             "PROVISIONER_PASSWORD", "INITIAL_ADMIN_PASSWORD", "OIDC_CLIENT_SECRET",

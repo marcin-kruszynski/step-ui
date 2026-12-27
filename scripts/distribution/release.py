@@ -13,10 +13,11 @@ import tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oci
-from policy import require, stable, tags, VERSION, IMAGE, SOURCE
-from service import Service, API, PROJECT, PACKAGE, UPLOAD, credential, owner, download
+from policy import require, stable, tags, VERSION, PREVIOUS, publication, IMAGE, SOURCE
+from service import Service, PROJECT, PACKAGE, credential, owner, download
 from transport import objects
 
+LOCAL_IMAGE = 'localhost/step-ui:'+VERSION
 TAG = 'v'+VERSION
 REF = PROJECT+'/git/ref/tags/'+TAG
 PACKAGE_PAGE = SOURCE+'/pkgs/container/step-ui'
@@ -164,14 +165,42 @@ def channels(registry, index, anonymous):
     return changes
 
 
-def release_text(notes, target, assets):
-    lines = [notes.strip(),'',f'[Container package]({PACKAGE_PAGE}) · `{IMAGE}:{TAG}` · `{IMAGE}:{VERSION}`',
-             '',f'`STEP_UI_IMAGE={IMAGE}@{target}`','',
-             f'[Install]({SOURCE}/blob/{TAG}/docs/online.md) · [Migration]({SOURCE}/blob/{TAG}/docs/migration.md) · '
-             f'[Compare]({SOURCE}/compare/v3.3.0...{TAG})','',
-             'Verify SHA256SUMS before extracting. SHA-256 `'+oci.sha(assets['SHA256SUMS'])[7:]+'`','']
-    lines.extend(f'- [{name}]({SOURCE}/releases/download/{TAG}/{name})' for name in sorted(assets))
-    return '\n'.join(lines)
+def standalone(image):
+    template = (Path(__file__).resolve().parents[2]/'compose.yml').read_text()
+    require(template.count(LOCAL_IMAGE)==1, 'one application version required')
+    return template.replace(LOCAL_IMAGE,image)
+
+
+def trial(number):
+    """Render a local rehearsal without a service, account, tag or upload."""
+    require(number in ('1','2'), 'unknown trial')
+    image = 'localhost/step-ui:'+(PREVIOUS if number=='1' else VERSION)
+    compose = standalone(image)
+    body = ('Local development only. Save as `compose.yml` in an empty directory. '
+            'Run `docker compose up -d` for Step UI and Step CA. '
+            'Create the first account with `docker compose exec step-ui ./main admin create`. '
+            'Open http://localhost:3000. Change only the UI version for updates.\n\n'
+            '```yaml\n'+compose+'```\n')
+    return dict(image=image,body=body,assets=[])
+
+
+def release_text(notes):
+    publication(VERSION)
+    compose = standalone(f'{IMAGE}:{VERSION}')
+    require(all(word not in notes+compose for word in ('compose.trial','localhost/step-ui','0.0.0-trial')),
+            'trial reference in release')
+    return (notes.strip()+'\n\n'+f'[Container package]({PACKAGE_PAGE})\n\n'
+            '**Upgrading from 3.3.0**\n\nStop the original project and verify a full backup. '
+            f'Follow the [migration guide]({SOURCE}/blob/{TAG}/docs/online.md#existing-installations) '
+            'for your existing CA and transport. After automatic migration check the original account, '
+            'CA fingerprint and inventory before resuming work.\n\n'
+            '**Later updates**\n\nBack up the stopped project, keep its name, volumes, data and CA settings. '
+            'Change only the Step UI version in `x-ui` and run `docker compose up -d`.\n\n'
+            '**New installation**\n\nFor a new installation save this as `compose.yml` in an empty directory. '
+            'Run `docker compose up -d` for Step UI and Step CA. '
+            'Create the first account with `docker compose exec step-ui ./main admin create`. '
+            'Open http://localhost:3000. Change only the UI version for updates.\n\n'
+            '```yaml\n'+compose+'```\n')
 
 
 def existing(service, body, assets, public=False):
@@ -187,29 +216,11 @@ def existing(service, body, assets, public=False):
     require(type(item['id']) is int and item['id']>0 and item['name']=='Step UI '+VERSION
             and not item['prerelease'] and item['target_commitish']==service.rev
             and item['body']==body and (not public or not item['draft']), 'different release')
-    seen = {}
-    for asset in service.api(RELEASES+f"/{int(item['id'])}/assets?per_page=100",anonymous=public):
-        owner(asset['uploader'])
-        name = asset['name']
-        require(type(asset['id']) is int and asset['id']>0 and asset['id'] not in seen.values()
-                and name in assets and name not in seen and asset['state']=='uploaded'
-                and asset['digest']==oci.sha(assets[name]), 'conflicting release asset')
-        link = SOURCE+'/releases/download/'+TAG+'/'+name
-        require(asset['browser_download_url']==link, 'unexpected asset link')
-        url = API+RELEASES+'/assets/'+str(int(asset['id']))
-        data = download(link,{}) if public else download(url,{**service.auth,'Accept':'application/octet-stream'})
-        require(data==assets[name],'asset readback')
-        seen[name] = asset['id']
-    # Compare stable fields and independent asset IDs. Downloads mutate counters.
+    require(not assets and item.get('assets',[])==[] and
+            service.api(RELEASES+f"/{int(item['id'])}/assets?per_page=100",anonymous=public)==[],
+            'unexpected release attachments')
     stable_item = {k:item[k] for k in ('id','tag_name','name','target_commitish','body','draft','prerelease')}
-    if 'assets' in item:
-        require(len(item['assets'])==len(seen) and
-                {a['name']:a['id'] for a in item['assets']}==seen, 'asset list changed')
-        for asset in item['assets']:
-            owner(asset['uploader'])
-            require(asset['state']=='uploaded' and asset['digest']==oci.sha(assets[asset['name']]),
-                    'release asset changed')
-    return dict(stable_item,asset_ids=seen),sorted(assets.keys()-seen.keys())
+    return dict(stable_item,asset_ids={}),[]
 
 
 def public_image(service, index):
@@ -219,7 +230,7 @@ def public_image(service, index):
         require(registry.get(tag,oci.INDEX)==index, 'anonymous tag or digest mismatch')
     oci.validate(index,registry.get,VERSION,service.rev,service.tree,service.run_id)
     for url in (PACKAGE_PAGE, SOURCE+'/compare/v3.3.0...'+TAG,
-                *(SOURCE+'/blob/'+TAG+'/docs/'+f for f in ('online.md','migration.md'))):
+                SOURCE+'/blob/'+TAG+'/docs/online.md'):
         require(download(url,{}), 'missing public link')
 
 
@@ -248,8 +259,8 @@ def prepare(service, root, phase, notes, journal):
                  and pending['kind']=='registry' and pending['package'] is None)
     if unpublished and not record_id:
         blockers.append('public package linked to the source repository required')
-    assets = {p.name:p.read_bytes() for p in (root/'assets').iterdir()}
-    body = release_text(notes,target,assets)
+    assets = {}  # Checksums, SBOMs and rehearsal inputs stay private.
+    body = release_text(notes)
     item,missing = existing(service,body,assets)
     fixed = []
     for tag in tags(VERSION)[0]:
@@ -287,9 +298,9 @@ def prepare(service, root, phase, notes, journal):
             require(not item or item['draft'] or not missing,'incomplete public release')
             if not item:
                 actions.append('create draft')
-            actions.extend('upload '+name for name in missing)
+
         else:
-            require(item and not missing, 'missing release assets')
+            require(item and not missing, 'missing release')
             if phase=='publish' and item['draft']:
                 actions.append('publish '+TAG)
             else:
@@ -360,10 +371,6 @@ def execute(service, root, phase, state):
             item = service.write('POST',RELEASES,dict(tag_name=TAG,target_commitish=service.rev,
                           name='Step UI '+VERSION,body=body,draft=True,prerelease=False),'author')
         release_id = item['id']
-        for name in missing:
-            item,absent = existing(service,body,assets)
-            require(item and item['id']==release_id and item['draft'] and name in absent and check_tag(service),'draft changed')
-            service.write('POST',UPLOAD+str(int(item['id']))+'/assets?name='+name,assets[name],'uploader')
         item,absent = existing(service,body,assets)
         require(item and item['id']==release_id and not absent, 'incomplete draft')
         return
@@ -380,6 +387,7 @@ def execute(service, root, phase, state):
 
 
 def main():
+    publication(VERSION)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=('plan','execute','resume'))
     parser.add_argument('phase',choices=('export','images','draft','publish','channels'))
@@ -442,7 +450,10 @@ def main():
 
 if __name__=='__main__':
     try:
-        main()
+        if len(sys.argv)==3 and sys.argv[1]=='trial':
+            print(json.dumps(trial(sys.argv[2])))
+        else:
+            main()
     except (Exception,KeyboardInterrupt) as error:
         # Remote errors, headers, signed URLs and local paths never go to logs.
         print('Stopped. Verify identity, source, permissions and remote state before resuming.',

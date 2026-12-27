@@ -2,6 +2,16 @@
 
 ## Storage and backups
 
+[Compose guide](online.md) · [Automatic transition, including HTTPS](online.md#existing-installations) · [Update and rollback](#update-only-the-application-and-roll-back)
+
+Stop all writers before taking a consistent private backup. In every current variant the active database, journals and settings key live under `current/store/data` in the project’s `state` volume. Preserve the whole volume including proofs, links and the pre-import `current/store/backup`. Keep separately mounted keys, configuration, secret files, the hidden .step-ui directory, inventory markers, proxy-certs and ./tls. Keep the original ./data or ca-ui-data unchanged, or the identity volume for a fresh external panel.
+
+For bundled installations retain issuer and client together, plus any original ca-state, ca-client and ca-root-key. Protect escrow separately. It holds the offline root key and imported CA snapshots. Old ca-state may itself contain a root key. Never mount these backups in the live servers. A missing volume, a changed old database or a partial import requires restoring the matching stopped set. A matching root alone cannot establish that revocations are current. Do not use `down -v`.
+
+## Archived launcher storage and recovery
+
+The following launcher commands and paths through the root escrow section apply only to legacy systems. For current installations use the storage locations above.
+
 **Stopping and switching modes.** After a guided start, `./setup.sh down`
 stops the selected stack and preserves its data. With explicit flags, use the
 same flags to stop it. The bundled CA uses its own UI inventory and administrator
@@ -214,32 +224,21 @@ account's existing sessions.
 
 ## Update only the application and roll back
 
-Use this procedure only between compatible single-image builds. Keep the same project, Compose files, CA and origin. Save the original image ID, configuration, CA fingerprint and a known record ID and serial. Save open bundles first. A browser tab can retain its download across a server restart, but closing or reloading it loses that copy. Server-side terminal links expire after five minutes, one use or process exit.
-
-```sh
-docker compose stop step-ui
-docker compose ps -a
-```
-
-Wait for the process to exit before copying the whole inventory, including settings.key, journals and any separate settings key. Protect the backup. Check that the selected volume is the original one. Keep the CA running. Set STEP_UI_IMAGE to the prepared local build B and run
-
-```sh
-docker compose up -d --no-deps --no-build --pull never step-ui
-docker compose ps
-./setup.sh fingerprint
-```
+Back up the matching stopped set first. Record the current version, CA identity and an inventory record. Ensure the matching replacement image is available locally. Change only the Step UI number on `x-ui` and run `docker compose up -d`. Leave the CA image unchanged.
 
 Check /readyz, sign in through the public address, compare the footer and /api/version and check the original record and CA. Compose allows 85 seconds before forced termination. At 70 seconds the server closes remaining HTTP connections and waits for handlers and workers. A blocked worker may still require forced termination. After interruption check Inventory → Operations and the actual CA before retrying. Never assume a lost reply means no signature.
 
-If verification fails, stop step-ui and keep all writers stopped. Before starting A, compare the saved inventory and the stopped current inventory with the independent issuer and access records. Check signatures, revocations, pending operations, users, roles, sessions, SSO groups and policy changes since the backup. A matching CA fingerprint alone cannot establish that the state is unchanged. If anything differs, evidence is missing or an operation is unresolved, keep the service stopped and reconcile with the live issuer and access administrator. Never restore revoked access or rewind the CA. Prefer rolling back just the compatible UI image against the current inventory.
+If verification fails, stop step-ui and keep all writers stopped. Before reverting the UI version, compare the saved inventory and the stopped current inventory with the independent issuer and access records. Check signatures, revocations, pending operations, users, roles, sessions, SSO groups and policy changes since the backup. A matching CA fingerprint alone cannot establish that the state is unchanged. If anything differs, evidence is missing or an operation is unresolved, keep the service stopped and reconcile with the live issuer and access administrator. Never restore revoked access or rewind the CA. Prefer rolling back just the compatible UI image against the current inventory.
 
-Only after verifying unchanged state, restore the saved inventory into a separate private directory or volume. Use an extra Compose file mapping this copy to /app/data and set STEP_UI_IMAGE back to A. Verify that the copy contains the backed-up database, key and journals and matches the live CA fingerprint. For this isolated recovery only, use direct Compose with the original files and the copy override last, for example `docker compose -f docker-compose.yml -f docker-compose.ca.yml -f restore.yml up -d --no-deps --no-build --pull never --wait step-ui` for bundled HTTP. Do not remove the launcher's binding or use the launcher to switch to an empty volume. Confirm login and the original record. Keep the newer database for reconciliation. Never rewind the CA or run two application writers against one inventory.
+For a compatible rollback change only the UI number back and repeat the same command. If recovery requires restoring data, restore a verified matching set in isolation with the original project name after reconciliation. Keep newer records for investigation. Never start a second writer or CA.
 
 ## Troubleshooting
 
 ### Managed HTTPS does not start
 
-Run `./setup.sh logs` with the same mode flags used at startup. The
+For standalone HTTPS check `docker compose logs step-ui` privately. Preserve the original TLS mode, certificate mounts and keys. Never fall back to HTTP to force a start.
+
+**Archived launcher only.** Run `./setup.sh logs` with the same mode flags used at startup. The
 `init-tls` output identifies an incomplete PEM pair or a LAN binding with
 a loopback hostname. For a first Step CA certificate, the backend must reach
 `CA_URL`, verify the configured fingerprint and issue for the requested
@@ -249,7 +248,7 @@ described under [Native HTTPS](deployment.md#native-https).
 
 ### Error: 'step ca token' requires the '--root' flag
 
-This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env` file. Follow the [external CA setup](deployment.md#connect-an-existing-step-ca) to obtain and set the correct fingerprint.
+This error means the `CA_ROOT_FINGERPRINT` is missing or incorrect in your `.env` file. Follow the [external CA setup](online.md#i-already-have-a-ca) to obtain and set the correct fingerprint.
 
 ### Error: connection refused
 
