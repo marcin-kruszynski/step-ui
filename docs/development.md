@@ -29,9 +29,12 @@ npm run dev
 Run `python3 tests/test_compose.py` to check the HTTP and HTTPS configurations,
 port bindings and proxy network with Docker Compose. `python3 tests/test_launcher.py`
 checks the setup actions and mode flags. Run
-`python3 tests/test_wizard.py` for guided configuration and dotenv handling, and
-`bash tests/test_bundled_bootstrap.sh` for the one-time initialization and
-recovery tests in disposable Docker volumes.
+`python3 tests/test_wizard.py` for guided configuration and dotenv handling.
+
+Before running `bash tests/test_bundled_bootstrap.sh` for initialization and
+recovery in disposable Docker volumes, [build the local UI image](online.md#prepare-the-local-image)
+on the same engine. The test defaults to `localhost/step-ui:$(cat VERSION)`.
+If you built with a custom tag, export the same `STEP_UI_IMAGE` for the test.
 
 ### SSO session tests
 

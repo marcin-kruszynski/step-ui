@@ -2,6 +2,8 @@
 # Exercise first boot and recovery using only disposable volumes and the pinned CA image.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+STEP_UI_IMAGE="${STEP_UI_IMAGE:-localhost/step-ui:$(cat VERSION)}"
+export STEP_UI_IMAGE
 work=$(mktemp -d)
 project="step-ui-bootstrap-test-$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
 legacy=scripts/distribution/legacy

@@ -11,7 +11,7 @@ docker compose version --short | grep -E '^v?5\.'
 export CA_IMAGE=smallstep/step-ca@$(jq -er --arg a "$(docker version --format "{{.Server.Arch}}")" '.[$a].manifest' scripts/issuer.json)
 mkdir -p "$HOME/bootstrap/tests"
 cp tests/test_bundled_bootstrap.sh "$HOME/bootstrap/tests/"
-cp scripts/init-step-ca.sh "$HOME/bootstrap/"
+cp VERSION scripts/init-step-ca.sh "$HOME/bootstrap/"
 cd "$HOME/bootstrap"
 if [[ ${interrupt_phase:-} == bootstrap ]]; then
   sed -i "2i sleep 45" init-step-ca.sh

@@ -6,7 +6,7 @@ Issue and renew TLS certificates for your homelab. Step UI manages the inventory
 
 ## Quick start with Step CA
 
-**4.0.1-dev is a local preview.** Use disposable data. [Build and verify the UI image](docs/online.md#prepare-the-local-image) on the Docker host first. Copy only [compose.yml](compose.yml) into a new private directory with a unique project name. Run there in a clean shell.
+**Version 4.0.1-dev is a local preview.** Use disposable data. [Build and verify the UI image](docs/online.md#prepare-the-local-image) on the Docker host first. Copy only [compose.yml](compose.yml) into a new private directory with a unique project name. Run there in a clean shell.
 
 ```sh
 docker compose up -d
