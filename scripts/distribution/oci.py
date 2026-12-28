@@ -40,7 +40,7 @@ def validate(index, fetch, version, revision=None, tree=None, run=None, *, fixtu
     """Fetch by digest, never by a tag supplied in metadata."""
     if fixture:
         upgrade(version, VERSION)
-    elif not (version == VERSION == '4.0.1-dev'):
+    else:
         stable(version)
     doc = json.loads(index)
     require(doc['schemaVersion']==2 and doc['mediaType']==INDEX and len(doc['manifests'])==2, 'index')

@@ -1,4 +1,4 @@
-"""Local only. Use both private, verified fixture builds from one assembly."""
+"""Use a private loopback registry and the verified candidate from one assembly."""
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,7 @@ import urllib.request as http
 import oci
 from online_lab import loopback
 from transport import transfer
-from policy import require, VERSION, PREVIOUS, upgrade
+from policy import IMAGE, require, VERSION, PREVIOUS, upgrade
 from release import trial
 from installer import source as installer_source
 
@@ -32,7 +32,7 @@ def graph(reg, candidate, product, version):
             layout = Path(work)/'oci'
             index = oci.export(candidate,layout,*provenance,fixture=True)
         else:
-            layout = candidate.parent/'material/oci'
+            layout = Path(os.environ.get('TRIAL_MATERIAL',candidate.parent/'material'))/'oci'
             index = (candidate/'ui.index').read_bytes()
             require(index==(layout/'index.json').read_bytes(),'different signed index')
         _, configs = oci.validate(index,lambda d,k:(layout/oci.blob(d)).read_bytes(),
@@ -424,7 +424,7 @@ def external(project, source, candidate, arch, fp, plain=False):
                 index,entries = graph(reg,candidate,product,version)
                 require(not run('image','ls','-q',ref),'occupied external image')
                 refs[ref] = index
-                text = template.replace('localhost/step-ui:'+VERSION,ref)
+                text = template.replace(IMAGE+':'+VERSION,ref)
                 if number=='2' and not source:
                     require(text==previous.replace(PREVIOUS,VERSION),'external update drift')
                 previous = text
@@ -598,11 +598,11 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                 index,entries = graph(reg,candidate,product,version)
                 require(not run('image','ls','-q',ref),'occupied image')
                 refs[ref] = index
-                text = release['body'].split('```yaml\n')[1].split('```')[0].replace('localhost/step-ui',base)
+                text = release['body'].replace('localhost/step-ui',base)
                 if source:
                     template = 'compose.bundled-existing.yml' if plain else 'compose.bundled-existing.https.yml'
                     text = installer_source(template).read_text().replace(
-                        'localhost/step-ui:'+VERSION,ref)
+                        IMAGE+':'+VERSION,ref)
                 if number=='2' and not (clean or source):
                     require(text==previous.replace(PREVIOUS,VERSION),'more than version changed')
                 previous = text
@@ -610,7 +610,7 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                 if plain:
                     check_http_model('init-ca')
                 if clean:
-                    require(text==(ROOT/'compose.yml').read_text().replace('localhost/step-ui',base),
+                    require(text==(ROOT/'compose.yml').read_text().replace(IMAGE,base),
                             'README Compose drift')
                     missing_image(text.replace(ref,base+':missing'),arch)
                 start = checked_start(reg,ref,index,log)
@@ -663,7 +663,8 @@ if __name__=='__main__':
     candidate = Path(sys.argv[1]).resolve()
     source = candidate.parent/'s45-fixture'
     check_fixture(source)
-    exercise(candidate,sys.argv[2],clean=True)
-    exercise(candidate,sys.argv[2])
+    if 'TRIAL_MATERIAL' not in os.environ:
+        exercise(candidate,sys.argv[2],clean=True)
+        exercise(candidate,sys.argv[2])
     exercise(candidate,sys.argv[2],source,plain=True)
     exercise(candidate,sys.argv[2],source)

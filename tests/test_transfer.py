@@ -52,7 +52,7 @@ def refused(call, reason):
 def versions(root):
     kit, _ = package(root)
     from compose_trial import builds, checked_start
-    old, new = '4.0.1-0', '4.0.1-dev'
+    old, new = '4.0.1-0', '4.0.1'
     for version,tree in [(old,b'abc-previous'),(new,b'abc')]:
         chunk = b'let a="'+version.encode()+b'";jsxs("footer",{children:["Step UI",a&&` ${a} Build '+tree+b'`]})'
         assert kit.compiled_footer(chunk,version,tree)
@@ -130,7 +130,7 @@ def record(root):
 
 DOC_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 DELIVERED = ("setup.sh", "setup.bat", "docker-compose.yml", "docker-compose.https.yml",
-             "docker-compose.ca.yml", "docker-compose.provisioner.example.yml",
+             "docker-compose.ca.yml",
              "scripts/preflight.py", "scripts/switch-ui.py", "scripts/configure.py",
              "scripts/init-tls.sh", "scripts/init-step-ca.sh", "scripts/check-return.py")
 DELETE = re.compile(r"(?m)^\s*rm\s")
@@ -138,10 +138,10 @@ DELETE_KEY = re.compile(r"(?m)^\s*rm\s+[^\n]*root_ca_key")
 
 
 def references_of(folder):
-    """Resolve all local links, counting Compose examples from the start guide only."""
+    """Resolve all local links, counting examples from the start and migration guides."""
     found = []
     for doc in sorted((folder / "docs").glob("*.md")):
-        start = doc.name == "online.md"
+        start = doc.name in ("online.md", "migration.md")
         for target in DOC_LINK.findall(doc.read_text()):
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
@@ -150,8 +150,8 @@ def references_of(folder):
     for script in DELIVERED:
         path = folder / script
         if path.is_file():
-            for name in re.findall(r"docs/[A-Za-z0-9._-]+\.md", path.read_text()):
-                found.append((folder, name, "", False))
+            for name, anchor in re.findall(r"(docs/[A-Za-z0-9._-]+\.md)(?:#([a-z0-9-]+))?", path.read_text()):
+                found.append((folder, name, anchor, False))
     return found
 
 
@@ -181,6 +181,11 @@ def references(root):
         if not ca and any((delivered / name).exists() for name in
                           ("docker-compose.ca.yml", "scripts/init-step-ca.sh", "scripts/issuer.json")):
             raise SystemExit(folder + " includes bundled CA files")
+        operations = (delivered / "docs/operations.md").read_text()
+        headings = re.findall(r"(?m)^## Root key escrow$", operations)
+        legacy = operations.partition("# Legacy test kit only")[2]
+        if len(headings) != 1 or "## Root key escrow\n" not in legacy or "`ca-root-key`" not in legacy:
+            raise SystemExit(folder + " ambiguous legacy escrow link")
         examples = set()
         for base, name, anchor, start in references_of(delivered):
             target = base / name
@@ -242,7 +247,7 @@ def escrow(root):
         instructions = delivered / "docs/operations.md"
         if not instructions.is_file():
             raise SystemExit(folder + " does not deliver docs/operations.md")
-        section = instructions.read_text().split("## Root key escrow", 1)[1].split("\n## ", 1)[0]
+        section = instructions.read_text().split("# Legacy test kit only", 1)[1].split("## Root key escrow", 1)[1].split("\n## ", 1)[0]
         if "docker compose exec" in section or "/state:ro" not in section or "/escrow:ro" not in section:
             raise SystemExit("escrow verification still needs a running CA")
         # A pipe would report success even when a read fails.

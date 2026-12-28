@@ -1,18 +1,19 @@
 """Fixed GitHub and GHCR endpoints. No credential helpers, implicit retries or write redirects."""
 from base64 import b64encode
 import io
+import secrets
 import json
 import os
 import stat
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import re
-from urllib.parse import parse_qs, urlencode, urlsplit, urljoin
+from urllib.parse import urlencode, urlsplit
 import zipfile
 
 from oci import sha, encode
 from policy import require, REPO, VERSION, tags, publication
-from transport import request, Registry
+from transport import request, Registry, ResponseLost
 import material
 import oci
 
@@ -21,11 +22,19 @@ UID = 3131341
 API = 'https://api.github.com'
 PROJECT = '/repos/'+REPO
 PACKAGE = '/user/packages/container/step-ui'
-UPLOAD = 'https://uploads.github.com'+PROJECT+'/releases/'
 REGISTRY = 'https://ghcr.io/v2/'+REPO+'/'
+CREATE_REF = """mutation CreateTag($input: CreateRefInput!) {
+  createRef(input: $input) {
+    clientMutationId
+    ref {
+      prefix name target { __typename oid }
+      repository { id nameWithOwner owner { __typename login ... on User { databaseId id isViewer } } }
+    }
+  }
+}"""
 WORKFLOW = '.github/workflows/ci.yml'
 # This approval is deliberately narrower than the general stable-version policy.
-FIXED = ('v4.0.0','4.0.0')
+FIXED = ('v4.0.1','4.0.1')
 MOVING = ('4.0','4','latest')
 JOBS = set('server panel config installers lint bootstrap controls installation browser stage material'.split())
 JOBS.update('Release rehearsal / '+j for j in ('baseline','transition','migration'))
@@ -66,17 +75,18 @@ class Service:
         self.run, self.attempt = run,attempt
         self.run_id = f'{run}-{attempt}'
         self.journal = None
+        self.tag_proof = None
+        self.nodes = None
         self.repo_id = None
         self.run_path = PROJECT+f'/actions/runs/{run}'
-        self.registry = Registry(REGISTRY,self.registry_request)
-        self.upload = None
+        self.registry = Registry(REGISTRY,self.registry_request, single_post=True)
         self.targets = {}
         self.blobs = set()
 
     def bind_release(self, root, index, phase, image, version):
-        """Limit the account-based GHCR evidence to the verified S44 graph."""
+        """Bind writes to the verified image graph and the current phase."""
         publication(version)
-        require(version==VERSION=='4.0.0' and tags(version)==(FIXED,MOVING)
+        require(version==VERSION=='4.0.1' and tags(version)==(FIXED,MOVING)
                 and (USER,UID)==('marcin-kruszynski',3131341)
                 and REPO=='marcin-kruszynski/step-ui' and image=='ghcr.io/'+REPO
                 and REGISTRY=='https://ghcr.io/v2/'+REPO+'/' and PROJECT=='/repos/'+REPO,
@@ -116,7 +126,9 @@ class Service:
     def identity(self):
         status,h,body = request('GET',API+'/user',None,self.auth)
         require(status==200, 'identity unavailable')
-        owner(json.loads(body))
+        user = json.loads(body)
+        owner(user)
+        require(user['node_id']==self.nodes[1],'personal account node changed')
         scopes = {s.strip() for s in h.get('X-OAuth-Scopes','').split(',')}
         require(scopes.intersection({'read:packages','write:packages'}) and scopes.intersection({'public_repo','repo'}), 'missing personal scopes')
         self.can_push = 'write:packages' in scopes
@@ -124,6 +136,10 @@ class Service:
     def ready(self):
         repo = self.api(PROJECT)
         owner(repo['owner'])
+        nodes = (repo['node_id'],repo['owner']['node_id'])
+        require(all(isinstance(n,str) and n.strip() for n in nodes) and nodes[0]!=nodes[1]
+                and self.nodes in (None,nodes),'repository or owner node changed')
+        self.nodes = nodes
         require(self.repo_id in (None,repo['id']) and repo['full_name']==REPO
                 and repo['default_branch']=='master' and repo['permissions']['push']
                 and not repo['archived'] and not repo['private'], 'repository not ready')
@@ -151,21 +167,15 @@ class Service:
             require(repo['id']==self.repo_id and repo['full_name']==REPO,'package repository changed')
         return dict(id=item['id'],repository=self.repo_id if repo else None,visibility=item['visibility'])
 
-    def verify_package(self, prior, manifest):
-        state = self.read_package()
-        require(state and (prior is None or prior==state)
-                and self.package_state in (None,state), 'package missing or changed')
-        if self.journal and prior is None:
-            self.journal.remember_package(state,manifest)
-        print('Verified GET',PACKAGE,'new' if prior is None else 'existing',state,
-              'owner',USER,UID,'type container')
-        self.package_state = state
-
     def manifest_effect(self, prior, ref, media, digest):
-        self.verify_package(prior,digest)
-        require(self.package_state['repository'] and self.package_state['visibility']=='public',
-                'public linked package required')
-        if ref in MOVING:
+        require(prior and prior==self.package_state==self.read_package() and
+                prior['repository'] and prior['visibility']=='public','public linked package changed')
+        if media==oci.MANIFEST:
+            manifest = json.loads(self.registry.get(ref,media))
+            for obj in [manifest['config'],*manifest['layers']]:
+                raw = self.registry.get(obj['digest'],obj['mediaType'])
+                require(len(raw)==obj['size'],'platform blob size')
+        if ref in FIXED+MOVING:
             require(media==oci.INDEX and sha(self.anonymous().get(ref,media))==digest,
                     'anonymous channel verification')
             print('Verified anonymous channel',ref,digest)
@@ -209,7 +219,7 @@ class Service:
         require(all(re.fullmatch('[0-9]+',i) for i in ids) and len(ids)==len(set(ids)), 'ambiguous event page')
         return now,events
 
-    def event(self, pending):
+    def event(self, pending, *, optional_tag=False):
         now,rows = self.events()
         start = pending['time']
         before = set(pending['ids'])
@@ -235,14 +245,18 @@ class Service:
             stamp = datetime.fromisoformat(row['created_at'].replace('Z','+00:00')).timestamp()
             require(start<=stamp<=min(now,start+300) and row['repo']['id']==pending['repo']
                     and row['repo']['name']==REPO, 'wrong event time or project')
-            require((row['actor']['login'],row['actor']['id'])==(USER,UID),'unexpected event actor')
+            require((row['actor']['login'],row['actor']['id'])==(USER,UID) and
+                    row['actor'].get('type','User')=='User','unexpected event actor')
             matches.append(row['id'])
+        if optional_tag and pending['kind']=='tag' and not matches:
+            return None
         require(len(matches)==1,'missing or ambiguous actor event')
         print('Verified',pending['kind'],'event',matches[0],USER,UID)
+        return matches[0]
 
     def reconcile(self, pending, state):
         """Reconcile by reads only. Never infer a missing registry response from matching bytes."""
-        index,tagged,_,item,assets,missing,body,_,_ = state
+        _,tagged,_,item,body,_,_ = state
         require(pending['revision']==self.rev and pending['run']==self.run_id and pending['repo']==self.ready(),
                 'wrong pending source')
         kind = pending['kind']
@@ -258,30 +272,26 @@ class Service:
             operation = self.manifest_operation(ref,headers,digest)
             require(sha(operation)==pending['key'] and sha(self.registry.get(ref,media))==digest,
                     'registry confirmation changed')
-            if pending['package'] is None:
-                require(media==oci.MANIFEST and ref==json.loads(index)['manifests'][0]['digest'],
-                        'wrong first manifest confirmation')
-                self.verify_package(None,digest)
-            else:
-                self.manifest_effect(pending['package'],ref,media,digest)
+            self.manifest_effect(pending['package'],ref,media,digest)
         elif kind=='tag':
-            require(tagged,'missing ref')
-            self.event(pending)
+            require(tagged and self.can_push and pending.get('outcome')=='lost',
+                    'no recoverable tag response')
+            self.check_tag_operation(pending)
+            self.tag_proof = dict(event=self.event(pending))
         elif kind=='publish':
-            require(item and not item['draft'] and not missing and item['id']==pending['release'],'publication mismatch')
+            require(item and not item['draft'] and item['id']==pending['release'],'publication mismatch')
             self.event(pending)
             self.published(item['id'])
         else:
-            require(kind in ('author','uploader') and item and item['draft'], 'unattributable previous write')
+            require(kind=='author' and item and item['draft'], 'unattributable previous write')
             draft = dict(tag_name=item['tag_name'],target_commitish=self.rev,name=item['name'],
                          body=body,draft=True,prerelease=False)
-            known = ['POST '+PROJECT+'/releases '+sha(encode(draft))]
-            for name in assets.keys()-set(missing):
-                known.append('POST '+UPLOAD+str(int(item['id']))+'/assets?name='+name+' '+sha(assets[name]))
-            require(pending['key'] in {sha(op.encode()) for op in known}, 'unconfirmed previous write')
+            operation = 'POST '+PROJECT+'/releases '+sha(encode(draft))
+            require(pending['key']==sha(operation.encode()), 'unconfirmed previous write')
         self.ready()
-        if kind=='registry':
+        if kind in ('registry','tag'):
             require(self.can_push,'lost package scope')
+        if kind=='registry':
             print('Verified local GHCR checkpoint and fresh GET',ref,digest,USER,UID)
 
     def published(self, ident):
@@ -302,48 +312,94 @@ class Service:
         print('Before write: verified GET /user',USER,UID,'repository and scope',kind,flush=True)
         return record
 
+    def tag_request(self, mutation):
+        require(VERSION=='4.0.1' and re.fullmatch('[a-f0-9]{32}',mutation),'wrong tag mutation')
+        fields = dict(repositoryId=self.nodes[0],name='refs/tags/v4.0.1',oid=self.rev,
+                      clientMutationId=mutation)
+        return encode(dict(query=CREATE_REF,variables=dict(input=fields)))
+
+    def check_tag_operation(self, record):
+        require(record['nodes']==list(self.nodes) and record['phase']=='images' and
+                record['key']==sha(self.tag_request(record['mutation'])),'different tag operation')
+
+    def tag_payload(self, mutation):
+        viewer = dict(__typename='User',login=USER,databaseId=UID,id=self.nodes[1],isViewer=True)
+        repo = dict(id=self.nodes[0],nameWithOwner=REPO,owner=viewer)
+        ref = dict(prefix='refs/tags/',name='v4.0.1',target=dict(__typename='Commit',oid=self.rev),
+                   repository=repo)
+        return dict(clientMutationId=mutation,ref=ref)
+
+    def verify_tag_receipt(self, record):
+        self.check_tag_operation(record)
+        proof = record['proof']
+        if record['outcome']=='lost':
+            require(set(proof)=={'event'} and re.fullmatch('[0-9]+',proof['event']),'wrong tag event')
+        else:
+            require(record['outcome']=='received' and
+                    encode(proof)==encode(self.tag_payload(record['mutation'])),'wrong mutation receipt')
+
+    def create_tag(self):
+        require(self.phase=='images' and self.targets,'tag outside image phase')
+        mutation = secrets.token_hex(16)
+        raw = self.tag_request(mutation)
+        now,rows = self.events()
+        # Only an observed transport loss with successful post-write checks
+        # can enter event recovery. A crash or bad payload stays blocked.
+        record = self.begin(raw,'tag',mutation=mutation,nodes=list(self.nodes),
+                            time=now,ids=[r['id'] for r in rows],outcome='unverified')
+        try:
+            try:
+                status,_,data = request('POST',API+'/graphql',raw,
+                                        {**self.auth,'Content-Type':'application/json'})
+            except ResponseLost:
+                status = None
+        finally:
+            self.ready()
+            require(self.can_push,'lost package scope')
+        if status is None:
+            self.event(record,optional_tag=True)
+            self.journal.confirmed(dict(record,outcome='lost'))
+            raise ValueError('lost tag mutation response')
+        require(status==200,'tag mutation failed')
+        result = json.loads(data)
+        require('errors' not in result and encode(result['data'])==
+                encode(dict(createRef=self.tag_payload(mutation))),'invalid tag mutation evidence')
+        saved = self.api(PROJECT+'/git/ref/tags/v'+VERSION)
+        require(saved['ref']=='refs/tags/v'+VERSION and saved['object']['type']=='commit'
+                and saved['object']['sha']==self.rev,'Git reference mismatch')
+        self.event(record,optional_tag=True)
+        self.journal.done('tag',result['data']['createRef'])
+        print('Verified createRef viewer, repository and REST commit ref',USER,UID)
+
     def write(self, method, path, body, actor=None):
-        asset = path.startswith(UPLOAD)
-        require(asset or path.startswith(PROJECT+'/'), 'unexpected API destination')
-        raw = body if asset else encode(body)
+        require((method,path,actor)==('POST',PROJECT+'/releases','author') or
+                (method=='PATCH' and actor is None and re.fullmatch(PROJECT+r'/releases/[1-9][0-9]*',path)),
+                'unexpected API destination')
+        raw = encode(body)
         metadata = {}
-        kind = actor
-        if not actor:
-            kind = 'tag' if method=='POST' else 'publish'
-            if kind=='publish':
-                metadata['release'] = int(path.rsplit('/',1)[1])
+        kind = actor or 'publish'
+        if kind=='publish':
             now,rows = self.events()
-            metadata.update(time=now, ids=[r['id'] for r in rows])
+            metadata.update(release=int(path.rsplit('/',1)[1]),time=now,ids=[r['id'] for r in rows])
         operation = method+' '+path+' '+sha(raw)
         record = self.begin(operation.encode(),kind,**metadata)
-        status,h,data = request(method,path if asset else API+path,raw,
-                                {**self.auth,'Content-Type':'application/octet-stream' if asset else 'application/json'})
+        try:
+            status,h,data = request(method,API+path,raw,{**self.auth,'Content-Type':'application/json'})
+        finally:
+            self.ready()
         require(status==(201 if method=='POST' else 200), 'API write failed')
-        self.ready()
         result = json.loads(data)
         if actor:
             owner(result[actor])
-            if asset:
-                require(result['state']=='uploaded' and result['digest']==sha(raw) and
-                        result['name']==path.split('?name=')[1], 'uploaded asset response')
-                link = API+PROJECT+'/releases/assets/'+str(int(result['id']))
-                require(download(link,{**self.auth,'Accept':'application/octet-stream'})==raw,'asset readback')
-            else:
-                saved = self.api(PROJECT+'/releases/'+str(int(result['id'])))
-                owner(saved['author'])
-                require(all(saved[k]==v for k,v in body.items()), 'draft readback')
+            saved = self.api(PROJECT+'/releases/'+str(int(result['id'])))
+            owner(saved['author'])
+            require(all(saved[k]==v for k,v in body.items()), 'draft readback')
         else:
             self.event(record)
-            if kind=='tag':
-                require(result['ref']==body['ref'] and result['object']['sha']==self.rev,'ref creation response')
-                saved = self.api(PROJECT+'/git/ref/tags/v'+VERSION)
-                require(saved['ref']==body['ref'] and saved['object']['type']=='commit'
-                        and saved['object']['sha']==self.rev, 'Git reference mismatch')
-            else:
-                require(result['id']==record['release'] and not result['draft'],'published response')
-                self.published(record['release'])
+            require(result['id']==record['release'] and not result['draft'],'published response')
+            self.published(record['release'])
         print('After write: verified GET /user',USER,UID,kind,'and independent readback')
-        self.journal.done()
+        self.journal.done(kind)
         return result
 
     def manifest_operation(self, ref, headers, digest):
@@ -390,10 +446,10 @@ class Service:
 
     def registry_request(self, method, url, data, headers, anonymous=False):
         require(url.startswith(REGISTRY), 'wrong registry')
-        if method=='GET':
+        if method in ('GET','HEAD'):
             grant = self.registry_grant(False,anonymous)
             status,h,raw = request(method,url,data,{**headers,'Authorization':'Bearer '+grant})
-            if status in (302,307) and '/blobs/' in url:
+            if method=='GET' and status in (302,307) and '/blobs/' in url:
                 return 200,{},download(h['Location'],{})
             return status,h,raw
 
@@ -402,19 +458,13 @@ class Service:
         manifests = REGISTRY+'manifests/'
         digest = sha(data)
         if method=='POST':
-            require(self.blobs and url==uploads and data==b'' and not headers and self.upload is None,
-                    'unexpected upload request')
+            require(digest in self.blobs and url==uploads+'?'+urlencode({'digest':digest}) and
+                    headers=={'Content-Type':'application/octet-stream'},'unexpected blob upload')
             operation = encode([method,url,headers,digest])
-        elif method=='PUT' and url.startswith(manifests):
+        else:
+            require(method=='PUT' and url.startswith(manifests),'unexpected registry write')
             ref = url[len(manifests):]
             operation = self.manifest_operation(ref,headers,digest)
-        else:
-            require(method=='PUT' and self.upload and digest in self.blobs
-                    and headers=={'Content-Type':'application/octet-stream'}
-                    and url==self.upload+('&' if '?' in self.upload else '?')+urlencode({'digest':digest}),
-                    'unexpected blob or upload session')
-            self.upload = None
-            operation = encode([method,uploads,headers,digest])
 
         grant = self.checked_push_grant()
         record = self.begin(operation,'registry',package=self.package_state)
@@ -423,29 +473,21 @@ class Service:
         finally:
             self.ready()
             require(self.can_push,'lost package scope')
-        require(status==(202 if method=='POST' else 201), 'registry write failed')
+        require(status==201 and h.get('Docker-Content-Digest')==digest,'registry response digest')
+        require(self.read_package()==self.package_state,'package changed after write')
         if method=='POST':
-            location = urljoin(url,h['Location'])
-            require(location.startswith(uploads) and '#' not in location and
-                    'digest' not in parse_qs(urlsplit(location).query,keep_blank_values=True) and
-                    re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._~-]*',location[len(uploads):].split('?')[0]),
-                    'upload location')
-            code,_,_ = request('GET',location,None,{'Authorization':'Bearer '+self.registry_grant(True)})
-            require(code==204, 'cannot verify upload session')
-            self.upload = location
-            print('After write: verified GET /user',USER,UID,'write:packages, GHCR POST 202, session GET 204',flush=True)
+            code,head,_ = self.registry_request('HEAD',REGISTRY+'blobs/'+digest,None,{})
+            require(code==200 and head.get('Docker-Content-Digest')==digest and
+                    head.get('Content-Length')==str(len(data)),'blob confirmation')
+            print('Verified GHCR POST 201 and HEAD',digest,flush=True)
         else:
-            require(h['Docker-Content-Digest']==digest, 'registry response digest')
             media = headers['Content-Type']
-            manifest = url.startswith(manifests)
-            require(self.registry.get(ref if manifest else digest,media)==data,'registry readback')
-            print('After write: verified GET /user',USER,UID,'write:packages, GHCR PUT 201, GET',digest,flush=True)
-            if manifest:
-                conditions = {k:v for k,v in headers.items() if k!='Content-Type'}
-                self.journal.confirmed(dict(record,confirmed=[ref,media,digest],
-                                            accepted=self.acceptance(digest,conditions)))
-                self.manifest_effect(record['package'],ref,media,digest)
-        self.journal.done()
+            require(self.registry.get(ref,media)==data,'registry readback')
+            conditions = {k:v for k,v in headers.items() if k!='Content-Type'}
+            self.journal.confirmed(dict(record,confirmed=[ref,media,digest],
+                                        accepted=self.acceptance(digest,conditions)))
+            self.manifest_effect(record['package'],ref,media,digest)
+        self.journal.done('registry')
         return status,h,raw
 
     def anonymous(self):

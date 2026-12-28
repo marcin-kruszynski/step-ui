@@ -7,6 +7,21 @@ from oci import blob, sha, MANIFEST, INDEX
 from policy import require
 
 
+class ResponseLost(Exception):
+    """The client finished sending, then lost the response without a known HTTP rejection."""
+
+
+class MutationResponse(http.client.HTTPResponse):
+    def begin(self):
+        try:
+            super().begin()
+        except (ConnectionResetError, TimeoutError, http.client.RemoteDisconnected) as exc:
+            # HTTPResponse sets status before reading the rest of the headers.
+            if isinstance(self.status, int) and self.status != 200:
+                raise
+            raise ResponseLost from exc
+
+
 def request(method, url, data=None, headers=None, *, loopback=False):
     """Do not forward headers or replay a write on redirects or failures."""
     loc = urlsplit(url)
@@ -20,14 +35,24 @@ def request(method, url, data=None, headers=None, *, loopback=False):
     try:
         connection.request(method, loc.path+('?'+loc.query if loc.query else ''), data,
                            {'User-Agent':'Step-UI-operator', **(headers or {})})
+        mutation = method=='POST' and url=='https://api.github.com/graphql'
+        if mutation:
+            connection.response_class = MutationResponse
         response = connection.getresponse()
-        return response.status, response.headers, response.read()
+        try:
+            body = response.read()
+        except (ConnectionResetError, TimeoutError, http.client.IncompleteRead) as exc:
+            if mutation and response.status==200:
+                raise ResponseLost from exc
+            raise
+        return response.status, response.headers, body
     finally:
         connection.close()
 
 
 class Registry:
-    def __init__(self, base, send):
+    def __init__(self, base, send, *, single_post=False):
+        self.single_post = single_post
         self.base = base
         self.send = send
 
@@ -52,6 +77,19 @@ class Registry:
             content = kind
         else:
             require(sha(data)==ref, 'blob digest')
+            if self.single_post:
+                # A blob may be accepted but unreadable until its first manifest.
+                # Never resend it across an interrupted transfer.
+                code, head, _ = self.send('HEAD',self.base+'blobs/'+ref,None,{})
+                if code==200:
+                    require(head.get('Docker-Content-Digest')==ref and
+                            head.get('Content-Length')==str(len(data)),'existing blob mismatch')
+                    return
+                require(code==404,'unknown blob state')
+                url = self.base+'blobs/uploads/?'+urlencode({'digest':ref})
+                status, headers, _ = self.send('POST',url,data,{'Content-Type':'application/octet-stream'})
+                require(status==201 and headers.get('Docker-Content-Digest')==ref,'blob write')
+                return
             status, headers, _ = self.send('POST',self.base+'blobs/uploads/',b'',{})
             require(status==202, 'start blob upload')
             url = urljoin(self.base, headers['Location'])

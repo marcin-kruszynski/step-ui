@@ -1,4 +1,4 @@
-"""One installer template for local trials and the online distribution."""
+"""Private compatibility fixtures for the installation tests."""
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ BUNDLED_EXAMPLES=('compose.yml','compose.bundled-existing.yml','compose.bundled-
 
 MIGRATIONS=BUNDLED_EXAMPLES[1:]+('compose.existing.yml','compose.existing.https.yml')
 LEGACY=('example.env','setup.sh','setup.bat','docker-compose.yml',
-        'docker-compose.https.yml','docker-compose.provisioner.example.yml')
+        'docker-compose.https.yml')
 
 # Preserve the flat paths used by delivered launchers, manifests and saved file lists.
 ROOT=Path(__file__).resolve().parents[2]
@@ -35,31 +35,6 @@ BASE_FILES=('compose.yml','compose.external.yml',*MIGRATIONS,*LEGACY,'VERSION',
 CA_FILES=('docker-compose.ca.yml','scripts/init-step-ca.sh','scripts/issuer.json')
 
 
-def external_guide():
-    guide="""# Step UI preview with an external CA
-
-Use disposable data and a test CA only. Keep the authenticated kit intact. For standalone examples, follow **Prepare the local image** in docs/online.md in the matching source checkout. Use the same Docker engine and verify the image version and commit before starting.
-
-## I already have a CA
-
-For a **new panel only**, copy [external Compose](../compose.external.yml) as `compose.yml` into a new private directory with a unique project name. Change into that directory and set `COMPOSE_FILE` to `compose.yml` alone. Set CA_URL to a reachable HTTPS URL, CA_ROOT_FINGERPRINT to the independently verified fingerprint, PROVISIONER_NAME to the JWK name and PROVISIONER_PASSWORD_FILE to the container path of a read-only secret mounted on step-ui.
-
-From that directory run `docker compose up -d`. Check `docker compose ps -a` for a successful init-state exit and a healthy step-ui. In a private interactive terminal run `docker compose exec step-ui ./main admin create`. Enter a username and a unique password of at least 12 characters. Sign in at http://localhost:3000 on the Docker host.
-
-## Existing installations
-
-For a **3.3.0 rehearsal**, keep the original Compose files and file selection in place until the old stack is stopped and the backup is verified.
-
-1. Stop writes. In the original project directory, run `docker compose down` with the original project name, old files and overlays. Never use `down -v`.
-2. Confirm that both `frontend` and `backend` have stopped. Verify a [complete backup](operations.md#storage-and-backups) of the stopped installation. If either check fails, stop here.
-3. Only then copy the matching [HTTP](../compose.existing.yml) or [HTTPS](../compose.existing.https.yml) file into the original directory. Set `COMPOSE_FILE` to the copied filename alone, without the old overlays. Preserve the project name, `./data`, configuration, mounts, keys, CA identity and provisioner. Keep the TLS mode, host, port, certificates and OIDC callback. If unsure, stop and recover the original settings. Never downgrade to bypass a refusal.
-4. Run `docker compose up -d`. Check `docker compose ps -a` for a successful init-state exit and a healthy step-ui. Sign in with the existing account and verify the original CA fingerprint and inventory before resuming writes.
-
-## Bundled CA examples for reference only
-"""
-    return guide+'\n'+''.join(f'- [{name}](../{name}.md)\n' for name in BUNDLED_EXAMPLES)
-
-
 def write_installer(dest,a,ref,config,ca,run,*,previous=False,local_pair=False):
     version = upgrade(PREVIOUS,VERSION) if previous else VERSION
     dest.mkdir()
@@ -73,8 +48,13 @@ def write_installer(dest,a,ref,config,ca,run,*,previous=False,local_pair=False):
         dst.parent.mkdir(exist_ok=True)
         s=source(f).read_text()
         if f.startswith('docs/'):
+            if f=='docs/operations.md':
+                s += '\n# Legacy test kit only\n\n'+source('scripts/distribution/legacy/escrow.md').read_text()
             for target, path in SOURCES.items():
                 s=s.replace('](../'+path+')','](../'+target+')')
+            if not ca:
+                for target in BUNDLED_EXAMPLES:
+                    s=s.replace('](../'+target+')','](../'+target+'.md)')
         if f=='VERSION':
             s=version+'\n'
         if local_pair and f=='scripts/switch-ui.py':
@@ -82,8 +62,6 @@ def write_installer(dest,a,ref,config,ca,run,*,previous=False,local_pair=False):
         if not ca:
             if reference:
                 s=f'# {f} — reference only\n\n```yaml\n{s}```\n'
-            if f=='docs/online.md':
-                s=external_guide()
             s=s.replace("EXTERNAL_ONLY = False","EXTERNAL_ONLY = True")
             if f=="example.env":
                 s="".join(line for line in s.splitlines(True) if "BUNDLED_CA_" not in line and "Bundled CA" not in line)

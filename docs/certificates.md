@@ -86,7 +86,7 @@ The certificate's `key_delivery` field records `failed` or `prepared` independen
 
 ### Revoke or archive
 
-If the original CA is unverified or a serial is ambiguous, [check the historical binding](signing-operations.md#install-or-upgrade-to-330) before reissue or revocation. After an interrupted revocation, do not repeat it. Review **Inventory → Operations** and verify with the CA. A local repair only records a proven result.
+If the original CA is unverified or a serial is ambiguous, [check the historical binding](signing-operations.md#historical-ca-evidence) before reissue or revocation. After an interrupted revocation, do not repeat it. Review **Inventory → Operations** and verify with the CA. A local repair only records a proven result.
 
 Select **Revoke** and verify the hostname and full serial before confirming. When Step CA accepts the request, it marks that serial as revoked and blocks further renewal of that certificate. Whether and when clients reject it depends on how they check for revocation.
 

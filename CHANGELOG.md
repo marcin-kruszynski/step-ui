@@ -1,13 +1,14 @@
 # Changelog
 
-## Unreleased
+## 4.0.1
 
-- [Start locally](docs/online.md) with one Compose file, Step UI 4.0.1-dev and a separate pinned Step CA. This development image is for isolated testing only.
-- Verify both architectures against the same OCI index and rehearse updates using two compiled versions.
+- [Start Step UI](README.md#quick-start) with one Compose file and a separate pinned Step CA. Both initialization and the panel use the same published UI version.
+- [Upgrade directly from 3.3.0](docs/migration.md) with the matching CA and transport. Verify the original account, issuer and inventory before reopening access.
+- Check the release images against the same OCI index on both native platforms. Release downloads are images only.
 
 ## 4.0.0
 
-**Withdrawn.** The following describes the historical release. For the isolated source preview use [standalone Compose](docs/online.md).
+**Withdrawn.** Historical record only.
 
 - The Linux AMD64 and ARM64 images used an index digest and an external CA by default, with a separate optional Smallstep issuer.
 - Before moving from 3.x, stop writers, verify a full backup and rehearse [migration](docs/migration.md) on copies. Keep the old set for rollback. Never open migrated data in 3.x.
