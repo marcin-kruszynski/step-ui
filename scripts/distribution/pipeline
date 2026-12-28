@@ -124,6 +124,10 @@ final_test(){
       mkdir "$HOME/browser"
       tar -xf "$work/pw.tgz" --strip-components=1 -C "$HOME/browser"
       python3 -B "$S/compose_trial.py" "$pack" "$a"
+    else
+      # external-ml above has already verified the pinned native Go helper.
+      (cd "$repo" && bash tests/ci/s45-prepare "$work")
+      PYTHONPATH=$S python3 -B -c 'from compose_trial import check_fixture, Path, sys; check_fixture(Path(sys.argv[1])/"s45-fixture")' "$work"
     fi
     python3 -B "$S/online_lab.py" "$work" "$a"
   fi

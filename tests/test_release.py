@@ -16,7 +16,6 @@ import tempfile
 from threading import Thread
 import unittest
 from unittest.mock import patch
-from contextlib import ExitStack
 from urllib.parse import urlsplit, parse_qs
 import zipfile
 
@@ -28,7 +27,7 @@ import release
 import service
 import policy
 from policy import SOURCE, tags
-VERSION = "4.0.0"  # archived operator fixture only
+VERSION = policy.VERSION
 from oci import encode,sha,descriptor,blob
 from service import PROJECT,REPO,USER,UID
 
@@ -92,9 +91,9 @@ class Fake:
         self.tag = self.item = None
         self.registry,self.assets,self.grants = {},{},{}
         self.events,self.writes = [],[]
-        self.hidden = self.lost = self.wrong = False
+        self.hidden = self.lost = False
         self.lose_manifest = False
-        self.created = False
+        self.created = True
         self.user = WHO
         self.change_actor = False
         self.master = REV
@@ -119,8 +118,6 @@ class Fake:
         self.failure = None
         self.access = []
         self.session = secrets.token_hex(18)
-        self.downloads = self.asset_offset = 0
-        self.bad_bytes = False
         self.grant_markers = []
 
     def event(self,kind,payload):
@@ -132,7 +129,7 @@ class Fake:
         loc = urlsplit(url)
         path = loc.path
         args = parse_qs(loc.query)
-        writing = method!='GET'
+        writing = method not in ('GET','HEAD')
         if writing:
             self.writes.append((method,path,args.get('digest'),args.get('name')))
             if self.change_actor:
@@ -161,25 +158,20 @@ class Fake:
                 return 200,{},dict(token=grant)
             assert path.startswith('/v2/'+REPO+'/')
             personal,push = self.grants.pop(auth.removeprefix('Bearer '))
-            assert push==(writing or '/uploads/' in path)
+            assert push==writing
             if writing:
                 self.access.append('write')
+                if self.failure=='actor':
+                    self.user = dict(WHO,type='App')
                 if self.failure=='scope':
                     self.scopes = 'public_repo, read:packages'
                 if self.failure=='account' and '/manifests/' in path:
                     self.user = dict(WHO,id=42)
             if method=='POST':
-                location = path+'123?_state='+self.session
-                if self.failure=='location':
-                    location = 'https://other.invalid'+location
-                if self.failure=='query':
-                    location += '&digest='+sha(b'other')
-                return (403 if self.failure=='status' else 202),{'Location':location},b''
-            if '/uploads/' in path:
-                assert args['_state']==[self.session]
-                if not writing:
-                    return (404 if self.failure=='session' else 204),{},b''
-                assert args['digest']==[sha(data)]
+                assert path.endswith('/blobs/uploads/') and args=={'digest':[sha(data)]}
+                if self.failure in ('status','session','location','query'):
+                    location = {'location':'https://other.invalid/', 'query':path+'123?digest=other'}.get(self.failure,path+'123?_state='+self.session)
+                    return (403 if self.failure=='status' else 202),{'Location':location},b''
             ref = args.get('digest',[path.split('/')[-1]])[0]
             if writing:
                 self.registry[ref] = data
@@ -192,8 +184,16 @@ class Fake:
                     return 403,{},b''
             if ref not in self.registry:
                 return 404,{},b''
+            if method=='HEAD':
+                size = len(self.registry[ref]) + int(self.failure=='size')
+                return 200,{'Docker-Content-Digest':ref,'Content-Length':str(size)},b''
+            if self.failure=='hidden' and not any('/manifests/' in path for _,path,_,_ in self.writes):
+                return 404,{},b'BLOB_UNKNOWN'
             raw = self.registry[ref] if self.failure!='content' else b'changed'
             return 200,{'Docker-Content-Digest':sha(raw)},raw
+        if url==release.COMPOSE_URL:
+            assert not auth
+            return 200,{},(ROOT/'compose.yml').read_bytes()
         if loc.netloc=='github.com':
             assert not auth
             return 200,{},self.assets.get(path.split('/')[-1],b'public')
@@ -219,15 +219,6 @@ class Fake:
         if key=='/releases' and writing:
             self.item = dict(json.loads(data),author=WHO,id=22)
             return 201,{},self.item
-        if key=='/releases/22/assets' and writing:
-            name = args['name'][0]
-            self.assets[name] = data
-            return 201,{},self.uploads()[-1]
-        if key.startswith('/releases/assets/'):
-            self.downloads += 1
-            if self.bad_bytes:
-                return 200,{},b'changed'
-            return 200,{},list(self.assets.values())[int(key.split('/')[-1])-1-self.asset_offset]
         if method=='PATCH':
             self.item.update(json.loads(data))
             self.event('ReleaseEvent',dict(action='published',release=self.item))
@@ -244,21 +235,7 @@ class Fake:
         return 200,{},routes[key]
 
     def uploads(self):
-        return [dict(id=i+self.asset_offset,name=k,download_count=self.downloads,uploader=WHO if not self.wrong else dict(WHO,id=1),state='uploaded',digest=sha(v),
-                     browser_download_url=SOURCE+'/releases/download/'+release.TAG+'/'+k)
-                for i,(k,v) in enumerate(self.assets.items(),1)]
-
-
-def archived_operator():
-    # Keep historical operator coverage behind test-only pipe doubles.
-    stack = ExitStack()
-    for module in (release, service, material, oci):
-        stack.enter_context(patch.object(module, 'VERSION', VERSION))
-    for module in (service,release):
-        stack.enter_context(patch.object(module, 'publication', policy.stable))
-    stack.enter_context(patch.object(release,'TAG','v'+VERSION))
-    stack.enter_context(patch.object(release,'REF',PROJECT+'/git/ref/tags/v'+VERSION))
-    return stack
+        return [dict(id=i,name=k) for i,k in enumerate(self.assets,1)]
 
 
 class LocalPolicy(unittest.TestCase):
@@ -299,13 +276,13 @@ class LocalPolicy(unittest.TestCase):
             policy.upgrade(policy.VERSION,policy.PREVIOUS)
 
     def test_local_examples(self):
-        self.assertEqual(policy.VERSION,'4.0.1-dev')
+        self.assertEqual(policy.VERSION,'4.0.1')
         self.assertEqual(release.trial('2')['image'],'localhost/step-ui:'+policy.VERSION)
         examples = [ROOT/'compose.yml', *ROOT.glob('samples/compose*.yml'),
                     *ROOT.glob('migration/3.3.0/compose*.yml')]
         self.assertEqual(len(examples), 6)
         for file in examples:
-            self.assertEqual(file.read_text().splitlines()[0],'x-ui: &ui '+release.trial('2')['image'])
+            self.assertEqual(file.read_text().splitlines()[0],'x-ui: &ui '+release.IMAGE+':'+VERSION)
 
 
 def local_cli():
@@ -327,13 +304,11 @@ def local_cli():
         if event.startswith('socket.') or event in ('subprocess.Popen','os.system','os.exec','os.posix_spawn'):
             raise RuntimeError('network or child process')
     sys.addaudithook(audit)
-    with archived_operator():
-        release.main()
+    release.main()
 
 
 class Operator(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(archived_operator().close)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
@@ -349,7 +324,7 @@ class Operator(unittest.TestCase):
                     method,url,headers,size = json.loads(line)
                     assert url.startswith('https://')
                     code,h,b = f.route(method,url,headers,requests.read(size))
-                    if (f.lost and method!='GET') or (
+                    if (f.lost and method in ('POST','PUT','PATCH')) or (
                             f.lose_manifest and method=='PUT' and '/manifests/' in url):
                         f.lost = f.lose_manifest = False
                         return
@@ -408,8 +383,6 @@ class Operator(unittest.TestCase):
 
     def images(self):
         self.apply('images')
-        self.assertNotIn(release.TAG,self.fake.registry)
-        self.apply('images','resume')
         self.assertIn(release.TAG,self.fake.registry)
 
     def plan_data(self):
@@ -428,11 +401,9 @@ class Operator(unittest.TestCase):
         self.apply('images','resume')
         self.assertEqual(len(f.writes),1)
         self.apply('images','resume')
-        self.assertIn(b'GHCR POST 202, session GET 204',self.last)
-        self.assertIn(b'GHCR PUT 201, GET sha256:',self.last)
-        self.assertIn(b'Verified GET /user/packages/container/step-ui new',self.last)
-        self.assertNotIn(VERSION,f.registry)
-        self.apply('images','resume')
+        receipt = json.loads((self.home/(release.TAG+'.tag')).read_bytes())
+        self.assertEqual((receipt['actor'],receipt['event']),([USER,UID],f.events[0]['id']))
+        self.assertIn(b'GHCR POST 201 and HEAD',self.last)
         total = len(f.writes)
         self.apply('images','resume')
         self.assertEqual(len(f.writes),total)
@@ -479,7 +450,7 @@ class Operator(unittest.TestCase):
         root = self.home/'material'
         index = (root/'oci/index.json').read_bytes()
         api = service.Service(self.fake.token,REV,TREE,12345678,1)
-        for version,image in [('4.0.1',release.IMAGE),(VERSION,release.IMAGE+'-other')]:
+        for version,image in [('4.0.0',release.IMAGE),(VERSION,release.IMAGE+'-other')]:
             with self.assertRaises(ValueError):
                 api.bind_release(root,index,'images',image,version)
         for field in ('source','version','platform'):
@@ -490,7 +461,7 @@ class Operator(unittest.TestCase):
                 doc['annotations']['org.opencontainers.image.'+field] = 'other'
             with self.assertRaises(ValueError):
                 api.bind_release(root,encode(doc),'images',release.IMAGE,VERSION)
-        for phase,allowed in [('images',{'v4.0.0','4.0.0'}),('channels',{'4.0','4','latest'})]:
+        for phase,allowed in [('images',{'v4.0.1','4.0.1'}),('channels',{'4.0','4','latest'})]:
             api.bind_release(root,index,phase,release.IMAGE,VERSION)
             self.assertEqual({ref for ref in api.targets if not ref.startswith('sha256:')},allowed)
             headers = {'Content-Type':oci.INDEX,'If-None-Match':'*'}
@@ -568,7 +539,7 @@ class Operator(unittest.TestCase):
         self.registry_failure('query','POST')
 
     def test_wrong_blob_response_digest(self):
-        self.registry_failure('digest','PUT')
+        self.registry_failure('digest','POST')
 
     def test_wrong_blob_readback(self):
         self.registry_failure('content','PUT')
@@ -601,6 +572,8 @@ class Operator(unittest.TestCase):
         self.assertEqual(saved,(pending.read_bytes(),pending.stat().st_mtime_ns))
         self.cli('resume','images',denied,True)
         self.assertEqual(len(f.writes),2)
+        self.assertEqual(f.writes[-1][0],'POST')
+        self.assertIn(f.writes[-1][2][0],f.registry)
         print('PASS lost registry response, pending unchanged, zero actions, blocked hash, zero retries')
 
     def test_locked_journal_change_and_uncertain_source(self):
@@ -640,103 +613,28 @@ class Operator(unittest.TestCase):
         self.assertFalse(plan['journal']['pending']['confirmed'])
         self.assertEqual(len(f.writes),count)
 
-    def test_new_private_unlinked_package_stops_until_replanned(self):
-        f = self.fake
-        f.visibility = 'private'
-        f.linked = False
+    def test_no_package(self):
+        self.fake.created = False
         self.apply('images',fail=True)
-        count = len(f.writes)
-        self.assertEqual(sum('/manifests/' in p for _,p,_,_ in f.writes),1)
-        saved = json.loads((self.home/(release.TAG+'.package')).read_bytes())
-        self.assertEqual((saved['id'],saved['origin']),(f.package_id,'absent before first manifest'))
-        self.assertEqual(saved['manifest'],f.writes[-1][1].split('/')[-1])
-        for f.visibility,f.linked in [('private',True),('public',False)]:
-            self.apply('images','resume',True)
-            self.assertTrue(self.plan_data()['blockers'])
-        f.linked = True
-        f.package_id += 1
-        self.apply('images','resume',True)
-        f.package_id -= 1
-        f.scopes = 'public_repo, read:packages'
-        self.apply('images','resume',True)
-        f.scopes = 'public_repo, write:packages'
-        self.apply('images','resume')
-        self.assertEqual(len(f.writes),count)
-        self.apply('images','resume')
-        self.assertIn(VERSION,f.registry)
-        self.assertEqual(f.writes.count(f.writes[count-1]),1)
-        print('PASS private or unlinked first package, zero subsequent writes until same public linked ID')
+        self.assertFalse(self.fake.writes)
 
-    def test_delayed_first_package_pin_is_local_only_and_cannot_follow_replacement(self):
-        f = self.fake
-        f.delay = True
+    def test_matching_git_ref_without_actor_receipt(self):
+        self.fake.tag = dict(ref='refs/tags/'+release.TAG,object=dict(type='commit',sha=REV))
         self.apply('images',fail=True)
-        writes = f.writes.copy()
-        pending = self.home/(release.TAG+'.pending')
-        saved = self.home/(release.TAG+'.package')
-        original = pending.read_bytes()
-        self.assertFalse(saved.exists())
-        f.delay = False
-        f.package_id,f.visibility,f.linked = 415,'private',False
-        approval = self.cli()
-        plan = self.plan_data()
-        self.assertIn('415',str(plan['actions']))
-        self.assertIn('locally',plan['mode'])
-        self.assertFalse(plan['blockers'])
-        self.assertFalse(saved.exists())
-        self.cli('execute','images',approval,True)
-        f.package_id = 416
-        self.cli('resume','images',approval,True)
-        f.visibility,f.linked = 'public',True
-        self.cli('resume','images',approval,True)
-        self.assertFalse(saved.exists())
-        self.assertEqual(pending.read_bytes(),original)
-        f.package_id,f.visibility,f.linked = 415,'private',False
-        self.cli('resume','images',approval)
-        evidence = json.loads(saved.read_bytes())
-        self.assertEqual((evidence['id'],evidence['origin']),(415,'absent before first manifest'))
-        self.assertEqual(evidence['manifest'],json.loads(original)['confirmed'][2])
-        self.assertEqual(pending.read_bytes(),original)
-        self.cli('resume','images',approval,True)
-        for f.package_id,f.visibility,f.linked in [(415,'private',True),(415,'public',False),(416,'public',True)]:
-            self.apply('images','resume',True)
-            self.assertTrue(self.plan_data()['blockers'])
-            self.assertEqual(pending.read_bytes(),original)
-            self.assertEqual(json.loads(saved.read_bytes()),evidence)
-        f.package_id = 415
-        self.apply('images','resume')
-        self.assertFalse(pending.exists())
-        self.assertEqual(f.writes,writes)
-        f.package_id = 416
-        self.apply('images','resume',True)
-        self.assertEqual(f.writes,writes)
-        f.package_id = 415
-        self.apply('images','resume')
-        self.assertIn(VERSION,f.registry)
-        self.assertEqual(f.writes.count(writes[-1]),1)
-        print('PASS 404 then local pin 415 with pending, 416 refused, public 415 reconciled without replay')
+        self.assertFalse(self.fake.writes)
 
-    def test_delayed_id_requires_matching_source_acceptance_and_first_manifest(self):
-        f = self.fake
-        f.delay = True
-        self.apply('images',fail=True)
-        writes = f.writes.copy()
-        f.delay,f.visibility = False,'private'
-        pending = self.home/(release.TAG+'.pending')
-        record = json.loads(pending.read_bytes())
-        approval = self.cli()
-        self.assertFalse(self.plan_data()['blockers'])
-        for change in (dict(id=42),dict(scope='read:packages'),dict(status=202),dict(digest=sha(b'other')),
-                       dict(conditions={'If-None-Match':'*'})):
-            pending.write_bytes(encode(dict(record,accepted=record['accepted']|change)))
-            self.apply('images','resume',True)
-        pending.write_bytes(encode(dict(record,source=sha(b'wrong run'))))
-        self.cli('resume','images',approval,True)
-        pending.write_bytes(encode(dict(record,key=sha(b'other request'))))
-        self.apply('images','resume',True)
-        self.assertTrue(pending.exists())
-        self.assertFalse((self.home/(release.TAG+'.package')).exists())
-        self.assertEqual(f.writes,writes)
+    def test_wrong_upload_actor(self):
+        self.registry_failure('actor','POST')
+
+    def test_wrong_blob_size(self):
+        self.registry_failure('size','POST')
+
+    def test_blob_visible_only_after_manifest(self):
+        self.fake.failure='hidden'
+        self.images()
+        uploads = [digest[0] for _,_,digest,_ in self.fake.writes if digest]
+        self.assertTrue(uploads)
+        self.assertEqual(len(uploads),len(set(uploads)))
 
     def test_existing_package_never_treated_as_new(self):
         f = self.fake
@@ -806,16 +704,11 @@ class Operator(unittest.TestCase):
     def test_first_manifest_owner_and_stable_package_id(self):
         f = self.fake
         f.package_owner = dict(WHO,id=42)
-        self.apply('images',fail=True)
-        count = len(f.writes)
-        self.assertIn('/manifests/sha256:',f.writes[-1][1])
-        self.assertEqual(sum('/manifests/' in path for _,path,_,_ in f.writes),1)
+        self.cli(fail=True)
+        self.assertFalse(f.writes)
         f.package_owner = WHO
-        f.delay = True
-        self.apply('images','resume',True)
-        f.delay = False
-        self.apply('images','resume')
-        self.assertEqual(len(f.writes),count)
+        self.images()
+        count = len(f.writes)
         f.package_id += 1
         self.apply('images','resume',True)
         self.assertEqual(len(f.writes),count)
@@ -880,6 +773,35 @@ class Operator(unittest.TestCase):
         self.apply('export',fail=True)
         self.assertFalse(self.fake.writes)
 
+    def test_advance_anchored_channels_preserves_old_fixed_labels(self):
+        f = self.fake
+        self.images()
+        self.apply('draft')
+        self.apply('publish')
+        old = '4.0.0'
+        index = json.loads(f.registry[VERSION])
+        index['annotations']['org.opencontainers.image.version'] = old
+        for entry in index['manifests']:
+            manifest = json.loads(f.registry[entry['digest']])
+            cfg = json.loads(f.registry[manifest['config']['digest']])
+            oci.labels(cfg)['org.opencontainers.image.version'] = old
+            raw = encode(cfg)
+            f.registry[sha(raw)] = raw
+            manifest['config'] = descriptor(raw,oci.CONFIG)
+            raw = encode(manifest)
+            f.registry[sha(raw)] = raw
+            entry.update(descriptor(raw,oci.MANIFEST))
+        fixed,moving = tags(old)
+        for tag in (*fixed,*moving):
+            f.registry[tag] = encode(index)
+        count = len(f.writes)
+        self.apply('channels')
+        self.assertEqual([path.split('/')[-1] for _,path,_,_ in f.writes[count:]],list(moving))
+        for tag in fixed:
+            self.assertEqual(f.registry[tag],encode(index))
+        for tag in moving:
+            self.assertEqual(f.registry[tag],f.registry[VERSION])
+
     def test_existing_version_and_channel_conflicts(self):
         f = self.fake
         self.images()
@@ -903,7 +825,9 @@ class Operator(unittest.TestCase):
     def test_local_image_only_trial(self):
         body = release.release_text('Test')
         self.assertNotIn('trial',body)
-        self.assertIn(release.IMAGE+':'+release.VERSION,body)
+        self.assertIn(release.COMPOSE_URL,body)
+        self.assertIn('/blob/v4.0.1/docs/migration.md',body)
+        self.assertNotIn('```',body)
         with self.assertRaises(ValueError):
             release.release_text('See compose.trial.yml')
         a,b = release.trial('1'),release.trial('2')

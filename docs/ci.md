@@ -29,8 +29,8 @@ exit 1 and “root mismatch”. The guard also tests a duplicate project, foreig
 storage, unsafe mounts and endpoints, SIGTERM and survival of a second
 sentinel project. Never substitute a live issuer or a real login.
 
-The runner uses a Git archive of HEAD plus the named local CI files and
-workflow. Uncommitted application changes are outside that archive. The
+The runner archives a working tree snapshot and checks its tree ID.
+Use a clean checkout for release evidence. The
 release jobs require local tags and check their peeled commits. To check
 the sources independently run the following in a full clone.
 
@@ -64,7 +64,7 @@ Only that manual run on master transfers artifacts. The AMD64 and ARM64 jobs
 upload separate inputs. Stage checks both
 against the job digests, then passes the candidate and the public verification
 key to the two native jobs. Each transfer stays within one run and attempt,
-with one day of retention for intermediate TARs. TAR preserves hidden files and modes. The separate release artifact lasts seven days. It carries the original OCI bytes, provenance, scans and four verified online installers. Both native jobs check the same material digest and pull through a loopback registry. Only their joint success permits the final upload. The receipt job binds the service artifact ID, ZIP digest and TAR digest to this attempt. [Operator instructions](release.md). Private lab signing keys stay on the signing runner.
+with one day of retention for intermediate TARs. TAR preserves hidden files and modes. The separate release artifact lasts seven days. It carries the original OCI bytes, provenance, scans and private compatibility fixtures. Both native jobs check the same material digest and pull through a loopback registry. Each builds the synthetic seed from the pinned 3.3.0 backend in a full checkout. The native migration test uses the verified release TAR, checks both platform records and the running manifest, and exercises both CA types over HTTP and HTTPS. It uses API login. Local assembly also checks the rendered footer and the private update pair with Chromium. Only their joint success permits the final upload. The receipt job binds the service artifact ID, ZIP digest and TAR digest to this attempt. [Operator instructions](release.md). Private lab signing keys stay on the signing runner.
 There is no shared Actions cache, repository write, release or image publication.
 
 * Server runs Go 1.27 with CGO and SQLite, `go test -race -count=1 ./...`

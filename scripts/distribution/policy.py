@@ -20,8 +20,7 @@ PREVIOUS = '4.0.1-0'
 
 
 def upgrade(previous, current):
-    # SemVer orders numeric prerelease identifiers before non-numeric ones.
-    require((previous, current) == ('4.0.1-0', '4.0.1-dev'), 'wrong local upgrade pair')
+    require((previous, current) == ('4.0.1-0', '4.0.1'), 'wrong local upgrade pair')
     return previous
 
 
@@ -64,7 +63,7 @@ def refused(fn, *args):
 if __name__ == '__main__':
     c, d = 'a'*40, 'sha256:'+'1'*64
     args = [VERSION, 'v'+VERSION, c, c, d, d, []]
-    refused(plan,*args)
+    require(plan(*args)==(IMAGE,args[1],d), "stable plan")
     refused(publication,'4.0.0')
     for pos, value in [(1,'v0.0.1'),(2,'uncommitted'),(3,'b'*40),(4,'sha256:'+'2'*64),(6,[args[1]])]:
         bad = args.copy()

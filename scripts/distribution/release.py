@@ -13,16 +13,16 @@ import tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oci
-from policy import require, stable, tags, VERSION, PREVIOUS, publication, IMAGE, SOURCE
-from service import Service, PROJECT, PACKAGE, credential, owner, download
+from policy import require, stable, tags, VERSION, PREVIOUS, publication, IMAGE, SOURCE, REPO
+from service import Service, PROJECT, PACKAGE, USER, UID, credential, owner, download
 from transport import objects
 
-LOCAL_IMAGE = 'localhost/step-ui:'+VERSION
+DEFAULT_IMAGE = IMAGE+':'+VERSION
+COMPOSE_URL = 'https://raw.githubusercontent.com/'+REPO+'/v'+VERSION+'/compose.yml'
 TAG = 'v'+VERSION
 REF = PROJECT+'/git/ref/tags/'+TAG
 PACKAGE_PAGE = SOURCE+'/pkgs/container/step-ui'
 RELEASES = PROJECT+'/releases'
-RECORD_ID = 'record first package ID locally, keep pending'
 
 
 def checkout():
@@ -42,6 +42,7 @@ class Journal:
         require(path and path.resolve()==path and path.is_dir() and path.stat().st_uid==os.getuid()
                 and not path.stat().st_mode & 0o077, 'private journal directory required')
         self.package_file = path/(TAG+'.package')
+        self.tag_file = path/(TAG+'.tag')
         self.pending = path/(TAG+'.pending')
         self.planning = planning
         self.path = path
@@ -71,33 +72,34 @@ class Journal:
 
     def snapshot(self, service):
         self.source = service.source
+        self.tag = self.read(self.tag_file)
+        if self.tag is not None:
+            require(self.tag['actor']==[USER,UID] and re.fullmatch('[0-9]+',self.tag['event']) and
+                    self.tag['kind']=='tag' and self.tag['revision']==service.rev and
+                    self.tag['repo']==service.repo_id and self.tag['run']==service.run_id,'wrong tag receipt')
         self.saved = self.read(self.package_file)
         self.record = self.read(self.pending)
         require(not self.pending.with_suffix('.confirmed').exists(),'interrupted journal update')
         if self.saved is not None:
-            origin,manifest = self.saved['origin'],self.saved['manifest']
-            require(set(self.saved)=={'origin','source','manifest','id'} and
-                    ((origin=='existing' and manifest is None) or
-                     (origin=='absent before first manifest' and re.fullmatch('sha256:[0-9a-f]{64}',manifest)))
+            require(set(self.saved)=={'origin','source','id'} and self.saved['origin']=='existing'
                     and type(self.saved['id']) is int and self.saved['id']>0, 'unknown package origin')
         pending = None
         if self.record is not None:
             r = self.record
             require(r['phase']==service.phase and r['repo']==service.repo_id and r['revision']==service.rev
-                    and r['run']==service.run_id and r['kind'] in ('tag','registry','author','uploader','publish')
+                    and r['run']==service.run_id and r['kind'] in ('tag','registry','author','publish')
                     and re.fullmatch('sha256:[0-9a-f]{64}',r['key']), 'wrong pending operation')
             pending = dict(kind=r['kind'],key=r['key'],confirmed='confirmed' in r)
-        return dict(digest=oci.sha(oci.encode([self.saved,self.record])),pending=pending,
+        return dict(digest=oci.sha(oci.encode([self.saved,self.record,self.tag])),pending=pending,
                     package=self.saved)
 
-    def remember_package(self, state, manifest=None):
+    def remember_package(self, state):
         if not state:
             return
         if self.saved is not None:
             require(self.saved['id']==state['id'],'package ID changed')
             return
-        self.saved = dict(source=self.source,id=state['id'],manifest=manifest,
-                          origin='absent before first manifest' if manifest else 'existing')
+        self.saved = dict(source=self.source,id=state['id'],origin='existing')
         with self.package_file.open('x') as out:
             json.dump(self.saved,out)
             out.flush()
@@ -122,8 +124,15 @@ class Journal:
         os.fsync(self.fd)
         print('Pending',record['kind'],record['key'],flush=True)
 
-    def done(self):
-        self.pending.unlink()
+    def done(self, kind, event=None):
+        if kind=='tag':
+            # Only reached after a unique actor event and matching Git ref.
+            require(not self.tag_file.exists(),'existing tag receipt')
+            require(event and re.fullmatch('[0-9]+',event),'missing tag actor event')
+            self.confirmed(dict(self.read(self.pending),event=event,actor=[USER,UID]))
+            self.pending.rename(self.tag_file)
+        else:
+            self.pending.unlink()
         os.fsync(self.fd)
 
 
@@ -134,15 +143,6 @@ def check_tag(service):
     require(tag['ref']=='refs/tags/'+TAG and tag['object']['type']=='commit'
             and tag['object']['sha']==service.rev,'Git tag conflict')
     return True
-
-
-def package(service, public):
-    state = service.read_package()
-    if public:
-        require(state and state['repository'] and state['visibility']=='public',
-                'confirm public package and repository link manually')
-    service.package_state = state
-    return state
 
 
 def channels(registry, index, anonymous):
@@ -167,8 +167,8 @@ def channels(registry, index, anonymous):
 
 def standalone(image):
     template = (Path(__file__).resolve().parents[2]/'compose.yml').read_text()
-    require(template.count(LOCAL_IMAGE)==1, 'one application version required')
-    return template.replace(LOCAL_IMAGE,image)
+    require(template.count(DEFAULT_IMAGE)==1, 'one application version required')
+    return template.replace(DEFAULT_IMAGE,image)
 
 
 def trial(number):
@@ -176,51 +176,38 @@ def trial(number):
     require(number in ('1','2'), 'unknown trial')
     image = 'localhost/step-ui:'+(PREVIOUS if number=='1' else VERSION)
     compose = standalone(image)
-    body = ('Local development only. Save as `compose.yml` in an empty directory. '
-            'Run `docker compose up -d` for Step UI and Step CA. '
-            'Create the first account with `docker compose exec step-ui ./main admin create`. '
-            'Open http://localhost:3000. Change only the UI version for updates.\n\n'
-            '```yaml\n'+compose+'```\n')
-    return dict(image=image,body=body,assets=[])
+    return dict(image=image,body=compose,assets=[])
 
 
 def release_text(notes):
     publication(VERSION)
-    compose = standalone(f'{IMAGE}:{VERSION}')
-    require(all(word not in notes+compose for word in ('compose.trial','localhost/step-ui','0.0.0-trial')),
-            'trial reference in release')
-    return (notes.strip()+'\n\n'+f'[Container package]({PACKAGE_PAGE})\n\n'
-            '**Upgrading from 3.3.0**\n\nStop the original project and verify a full backup. '
-            f'Follow the [migration guide]({SOURCE}/blob/{TAG}/docs/online.md#existing-installations) '
-            'for your existing CA and transport. After automatic migration check the original account, '
-            'CA fingerprint and inventory before resuming work.\n\n'
-            '**Later updates**\n\nBack up the stopped project, keep its name, volumes, data and CA settings. '
-            'Change only the Step UI version in `x-ui` and run `docker compose up -d`.\n\n'
-            '**New installation**\n\nFor a new installation save this as `compose.yml` in an empty directory. '
-            'Run `docker compose up -d` for Step UI and Step CA. '
-            'Create the first account with `docker compose exec step-ui ./main admin create`. '
-            'Open http://localhost:3000. Change only the UI version for updates.\n\n'
-            '```yaml\n'+compose+'```\n')
+    standalone(DEFAULT_IMAGE)
+    require(all(word not in notes for word in ('compose.trial','localhost/step-ui','0.0.0-trial','```','4.0.0')),
+            'invalid release notes')
+    return (notes.strip()+'\n\n'
+            f'**Upgrading from 3.x?** [Follow the migration guide]({SOURCE}/blob/{TAG}/docs/migration.md).\n\n'
+            f'New installation: download [compose.yml]({COMPOSE_URL}) and follow the '
+            f'[quick start]({SOURCE}/blob/{TAG}/README.md#quick-start).')
 
 
-def existing(service, body, assets, public=False):
+def existing(service, body, public=False):
     found = service.api(RELEASES+'?per_page=100',anonymous=public)
     matches = [r for r in found if r['tag_name']==TAG]
     for item in found:
         if not item['draft'] and not item['prerelease'] and re.fullmatch(r'v?\d+\.\d+\.\d+',item['tag_name']):
             require(stable(item['tag_name'].removeprefix('v'))<=stable(VERSION),'newer stable release exists')
     if not matches:
-        return None,sorted(assets)
+        return None
     item, = matches
     owner(item['author'])
     require(type(item['id']) is int and item['id']>0 and item['name']=='Step UI '+VERSION
             and not item['prerelease'] and item['target_commitish']==service.rev
             and item['body']==body and (not public or not item['draft']), 'different release')
-    require(not assets and item.get('assets',[])==[] and
+    require(item.get('assets',[])==[] and
             service.api(RELEASES+f"/{int(item['id'])}/assets?per_page=100",anonymous=public)==[],
             'unexpected release attachments')
     stable_item = {k:item[k] for k in ('id','tag_name','name','target_commitish','body','draft','prerelease')}
-    return dict(stable_item,asset_ids={}),[]
+    return stable_item
 
 
 def public_image(service, index):
@@ -229,8 +216,9 @@ def public_image(service, index):
     for tag in (*tags(VERSION)[0],oci.sha(index)):
         require(registry.get(tag,oci.INDEX)==index, 'anonymous tag or digest mismatch')
     oci.validate(index,registry.get,VERSION,service.rev,service.tree,service.run_id)
+    require(download(COMPOSE_URL,{})==standalone(DEFAULT_IMAGE).encode(),'published Compose differs')
     for url in (PACKAGE_PAGE, SOURCE+'/compare/v3.3.0...'+TAG,
-                SOURCE+'/blob/'+TAG+'/docs/online.md'):
+                SOURCE+'/blob/'+TAG+'/docs/migration.md', SOURCE+'/blob/'+TAG+'/README.md'):
         require(download(url,{}), 'missing public link')
 
 
@@ -251,17 +239,16 @@ def prepare(service, root, phase, notes, journal):
         blockers.append('lost registry response or incomplete account and content checks, do not replay')
     registry = service.registry
     tagged = check_tag(service)
-    visibility = package(service,phase!='images')
+    if not (pending and pending['kind']=='tag') and tagged!=bool(journal.tag):
+        blockers.append('Git tag and verified actor receipt disagree')
+    visibility = service.package_state = service.read_package()
     if journal.saved and (not visibility or journal.saved['id']!=visibility['id']):
         blockers.append('recorded package ID missing or changed')
-    unpublished = visibility and (not visibility['repository'] or visibility['visibility']!='public')
-    record_id = (unpublished and journal.saved is None and phase=='images' and pending
-                 and pending['kind']=='registry' and pending['package'] is None)
-    if unpublished and not record_id:
-        blockers.append('public package linked to the source repository required')
-    assets = {}  # Checksums, SBOMs and rehearsal inputs stay private.
+    if not visibility or not visibility['repository'] or visibility['visibility']!='public':
+        require(phase=='images','public linked package required')
+        blockers.append('existing public linked package required')
     body = release_text(notes)
-    item,missing = existing(service,body,assets)
+    item = existing(service,body)
     fixed = []
     for tag in tags(VERSION)[0]:
         current = registry.get(tag,oci.INDEX,True)
@@ -270,47 +257,37 @@ def prepare(service, root, phase, notes, journal):
             fixed.append(tag)
     actions = []
     moves = {}
-    first_manifest = None
     if phase=='images':
         require(not item or (tagged and not fixed), 'inconsistent release')
-        found_manifest = len(fixed)!=2
         for ref,kind,data in objects(root/'oci',index):
             actual = registry.get(ref,kind,True)
             if actual is None:
                 require(not item and len(fixed)==2, 'missing published object')
-                if not first_manifest:
-                    actions.append(ref)
-                    if not visibility and kind==oci.MANIFEST:
-                        first_manifest = ref
+                actions.append(ref)
             else:
                 require(actual==data,'different remote object')
-                found_manifest |= kind in (oci.MANIFEST,oci.INDEX)
-        if found_manifest and not visibility:
-            blockers.append('registry manifest without package metadata')
         if not tagged:
             actions.insert(0,'create '+TAG)
-        if not first_manifest:
-            actions.extend('create image '+tag for tag in fixed)
+        actions.extend('create image '+tag for tag in fixed)
     else:
         require(tagged and not fixed and notes.strip(), 'finish images and supply approved notes')
         public_image(service,index)
         if phase=='draft':
-            require(not item or item['draft'] or not missing,'incomplete public release')
             if not item:
                 actions.append('create draft')
 
         else:
-            require(item and not missing, 'missing release')
+            require(item, 'missing release')
             if phase=='publish' and item['draft']:
                 actions.append('publish '+TAG)
             else:
                 require(not item['draft'], 'stable release not public')
-                public,absent = existing(service,body,assets,True)
-                require(public==item and not absent, 'anonymous release verification')
+                public = existing(service,body,True)
+                require(public==item, 'anonymous release verification')
                 if phase=='channels':
                     moves = channels(registry,index,service.anonymous())
                     actions.extend('advance '+tag for tag in moves)
-    state = (index,tagged,fixed,item,assets,missing,body,moves,actions)
+    state = (index,tagged,fixed,item,body,moves,actions)
     mode = 'write' if actions else 'complete'
     if pending:
         mode = 'reconcile by reads only'
@@ -318,30 +295,26 @@ def prepare(service, root, phase, notes, journal):
         if not blockers:
             try:
                 service.reconcile(pending,state)
-                if record_id:
-                    mode = RECORD_ID
-                    actions = [f"Record package ID {visibility['id']} locally and retain pending manifest"]
             except ValueError as error:
                 blockers.append(getattr(error,'operator_message','pending operation not verified'))
-    elif phase=='images' and not tagged and not blockers:
+    elif phase in ('images','channels') and actions and not blockers:
         # Both planning and locked execution must check the registry before
         # creating a Git ref. Discard this grant. Each write gets a fresh one.
         try:
             service.checked_push_grant()
-        except ValueError:
-            blockers.append('personal account or registry grant not verified before Git tag')
+        except ValueError as error:
+            blockers.append(getattr(error,'operator_message','registry preflight failed'))
     plan = dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,version=VERSION,
                 image=IMAGE,index=target,package=visibility,proof=proof,body=oci.sha(body.encode()),
                 registry_evidence='Personal account, GHCR response and readback. No independent per-request actor.',
-                release=item['id'] if item else None,assets=item['asset_ids'] if item else {},
+                release=item['id'] if item else None,assets=[],
                 mode='blocked' if blockers else mode,journal=snapshot,actions=actions,blockers=blockers,
-                stop_after_manifest=None if pending else first_manifest,
                 previous={tag:oci.sha(old) if old else None for tag,old in moves.items()})
     return plan,state
 
 
 def execute(service, root, phase, state):
-    index,tagged,fixed,item,assets,missing,body,moves,actions = state
+    index,tagged,fixed,item,body,moves,actions = state
     registry = service.registry
     if phase=='images':
         if not tagged:
@@ -352,33 +325,30 @@ def execute(service, root, phase, state):
             require(oci.sha(data)==ref and (ref in service.blobs or ref in service.targets), 'source changed')
             if registry.get(ref,kind,True) is None:
                 require(ref in actions,'remote object disappeared')
-                first = service.package_state is None and kind==oci.MANIFEST
                 registry.put(ref,kind,data)
-                if first:
-                    print('First package verified. Review a new images plan with the recorded package ID.')
-                    return
-            require(registry.get(ref,kind)==data,'transfer readback')
+            if kind in (oci.MANIFEST,oci.INDEX):
+                require(registry.get(ref,kind)==data,'transfer readback')
         for tag in fixed:
             require(check_tag(service),'tag changed')
             registry.put(tag,oci.INDEX,index)
         for tag in tags(VERSION)[0]:
             require(registry.get(tag,oci.INDEX)==index,'tag readback')
-        print('Check package linkage and visibility separately.',PACKAGE_PAGE)
+        public_image(service,index)
         return
     if phase=='draft':
         if not item:
-            require(check_tag(service) and not existing(service,body,assets)[0], 'release changed')
+            require(check_tag(service) and not existing(service,body), 'release changed')
             item = service.write('POST',RELEASES,dict(tag_name=TAG,target_commitish=service.rev,
                           name='Step UI '+VERSION,body=body,draft=True,prerelease=False),'author')
         release_id = item['id']
-        item,absent = existing(service,body,assets)
-        require(item and item['id']==release_id and not absent, 'incomplete draft')
+        item = existing(service,body)
+        require(item and item['id']==release_id, 'incomplete draft')
         return
     if phase=='publish' and item['draft']:
-        require(check_tag(service) and existing(service,body,assets)==(item,[]),'draft changed')
+        require(check_tag(service) and existing(service,body)==item,'draft changed')
         service.write('PATCH',RELEASES+'/'+str(int(item['id'])),dict(draft=False,prerelease=False))
-    public,absent = existing(service,body,assets,True)
-    require(public==dict(item,draft=False) and not absent,'public release readback')
+    public = existing(service,body,True)
+    require(public==dict(item,draft=False),'public release readback')
     for tag,old in moves.items():
         require(check_tag(service) and channels(registry,index,service.anonymous())[tag]==old, 'channel moved')
         registry.put(tag,oci.INDEX,index,old)
@@ -432,16 +402,7 @@ def main():
         service.journal = journal
         if journal.record:
             require(args.mode=='resume','pending write, resume by reads only')
-            pending = journal.record
-            if pending['kind']=='registry' and pending['package'] is None:
-                observed = service.package_state
-                require(observed and service.read_package()==observed==plan['package'],'package changed before recording')
-                journal.remember_package(observed,pending['confirmed'][2])
-                if plan['mode']==RECORD_ID:
-                    print('Recorded first package ID',observed['id'],'locally. Pending manifest retained.')
-                    return
-                require(observed['repository'] and observed['visibility']=='public','public linked package required')
-            journal.done()
+            journal.done(journal.record['kind'],service.tag_event)
             print('Pending write verified by readback. Review a new plan before continuing.')
         elif plan['actions']:
             journal.remember_package(service.package_state)

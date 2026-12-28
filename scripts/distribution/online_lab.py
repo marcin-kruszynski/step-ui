@@ -101,6 +101,11 @@ def native(work, arch):
         index = material.verify(package,os.environ['REV'],os.environ['TREE'],run)
         require(index==(work/'candidate/ui.index').read_bytes(), 'different native index')
         config = json.loads((package/arch/'ui.provenance.json').read_bytes())['config']
+        if os.environ.get('GITHUB_SHA'):
+            # Reuse the already verified export. Migration logs in through
+            # the API and needs neither Chromium nor the private update pair.
+            sp.run([sys.executable,'-B',Path(__file__).with_name('compose_trial.py'),
+                    work/'candidate',arch],check=True,env=dict(os.environ,TRIAL_MATERIAL=str(package)))
         with serve(package/'oci',index) as ref, pulled(root,ref,arch,config,run,index) as entry:
             lab.test(root,arch,False,False,'ec-p384',mode='external-wizard',online=(ref,entry))
             lab.test(root,arch,True,False,'ec-p384',mode='online-lab-ca',online=(ref,entry))

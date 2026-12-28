@@ -1,4 +1,4 @@
-x-ui: &ui localhost/step-ui:4.0.1-dev
+x-ui: &ui ghcr.io/marcin-kruszynski/step-ui:4.0.1
 services:
   init-state:
     image: *ui

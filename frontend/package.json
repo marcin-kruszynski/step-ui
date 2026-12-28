@@ -1,6 +1,6 @@
 {
   "name": "step-ca-webui-frontend",
-  "version": "4.0.1-dev",
+  "version": "4.0.1",
   "private": true,
   "scripts": {
     "dev": "next dev",

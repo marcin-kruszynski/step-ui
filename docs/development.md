@@ -32,7 +32,7 @@ checks the setup actions and mode flags. Run
 `python3 tests/test_wizard.py` for guided configuration and dotenv handling.
 
 Before running `bash tests/test_bundled_bootstrap.sh` for initialization and
-recovery in disposable Docker volumes, [build the local UI image](online.md#prepare-the-local-image)
+recovery in disposable Docker volumes, [build the local UI image](#image-builds-and-version-information)
 on the same engine. The test defaults to `localhost/step-ui:$(cat VERSION)`.
 If you built with a custom tag, export the same `STEP_UI_IMAGE` for the test.
 
@@ -59,7 +59,7 @@ disablement. Confirm the local administrator remains signed in.
 
 ## Image builds and version information
 
-[Build and verify the local image](online.md#prepare-the-local-image) with Buildx.
+From the repository root run `bash scripts/build.sh` with Buildx in an isolated engine.
 `scripts/build.sh` snapshots the working tree via `tests/ci/tree`, builds the archived
 Dockerfile directly and loads the image into the local engine. It records VERSION,
 the source tree, UTC date and Git revision (`uncommitted` for a changed tree).
@@ -75,5 +75,5 @@ See [Local checks and the 3.x reference](ci.md) for all CI jobs, offline browser
 | --- | --- |
 | [Standalone Compose](online.md) | Only `compose.yml` starts the default pair. `samples/` has one external CA example. `migration/3.3.0/` keeps each issuer and transport combination standalone so an upgrade needs one explicit file and no overlays. |
 | Runtime | The Dockerfile copies `issuer-start.sh`, `init-step-ca.sh` and `prepare-state.sh` from `scripts/` into the UI image. |
-| [Archived launchers](deployment.md#archived-launcher-reference) | `scripts/distribution/legacy/` holds kit inputs only. The installer places the launchers, environment template, original base, CA, HTTPS and provisioner overlays beside the delivered scripts directory. Run them only in a complete project. |
+| Private launcher tests | `scripts/distribution/legacy/` holds kit inputs only. The installer places the launchers, environment template, original base, CA and HTTPS overlays beside the delivered scripts directory. Run them only in a complete project. |
 | [Distribution rehearsal](distribution.md) | `installer.py` maps source paths to the original kit layout and authenticates delivered files. The wizard, preflight and switch tools still resolve paths inside that project. Keep the CI context and transfer checks in sync. |

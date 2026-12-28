@@ -27,7 +27,8 @@ def request(method, url, data=None, headers=None, *, loopback=False):
 
 
 class Registry:
-    def __init__(self, base, send):
+    def __init__(self, base, send, *, single_post=False):
+        self.single_post = single_post
         self.base = base
         self.send = send
 
@@ -52,6 +53,19 @@ class Registry:
             content = kind
         else:
             require(sha(data)==ref, 'blob digest')
+            if self.single_post:
+                # A blob may be accepted but unreadable until its first manifest.
+                # Never resend it across an interrupted transfer.
+                code, head, _ = self.send('HEAD',self.base+'blobs/'+ref,None,{})
+                if code==200:
+                    require(head.get('Docker-Content-Digest')==ref and
+                            head.get('Content-Length')==str(len(data)),'existing blob mismatch')
+                    return
+                require(code==404,'unknown blob state')
+                url = self.base+'blobs/uploads/?'+urlencode({'digest':ref})
+                status, headers, _ = self.send('POST',url,data,{'Content-Type':'application/octet-stream'})
+                require(status==201 and headers.get('Docker-Content-Digest')==ref,'blob write')
+                return
             status, headers, _ = self.send('POST',self.base+'blobs/uploads/',b'',{})
             require(status==202, 'start blob upload')
             url = urljoin(self.base, headers['Location'])

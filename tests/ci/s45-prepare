@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local, non-root lab only. Pass a new private work directory outside this repo.
+# Isolated, non-root lab only. Pass a new private work directory outside this repo.
 set -euo pipefail
 umask 077
 work=$(realpath "${1:?private work directory}")

@@ -32,7 +32,7 @@
 !VERSION
 !scripts/distribution/legacy/docker-compose.ca.yml
 !scripts/distribution/legacy/docker-compose.https.yml
-!scripts/distribution/legacy/docker-compose.provisioner.example.yml
+!scripts/distribution/legacy/escrow.md
 !scripts/distribution/legacy/docker-compose.yml
 !tests/ci/server
 !scripts/distribution/installer.py

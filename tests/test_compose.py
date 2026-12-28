@@ -47,7 +47,7 @@ class ComposeTests(unittest.TestCase):
         for service in ('init-ca','step-ca'):
             self.assertEqual(default[service]['image'],'smallstep/step-ca:0.31.0@'+pin)
         self.assertFalse(any('build' in item for item in default.values()))
-        self.assertEqual(default['step-ui']['image'],'localhost/step-ui:4.0.1-dev')
+        self.assertEqual(default['step-ui']['image'],'ghcr.io/marcin-kruszynski/step-ui:4.0.1')
         self.assertEqual(list(ROOT.glob('*compose*.yml')), [ROOT/'compose.yml'])
         for service in ('step-ui','step-ca'):
             port, = default[service]['ports']
@@ -175,9 +175,25 @@ os.execvp('docker',['docker','compose','config','--format','json'])
             self.assertNotIn("/private/test-value", result.stdout + result.stderr)
 
     def test_example_secret_mounts(self):
-        services = render("docker-compose.provisioner.example.yml", PROVISIONER_PASSWORD="old")["services"]
-        self.assertFalse(any(s.get("secrets") for n,s in services.items() if n!="step-ui"))
-        self.assertEqual([item["source"] for item in services["step-ui"]["secrets"]], ["provisioner_password"])
+        # Render the documented mount in a disposable standalone file.
+        guide = (ROOT/'docs/deployment.md').read_text()
+        mount = guide.split('```yaml\n')[1].split('```')[0]
+        template = (ROOT/'samples/compose.external.yml').read_text()
+        start = template.index('    volumes:\n', template.index('  step-ui:\n')) + len('    volumes:\n')
+        import textwrap
+        model = template[:start]+textwrap.indent(mount,'      ')+template[start:]
+        env = dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],
+                   CA_URL='https://ca.invalid',CA_ROOT_FINGERPRINT='a'*64,PROVISIONER_NAME='fixture',
+                   PROVISIONER_PASSWORD_FILE='/run/secrets/provisioner_password')
+        services = json.loads(subprocess.check_output(
+            ['docker','compose','-p','secret-test','-f','-','config','--format','json'],
+            input=model,text=True,env=env))['services']
+        mounts = [(name,v) for name,svc in services.items() for v in svc['volumes']
+                  if v['target']=='/run/secrets/provisioner_password']
+        (name,volume), = mounts
+        self.assertEqual(name,'step-ui')
+        self.assertTrue(volume['read_only'])
+        self.assertFalse(volume['bind'].get('create_host_path',False))
         backend = services["step-ui"]["environment"]
         self.assertEqual(backend["PROVISIONER_PASSWORD"], "")
         self.assertEqual(backend["PROVISIONER_PASSWORD_FILE"], "/run/secrets/provisioner_password")
