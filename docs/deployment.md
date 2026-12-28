@@ -6,7 +6,7 @@ Use [the standalone Compose guide](online.md) for a new installation. For an exi
 
 ## Archived launcher reference
 
-The remaining sections describe the older launcher for maintenance of stopped legacy systems. Do not combine these commands or overlays with the standalone Compose file.
+Run these commands only in the original launcher project or complete verified kit. The source templates alone are incomplete. Do not combine these commands or overlays with the standalone Compose file.
 
 <a id="connect-an-existing-step-ca"></a>
 
@@ -36,7 +36,7 @@ If the CA needs a provisioner for Step UI, run the following on the CA server an
 step ca provisioner add ui-admin --type=JWK --create
 ```
 
-The wizard prompts for these values. For a scripted installation, copy [example.env](../example.env) to `.env` and replace the example values. Keep the file private.
+The wizard prompts for these values. For a scripted installation, copy [example.env](../scripts/distribution/legacy/example.env) to `.env` and replace the example values. Keep the file private.
 
 ```dotenv
 CA_URL=https://ca.home:9000
@@ -51,7 +51,7 @@ PROVISIONER_PASSWORD=your_provisioner_password
 
 For an existing CA, keep the URL, fingerprint and provisioner name in `.env`. Remove the example password. Put the provisioner password in `../step-ui-secrets/provisioner_password` outside the checkout. Restrict access while allowing the backend (UID 1000 by default) to read it.
 
-The [example overlay](../docker-compose.provisioner.example.yml) mounts the file and clears the direct password. Run from the checkout and include the same overlay on subsequent Compose commands.
+The [example overlay](../scripts/distribution/legacy/docker-compose.provisioner.example.yml) mounts the file and clears the direct password. Run from the launcher project and include the same overlay on subsequent Compose commands.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.provisioner.example.yml up -d --no-build --pull never --wait --wait-timeout 120
@@ -116,7 +116,7 @@ preserves their volumes. Rerun `configure` to change the saved default.
 
 ### Legacy file selection
 
-The checkout defaults to the new `compose.yml`. For an existing launcher project use `setup.sh` or `setup.bat`. Without explicit files, the original base is `docker-compose.yml`. The first existing override wins in this order on Compose 5.8.1: `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, `docker-compose.override.yaml`. The wizard records the selection. The verified UI switch retains the project files and mounts.
+For an existing launcher project use `setup.sh` or `setup.bat`. Without explicit files, the original base is `docker-compose.yml`. The first existing override wins in this order on Compose 5.8.1: `compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml`, `docker-compose.override.yaml`. The wizard records the selection. The verified UI switch retains the project files and mounts.
 
 An explicit file list in the shell or `.env` takes precedence over automatic discovery. With `-f`, repeat every required file in its original order, including any override. For example, check `./setup.sh -- -f docker-compose.yml -f docker-compose.override.yml config` privately before starting. Check the CA address, host mapping and data mounts. Never share the rendered configuration.
 

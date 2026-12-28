@@ -3,12 +3,14 @@ from guard import official_ca
 import json
 import os
 import subprocess
+import shutil
 import time
 import tempfile
 from pathlib import Path
 
 from guard import POLICY, check_image, docker, project, require
 
+LEGACY = Path('scripts/distribution/legacy')
 image = os.environ['project'] + '-current-backend'
 check_image(image, set())
 actual = docker('image','inspect','-f','{{.Id}}',image).decode()
@@ -51,7 +53,7 @@ with project(POLICY) as (name, flags):
         settings.write(f'STEP_UI_IMAGE={image}\nPROVISIONER_PASSWORD_FILE=/etc/hostname\nCA_URL={POLICY["ca"]}\n')
         settings.flush()
         model = json.loads(docker('compose','-p',name,'--env-file',settings.name,
-                                  '-f','docker-compose.yml','config','--format','json'))
+                                  '--project-directory',os.getcwd(),'-f',str(LEGACY/'docker-compose.yml'),'config','--format','json'))
     require(set(model) == {'name','services','networks'} and set(model['services']) == {'step-ui'},
             'unexpected installation resources')
     ui = model['services']['step-ui']
@@ -96,10 +98,13 @@ with project(POLICY) as (name, flags):
         raise RuntimeError('image did not start')
     docker('exec',cid,'sh','-ec','test -s data/certs.db && step version')
     def maintenance(expected):
-        with tempfile.NamedTemporaryFile(mode='w',suffix='.json') as override:
+        with tempfile.TemporaryDirectory() as work, tempfile.NamedTemporaryFile(mode='w',suffix='.json') as override:
+            shutil.copyfile(LEGACY/'setup.sh',Path(work)/'setup.sh')
+            (Path(work)/'scripts').mkdir()
+            shutil.copyfile('scripts/preflight.py',Path(work)/'scripts/preflight.py')
             json.dump(model,override)
             override.flush()
-            result=subprocess.run(['bash','setup.sh','doctor'],capture_output=True,timeout=60,
+            result=subprocess.run(['bash','setup.sh','doctor'],cwd=work,capture_output=True,timeout=60,
                                   env={'PATH':'/usr/bin:/bin:/usr/local/bin','HOME':'/nonexistent',
                                        'COMPOSE_FILE':override.name,'COMPOSE_PROJECT_NAME':name})
         require(result.returncode == expected,'unexpected maintenance status')

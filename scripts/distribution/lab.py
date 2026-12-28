@@ -1,6 +1,7 @@
 """Run packaged Compose with no ports. All listeners share a loopback-only namespace."""
 import json
 import resources
+from installer import source as installer_source
 import hashlib
 import os
 from pathlib import Path
@@ -174,7 +175,7 @@ def test(kit, arch, bundled, tls, key, files=False, mode="", online=None):
                 (fixture/'scripts').mkdir(parents=True)
             for f in ('scripts/issuer.json','scripts/init-step-ca.sh'):
                 shutil.copyfile(f,fixture/f)
-            recipe=Path('docker-compose.ca.yml').read_text().replace('smallstep/step-ca:0.31.0@'+lock['index'],official)
+            recipe=installer_source('docker-compose.ca.yml').read_text().replace('smallstep/step-ca:0.31.0@'+lock['index'],official)
             recipe=recipe.replace('step-ui:local',tag('previous' if baseline else 'ui',arch))
             if not bundled:
                 recipe=recipe.replace('./scripts/init-step-ca.sh',str(fixture/'scripts/init-step-ca.sh'))
@@ -182,7 +183,7 @@ def test(kit, arch, bundled, tls, key, files=False, mode="", online=None):
                 # Only create a source-based rehearsal installation in this temporary directory.
                 # The substituted files are deliberately not the delivered ones.
                 for f in ('setup.sh','setup.bat','scripts/configure.py'):
-                    shutil.copyfile(f,root/f)
+                    shutil.copyfile(installer_source(f),root/f)
                 script=root/'scripts/preflight.py'
                 text=script.read_text().replace('EXTERNAL_ONLY = True','EXTERNAL_ONLY = False')
                 script.write_text('\n'.join('FILES_HASH = None' if line.startswith('FILES_HASH = ') else line

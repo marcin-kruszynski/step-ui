@@ -301,7 +301,10 @@ class LocalPolicy(unittest.TestCase):
     def test_local_examples(self):
         self.assertEqual(policy.VERSION,'4.0.1-dev')
         self.assertEqual(release.trial('2')['image'],'localhost/step-ui:'+policy.VERSION)
-        for file in ROOT.glob('compose*.yml'):
+        examples = [ROOT/'compose.yml', *ROOT.glob('samples/compose*.yml'),
+                    *ROOT.glob('migration/3.3.0/compose*.yml')]
+        self.assertEqual(len(examples), 6)
+        for file in examples:
             self.assertEqual(file.read_text().splitlines()[0],'x-ui: &ui '+release.trial('2')['image'])
 
 

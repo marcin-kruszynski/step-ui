@@ -1,35 +1,32 @@
 # Step UI
 
-Issue TLS certificates for your homelab, track expiry and renew them in one web panel. Docker Compose starts Step UI and a separate **step-ca** certificate authority (CA) and connects them automatically.
+Issue and renew TLS certificates for your homelab. Step UI manages the inventory. A separate **step-ca** signs certificates and connects to the panel automatically.
 
 <a id="quick-start"></a>
 
 ## Quick start with Step CA
 
-**Version 4.0.1-dev is local only.** Use disposable data and a test CA. [Prepare the local image](docs/online.md#prepare-the-local-image) on your Docker host. Copy [compose.yml](compose.yml) into a new private directory with a unique project name. Open a terminal there and run
+**4.0.1-dev is a local preview.** Use disposable data. [Build and verify the UI image](docs/online.md#prepare-the-local-image) on the Docker host first. Copy only [compose.yml](compose.yml) into a new private directory with a unique project name. Run there in a clean shell.
 
 ```sh
 docker compose up -d
+docker compose ps -a
 ```
 
-Check `docker compose ps -a`. Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to show **healthy**. Create your administrator in a private interactive terminal.
+Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to be **healthy**. In a private interactive terminal, run
 
-```bash
+```sh
 docker compose exec step-ui ./main admin create
 ```
 
-Enter a username and a unique password of at least 12 characters at the prompts. On the Docker host, sign in at **http://localhost:3000**. From another computer, [forward the port over SSH](docs/online.md#remote-browser) first. Both services listen on loopback.
+Choose a username and a unique password of at least 12 characters. Open **http://localhost:3000** on the Docker host and select **Sign in**. Both ports are local. [Connect from another computer](docs/online.md#remote-browser).
 
-**Routine updates** require the matching image first. [Back up the stopped project](docs/operations.md#storage-and-backups), change only the version in `x-ui` and run `docker compose up -d` again. Keep the directory, project name, hidden files and volumes. Never use `down -v`.
+## Your first certificate
 
-[Existing 3.3.0 installation](docs/online.md#existing-installations) · [New panel with your own CA](docs/online.md#i-already-have-a-ca)
+Open **Issue Certificate** and enter `nas.home.arpa` in **Common Name (CN)**. Choose **CA default** and **PEM bundle**. Select **Issue Certificate**, then **Download Certificate Bundle**. Save the ZIP privately before leaving the page. It contains the private key.
 
-![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
+[Install the certificate](docs/panel.md) · [Verify device trust](docs/online.md#device-trust) · [Renew](docs/certificates.md) · [Manage accounts](docs/administration.md)
 
-## Guides
+[Back up](docs/operations.md#storage-and-backups) · [Update](docs/online.md#updates) · [Migrate from 3.3.0](docs/online.md#existing-installations) · [Use your own CA](docs/online.md#i-already-have-a-ca) · [KyleMercer fork](docs/migration.md#migrate-from-kylemercers-fork)
 
-- [Issue your first certificate](docs/panel.md) · [Renew and download](docs/certificates.md) · [Accounts and alerts](docs/administration.md)
-- [Compose and migration](docs/online.md) · [Backups and recovery](docs/operations.md) · [KyleMercer fork](docs/migration.md#migrate-from-kylemercers-fork)
-- [Development and configuration](docs/development.md) · [Changelog](CHANGELOG.md)
-
-Contributions are welcome via issues and pull requests. Licensed under MIT.
+[Development](docs/development.md) · [Changelog](CHANGELOG.md) · MIT license
