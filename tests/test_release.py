@@ -39,8 +39,8 @@ JOBS = set('server panel config installers lint bootstrap controls installation 
 }
 
 REV,TREE,RUN = 'a'*40,'b'*40,'12345678-1'
-WHO = dict(login=USER,id=UID,type='User')
-REPOSITORY = dict(id=45,owner=WHO,full_name=REPO,default_branch='master',permissions={'push':True},
+WHO = dict(node_id='user-node',login=USER,id=UID,type='User')
+REPOSITORY = dict(node_id='repo-node',id=45,owner=WHO,full_name=REPO,default_branch='master',permissions={'push':True},
                   archived=False,private=False)
 
 
@@ -207,13 +207,28 @@ class Fake:
                 return 404,{},{}
             return 200,{},dict(id=self.package_id,owner=self.package_owner,name='step-ui',package_type='container',visibility=self.visibility,
                                repository=REPOSITORY if self.linked else None)
+        if path=='/graphql':
+            assert method=='POST' and loc.netloc=='api.github.com'
+            body = json.loads(data)
+            assert body['query'].count('createRef(')==1
+            for field in ('CreateRefInput!', 'clientMutationId','prefix','name','target','__typename',
+                          'oid','repository','id','nameWithOwner','owner','login','on User','databaseId','isViewer'):
+                assert field in body['query']
+            nonce = body['variables']['input']['clientMutationId']
+            assert re.fullmatch('[a-f0-9]{32}',nonce)
+            assert body['variables']==dict(input=dict(repositoryId='repo-node',name='refs/tags/v4.0.1',
+                                                      oid=REV,clientMutationId=nonce))
+            self.tag = dict(ref='refs/tags/v4.0.1',object=dict(type='commit',sha=REV))
+            self.event('CreateEvent',dict(ref_type='tag',ref=release.TAG))
+            viewer = dict(__typename='User',login=USER,id='user-node',databaseId=UID,isViewer=True)
+            repo = dict(id='repo-node',nameWithOwner=REPO,owner=viewer)
+            ref = dict(prefix='refs/tags/',name='v4.0.1',target=dict(__typename='Commit',oid=REV),repository=repo)
+            result = dict(data=dict(createRef=dict(clientMutationId=nonce,ref=ref)))
+            if hasattr(self,'mutate'):
+                self.mutate(result)
+            return getattr(self,'status',200),{},result
         assert path.startswith(PROJECT)
         key = path[len(PROJECT):]
-        if key=='/git/refs' and writing:
-            value = json.loads(data)
-            self.tag = dict(ref=value['ref'],object=dict(type='commit',sha=value['sha']))
-            self.event('CreateEvent',dict(ref_type='tag',ref=release.TAG))
-            return 201,{},self.tag
         if path==release.REF:
             return (200,{},self.tag) if self.tag else (404,{},{})
         if key=='/releases' and writing:
@@ -297,6 +312,8 @@ def local_cli():
         if not line:
             raise ConnectionError('lost response')
         code,h,size = json.loads(line)
+        if code==0:
+            raise ConnectionError('lost response')
         return code,h,replies.read(size)
     service.request = local
     release.checkout = lambda:(REV,TREE)
@@ -327,7 +344,7 @@ class Operator(unittest.TestCase):
                     if (f.lost and method in ('POST','PUT','PATCH')) or (
                             f.lose_manifest and method=='PUT' and '/manifests/' in url):
                         f.lost = f.lose_manifest = False
-                        return
+                        code,h,b = 0,{},b''
                     h['Date'] = formatdate(usegmt=True)
                     raw = b if isinstance(b,bytes) else encode(b)
                     replies.write(encode([code,h,len(raw)])+b'\n'+raw)
@@ -388,11 +405,90 @@ class Operator(unittest.TestCase):
     def plan_data(self):
         return json.JSONDecoder().raw_decode('{'+self.last.decode().split('\n{',1)[1])[0]
 
+    def test_create_ref_approval_binds_repository_node(self):
+        plan = self.cli()
+        original = REPOSITORY['node_id']
+        try:
+            REPOSITORY['node_id'] = 'another-node'
+            self.cli('execute','images',plan,True)
+            self.assertIn(b'blocked or unapproved plan',self.last)
+            self.assertFalse(self.fake.writes)
+        finally:
+            REPOSITORY['node_id'] = original
+
+    def test_create_ref_lost_with_changed_account(self):
+        f = self.fake
+        f.lost = f.change_actor = True
+        self.apply('images',fail=True)
+        f.user = WHO
+        self.apply('images','resume',True)
+        self.assertEqual(len(f.writes),1)
+        self.assertTrue((self.home/(release.TAG+'.pending')).is_file())
+
+    def test_create_ref_without_event(self):
+        f = self.fake
+        f.hidden = True
+        self.images()
+        self.assertEqual(sum(p=='/graphql' for _,p,_,_ in f.writes),1)
+        path = self.home/(release.TAG+'.tag')
+        receipt = json.loads(path.read_bytes())
+        self.assertEqual(receipt['proof']['clientMutationId'],receipt['mutation'])
+        self.assertEqual(receipt['nodes'],['repo-node','user-node'])
+        owner = receipt['proof']['ref']['repository']['owner']
+        self.assertIs(owner['isViewer'],True)
+        self.cli()
+        owner['isViewer'] = False
+        path.write_bytes(encode(receipt))
+        self.cli(fail=True)
+
+    def test_create_ref_hard_refusals_survive_resume(self):
+        for field,value in [('errors',[{}]),('nonce','other'),('missing',None),('prefix','refs/heads/'),
+                            ('name','v4.0.0'),('target.__typename','Tag'),('target.oid','0'*40),
+                            ('repository.id','wrong'),('repository.nameWithOwner','wrong'),
+                            ('owner.id','wrong'),('owner.databaseId',1),('owner.__typename','Bot'),
+                            ('owner.login','other'),('owner.isViewer',False),('owner.isViewer',1),
+                            ('rest',None),('actor',None),('delete',None),('status',403),('account',None)]:
+            with self.subTest(field=field,value=value):
+                self.setUp()
+                f = self.fake
+                def change(result):
+                    payload = result['data']['createRef']
+                    ref = payload['ref']
+                    if field=='errors':
+                        result['errors'] = value
+                    elif field=='nonce':
+                        payload['clientMutationId'] = value
+                    elif field=='missing':
+                        del ref['repository']['owner']['isViewer']
+                    elif field=='rest':
+                        f.tag['object']['type'] = 'tag'
+                    elif field=='actor':
+                        f.events[0]['actor'] = dict(WHO,id=99)
+                    elif field=='delete':
+                        f.events[0]['type'] = 'DeleteEvent'
+                    elif field=='status':
+                        f.status = value
+                    elif field=='account':
+                        f.user = dict(WHO,node_id='other')
+                    else:
+                        group,_,key = field.rpartition('.')
+                        {'':ref,'target':ref['target'],'repository':ref['repository'],
+                         'owner':ref['repository']['owner']}[group][key] = value
+                f.mutate = change
+                self.apply('images',fail=True)
+                f.user = WHO
+                f.tag['object']['type'] = 'commit'
+                f.events[0].update(type='CreateEvent',actor=WHO)
+                self.apply('images','resume',True)
+                self.assertEqual([p for _,p,_,_ in f.writes],['/graphql'])
+                self.assertTrue((self.home/(release.TAG+'.pending')).is_file())
+                self.assertFalse((self.home/(release.TAG+'.tag')).exists())
+
     def test_pipe_pty_cli_delayed_actor_resume_and_no_duplicate(self):
         f = self.fake
         plan = self.cli()
         self.assertFalse(f.writes)
-        f.hidden = True
+        f.hidden = f.lost = True
         self.cli('execute','images',plan,True)
         self.assertEqual(len(f.writes),1)
         self.apply('images','resume',True)
@@ -402,7 +498,7 @@ class Operator(unittest.TestCase):
         self.assertEqual(len(f.writes),1)
         self.apply('images','resume')
         receipt = json.loads((self.home/(release.TAG+'.tag')).read_bytes())
-        self.assertEqual((receipt['actor'],receipt['event']),([USER,UID],f.events[0]['id']))
+        self.assertEqual((receipt['actor'],receipt['proof']['event']),([USER,UID],f.events[0]['id']))
         self.assertIn(b'GHCR POST 201 and HEAD',self.last)
         total = len(f.writes)
         self.apply('images','resume')
@@ -502,7 +598,7 @@ class Operator(unittest.TestCase):
         f = self.fake
         f.failure = 'switch'
         self.apply('images',fail=True)
-        self.assertEqual([path for _,path,_,_ in f.writes],[PROJECT+'/git/refs'])
+        self.assertEqual([path for _,path,_,_ in f.writes],['/graphql'])
         self.assertEqual(f.access[-3:],['user','grant','user'])
         self.assertFalse((self.home/(release.TAG+'.pending')).exists())
 
@@ -546,7 +642,7 @@ class Operator(unittest.TestCase):
 
     def test_unattributable_registry_response_stays_pending(self):
         f = self.fake
-        f.hidden = True
+        f.hidden = f.lost = True
         self.apply('images',fail=True)
         f.hidden = False
         approval = self.cli()
@@ -578,7 +674,7 @@ class Operator(unittest.TestCase):
 
     def test_locked_journal_change_and_uncertain_source(self):
         import fcntl
-        self.fake.hidden = True
+        self.fake.hidden = self.fake.lost = True
         self.apply('images',fail=True)
         self.fake.hidden = False
         path = self.home/(release.TAG+'.pending')
@@ -715,7 +811,7 @@ class Operator(unittest.TestCase):
 
     def test_conflict_and_no_actor(self):
         f = self.fake
-        f.hidden = True
+        f.hidden = f.lost = True
         self.apply('images',fail=True)
         f.hidden = False
         f.events[0]['actor'] = dict(WHO,id=45)

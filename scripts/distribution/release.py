@@ -74,9 +74,10 @@ class Journal:
         self.source = service.source
         self.tag = self.read(self.tag_file)
         if self.tag is not None:
-            require(self.tag['actor']==[USER,UID] and re.fullmatch('[0-9]+',self.tag['event']) and
+            require(self.tag['actor']==[USER,UID] and
                     self.tag['kind']=='tag' and self.tag['revision']==service.rev and
                     self.tag['repo']==service.repo_id and self.tag['run']==service.run_id,'wrong tag receipt')
+            service.verify_tag_receipt(self.tag)
         self.saved = self.read(self.package_file)
         self.record = self.read(self.pending)
         require(not self.pending.with_suffix('.confirmed').exists(),'interrupted journal update')
@@ -107,7 +108,7 @@ class Journal:
         os.fsync(self.fd)
 
     def confirmed(self, record):
-        # Account, acceptance and bytes are verified. Metadata or anonymous reads may lag.
+        # Persist a checkpoint before reconciliation or final receipt rename.
         tmp = self.pending.with_suffix('.confirmed')
         with tmp.open('x') as out:
             json.dump(record,out)
@@ -124,12 +125,12 @@ class Journal:
         os.fsync(self.fd)
         print('Pending',record['kind'],record['key'],flush=True)
 
-    def done(self, kind, event=None):
+    def done(self, kind, proof=None):
         if kind=='tag':
-            # Only reached after a unique actor event and matching Git ref.
             require(not self.tag_file.exists(),'existing tag receipt')
-            require(event and re.fullmatch('[0-9]+',event),'missing tag actor event')
-            self.confirmed(dict(self.read(self.pending),event=event,actor=[USER,UID]))
+            require(proof,'missing tag evidence')
+            outcome = 'lost' if 'event' in proof else 'received'
+            self.confirmed(dict(self.read(self.pending),outcome=outcome,proof=proof,actor=[USER,UID]))
             self.pending.rename(self.tag_file)
         else:
             self.pending.unlink()
@@ -228,7 +229,7 @@ def prepare(service, root, phase, notes, journal):
     if phase=='export':
         return dict(phase=phase,source=service.rev,tree=service.tree,run=service.run_id,
                     version=VERSION,index=target,proof=proof,actions=['export verified files'],blockers=[]),None
-    service.source = oci.sha(oci.encode([service.repo_id,service.rev,service.tree,service.run_id,VERSION,target,proof]))
+    service.source = oci.sha(oci.encode([service.repo_id,service.nodes,service.rev,service.tree,service.run_id,VERSION,target,proof]))
     service.bind_release(root,index,phase,IMAGE,VERSION)
     snapshot = journal.snapshot(service)
     pending = journal.record
@@ -308,6 +309,7 @@ def prepare(service, root, phase, notes, journal):
                 image=IMAGE,index=target,package=visibility,proof=proof,body=oci.sha(body.encode()),
                 registry_evidence='Personal account, GHCR response and readback. No independent per-request actor.',
                 release=item['id'] if item else None,assets=[],
+                repository_nodes=service.nodes,tag_recovery=service.tag_proof,
                 mode='blocked' if blockers else mode,journal=snapshot,actions=actions,blockers=blockers,
                 previous={tag:oci.sha(old) if old else None for tag,old in moves.items()})
     return plan,state
@@ -319,7 +321,7 @@ def execute(service, root, phase, state):
     if phase=='images':
         if not tagged:
             require(not check_tag(service),'Git tag appeared')
-            service.write('POST',PROJECT+'/git/refs',dict(ref='refs/tags/'+TAG,sha=service.rev))
+            service.create_tag()
         require(check_tag(service),'tag readback')
         for ref,kind,data in objects(root/'oci',index):
             require(oci.sha(data)==ref and (ref in service.blobs or ref in service.targets), 'source changed')
@@ -402,7 +404,7 @@ def main():
         service.journal = journal
         if journal.record:
             require(args.mode=='resume','pending write, resume by reads only')
-            journal.done(journal.record['kind'],service.tag_event)
+            journal.done(journal.record['kind'],service.tag_proof)
             print('Pending write verified by readback. Review a new plan before continuing.')
         elif plan['actions']:
             journal.remember_package(service.package_state)
