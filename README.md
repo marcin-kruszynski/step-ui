@@ -6,24 +6,40 @@ Issue and renew TLS certificates for your homelab. Step UI manages the inventory
 
 ## Quick start with Step CA
 
-**Version 4.0.1-dev is a local preview.** Use disposable data. [Build and verify the UI image](docs/online.md#prepare-the-local-image) on the Docker host first. Copy only [compose.yml](compose.yml) into a new private directory with a unique project name. Run there in a clean shell.
+**Version 4.0.1-dev is a local preview.** Use only a new, isolated installation with disposable data. Version 4.0.0 was withdrawn. Skip any old `docker pull` instructions.
 
-```sh
-docker compose up -d
-docker compose ps -a
-```
+1. **Build and verify the image.** Check the [requirements and image verification steps](docs/online.md#prepare-the-local-image) first. On the Docker host, use a clean shell at the root of a clean Git checkout. Make sure the local image tag is unused.
 
-Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to be **healthy**. In a private interactive terminal, run
+   ```bash
+   bash scripts/build.sh &&
+   docker image inspect localhost/step-ui:4.0.1-dev --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+   ```
 
-```sh
-docker compose exec step-ui ./main admin create
-```
+   Stop if either command fails or the output differs from `4.0.1-dev` followed by the commit ID from `git rev-parse HEAD`.
 
-Choose a username and a unique password of at least 12 characters. Open **http://localhost:3000** on the Docker host and select **Sign in**. Both ports are local. [Connect from another computer](docs/online.md#remote-browser).
+2. **Start the project.** In the same shell, create a private directory with a unique name beside the checkout and copy only [compose.yml](compose.yml).
 
-## Your first certificate
+   ```sh
+   project=$(mktemp -d ../step-ui-XXXXXXXXXX) &&
+   cp compose.yml "$project/" &&
+   cd "$project" &&
+   docker compose up -d &&
+   docker compose ps -a
+   ```
 
-Open **Issue Certificate** and enter `nas.home.arpa` in **Common Name (CN)**. Choose **CA default** and **PEM bundle**. Select **Issue Certificate**, then **Download Certificate Bundle**. Save the ZIP privately before leaving the page. It contains the private key.
+   Stay in this directory. Repeat `docker compose ps -a` until `init-ca` exits with code 0 and both `step-ca` and `step-ui` are **healthy**.
+
+3. **Create your administrator** in a private interactive terminal.
+
+   ```sh
+   docker compose exec step-ui ./main admin create
+   ```
+
+   Enter a username and a unique password of at least 12 characters.
+
+4. **Sign in** at **http://localhost:3000** on the Docker host. Both ports are local. [Connect from another computer](docs/online.md#remote-browser).
+
+5. <a id="your-first-certificate"></a>**Issue your first certificate.** Open **Issue Certificate** and enter `nas.home.arpa` in **Common Name (CN)**. Choose **CA default** and **PEM bundle**. Select **Issue Certificate**, then **Download Certificate Bundle**. Save the ZIP privately before leaving the page. It contains the private key.
 
 [Install the certificate](docs/panel.md) · [Verify device trust](docs/online.md#device-trust) · [Renew](docs/certificates.md) · [Manage accounts](docs/administration.md)
 
