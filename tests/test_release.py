@@ -25,6 +25,7 @@ import material
 import oci
 import release
 import service
+import transport
 import policy
 from policy import SOURCE, tags
 VERSION = policy.VERSION
@@ -300,6 +301,32 @@ class LocalPolicy(unittest.TestCase):
             self.assertEqual(file.read_text().splitlines()[0],'x-ui: &ui '+release.IMAGE+':'+VERSION)
 
 
+def mutation_wire(code,method,url,data,headers):
+    """Exercise HTTPConnection.request and HTTPResponse on a socket double."""
+    class Wire(io.BytesIO):
+        def sendall(self,chunk):
+            if code==-2 and chunk==data:
+                raise BrokenPipeError
+
+        def makefile(self,mode):
+            return self
+
+        def readline(self,*args):
+            if code==-4 and self.tell():
+                raise TimeoutError
+            return super().readline(*args)
+
+    def connect(connection):
+        if code==-1:
+            raise ConnectionRefusedError
+        status = b'403 Forbidden' if code in (-3,-4) else b'200 OK'
+        reply = b'HTTP/1.1 '+status+b'\r\nContent-Length: 100\r\n\r\n{'
+        connection.sock = Wire(reply if code else b'')
+
+    with patch.object(transport.http.client.HTTPSConnection,'connect',connect):
+        return transport.request(method,url,data,headers)
+
+
 def local_cli():
     """Only replace the wire and the checkout. The real operator runs without sockets."""
     requests = os.fdopen(int(sys.argv.pop(1)),'wb')
@@ -312,8 +339,10 @@ def local_cli():
         if not line:
             raise ConnectionError('lost response')
         code,h,size = json.loads(line)
-        if code==0:
-            raise ConnectionError('lost response')
+        if code<=0:
+            if url!=service.API+'/graphql':
+                raise ConnectionError('lost response')
+            return mutation_wire(code,method,url,data,headers)
         return code,h,replies.read(size)
     service.request = local
     release.checkout = lambda:(REV,TREE)
@@ -344,7 +373,7 @@ class Operator(unittest.TestCase):
                     if (f.lost and method in ('POST','PUT','PATCH')) or (
                             f.lose_manifest and method=='PUT' and '/manifests/' in url):
                         f.lost = f.lose_manifest = False
-                        code,h,b = 0,{},b''
+                        code,h,b = getattr(f,'wire_error',0),{},b''
                     h['Date'] = formatdate(usegmt=True)
                     raw = b if isinstance(b,bytes) else encode(b)
                     replies.write(encode([code,h,len(raw)])+b'\n'+raw)
@@ -415,6 +444,24 @@ class Operator(unittest.TestCase):
             self.assertFalse(self.fake.writes)
         finally:
             REPOSITORY['node_id'] = original
+
+    def test_create_ref_transport_boundary(self):
+        # Even an unrelated matching ref and event must not rescue a failed send.
+        for code,stage in [(-1,'connect'),(-2,'send body'),(-3,'403 body'),(-4,'403 headers'),
+                           (-5,'200 body'),(0,'disconnected before status')]:
+            with self.subTest(stage=stage):
+                self.setUp()
+                f = self.fake
+                f.lost,f.wire_error = True,code
+                self.apply('images',fail=True)
+                path = self.home/(release.TAG+'.pending')
+                recoverable = code in (-5,0)
+                self.assertEqual(json.loads(path.read_bytes())['outcome'],
+                                 'lost' if recoverable else 'unverified')
+                self.apply('images','resume',fail=not recoverable)
+                self.assertEqual(path.exists(),not recoverable)
+                self.assertEqual((self.home/(release.TAG+'.tag')).exists(),recoverable)
+                self.assertEqual([p for _,p,_,_ in f.writes],['/graphql'])
 
     def test_create_ref_lost_with_changed_account(self):
         f = self.fake

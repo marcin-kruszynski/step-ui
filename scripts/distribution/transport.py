@@ -7,6 +7,21 @@ from oci import blob, sha, MANIFEST, INDEX
 from policy import require
 
 
+class ResponseLost(Exception):
+    """The client finished sending, then lost the response without a known HTTP rejection."""
+
+
+class MutationResponse(http.client.HTTPResponse):
+    def begin(self):
+        try:
+            super().begin()
+        except (ConnectionResetError, TimeoutError, http.client.RemoteDisconnected) as exc:
+            # HTTPResponse sets status before reading the rest of the headers.
+            if isinstance(self.status, int) and self.status != 200:
+                raise
+            raise ResponseLost from exc
+
+
 def request(method, url, data=None, headers=None, *, loopback=False):
     """Do not forward headers or replay a write on redirects or failures."""
     loc = urlsplit(url)
@@ -20,8 +35,17 @@ def request(method, url, data=None, headers=None, *, loopback=False):
     try:
         connection.request(method, loc.path+('?'+loc.query if loc.query else ''), data,
                            {'User-Agent':'Step-UI-operator', **(headers or {})})
+        mutation = method=='POST' and url=='https://api.github.com/graphql'
+        if mutation:
+            connection.response_class = MutationResponse
         response = connection.getresponse()
-        return response.status, response.headers, response.read()
+        try:
+            body = response.read()
+        except (ConnectionResetError, TimeoutError, http.client.IncompleteRead) as exc:
+            if mutation and response.status==200:
+                raise ResponseLost from exc
+            raise
+        return response.status, response.headers, body
     finally:
         connection.close()
 

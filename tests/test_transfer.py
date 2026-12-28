@@ -150,8 +150,8 @@ def references_of(folder):
     for script in DELIVERED:
         path = folder / script
         if path.is_file():
-            for name in re.findall(r"docs/[A-Za-z0-9._-]+\.md", path.read_text()):
-                found.append((folder, name, "", False))
+            for name, anchor in re.findall(r"(docs/[A-Za-z0-9._-]+\.md)(?:#([a-z0-9-]+))?", path.read_text()):
+                found.append((folder, name, anchor, False))
     return found
 
 
@@ -181,6 +181,11 @@ def references(root):
         if not ca and any((delivered / name).exists() for name in
                           ("docker-compose.ca.yml", "scripts/init-step-ca.sh", "scripts/issuer.json")):
             raise SystemExit(folder + " includes bundled CA files")
+        operations = (delivered / "docs/operations.md").read_text()
+        headings = re.findall(r"(?m)^## Root key escrow$", operations)
+        legacy = operations.partition("# Legacy test kit only")[2]
+        if len(headings) != 1 or "## Root key escrow\n" not in legacy or "`ca-root-key`" not in legacy:
+            raise SystemExit(folder + " ambiguous legacy escrow link")
         examples = set()
         for base, name, anchor, start in references_of(delivered):
             target = base / name

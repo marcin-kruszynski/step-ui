@@ -8,7 +8,7 @@ Stop all writers before taking a consistent private backup. In every current var
 
 For bundled installations retain issuer and client together, plus any original ca-state, ca-client and ca-root-key. Protect escrow separately. It holds the offline root key and imported CA snapshots. Old ca-state may itself contain a root key. Never mount these backups in the live servers. A missing volume, a changed old database or a partial import requires restoring the matching stopped set. A matching root alone cannot establish that revocations are current. Always preserve the volumes when stopping Compose.
 
-## Root key escrow
+## Root key escrow for standalone Compose
 
 Keep the entire `escrow` volume offline in a separate protected backup. It contains `root_ca_key` and `root_ca_key-password` and can contain original issuer and client data. Only the initializer needs this mount. Verify the restored key's public part against the independently trusted root on isolated storage. Never delete or move keys manually to make an import pass.
 

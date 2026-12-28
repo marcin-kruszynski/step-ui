@@ -1,6 +1,5 @@
 """Fixed GitHub and GHCR endpoints. No credential helpers, implicit retries or write redirects."""
 from base64 import b64encode
-import http.client
 import io
 import secrets
 import json
@@ -14,7 +13,7 @@ import zipfile
 
 from oci import sha, encode
 from policy import require, REPO, VERSION, tags, publication
-from transport import request, Registry
+from transport import request, Registry, ResponseLost
 import material
 import oci
 
@@ -352,7 +351,7 @@ class Service:
             try:
                 status,_,data = request('POST',API+'/graphql',raw,
                                         {**self.auth,'Content-Type':'application/json'})
-            except (ConnectionError,TimeoutError,http.client.IncompleteRead):
+            except ResponseLost:
                 status = None
         finally:
             self.ready()
