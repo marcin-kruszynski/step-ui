@@ -29,9 +29,12 @@ npm run dev
 Run `python3 tests/test_compose.py` to check the HTTP and HTTPS configurations,
 port bindings and proxy network with Docker Compose. `python3 tests/test_launcher.py`
 checks the setup actions and mode flags. Run
-`python3 tests/test_wizard.py` for guided configuration and dotenv handling, and
-`bash tests/test_bundled_bootstrap.sh` for the one-time initialization and
-recovery tests in disposable Docker volumes.
+`python3 tests/test_wizard.py` for guided configuration and dotenv handling.
+
+Before running `bash tests/test_bundled_bootstrap.sh` for initialization and
+recovery in disposable Docker volumes, [build the local UI image](online.md#prepare-the-local-image)
+on the same engine. The test defaults to `localhost/step-ui:$(cat VERSION)`.
+If you built with a custom tag, export the same `STEP_UI_IMAGE` for the test.
 
 ### SSO session tests
 
@@ -56,13 +59,13 @@ disablement. Confirm the local administrator remains signed in.
 
 ## Image builds and version information
 
-Run `bash scripts/build.sh` in a Git checkout to build the single step-ui
-image with Compose. The script records the complete working tree ID using
-a temporary index, plus a UTC build date. The version comes from VERSION. The script forwards build options and writes to the
-terminal. For a source archive without Git, supply APP_VERSION from VERSION, GIT_SHA and BUILD_DATE
-and run `docker compose -f docker-compose.yml -f docker-compose.build.yml build step-ui`.
-The image provides its own health check. Compare /api/version with the
-image revision before switching users over.
+[Build and verify the local image](online.md#prepare-the-local-image) with Buildx.
+`scripts/build.sh` snapshots the working tree via `tests/ci/tree`, builds the archived
+Dockerfile directly and loads the image into the local engine. It records VERSION,
+the source tree, UTC date and Git revision (`uncommitted` for a changed tree).
+For an isolated test, set `STEP_UI_IMAGE` to a unique unused local tag and put
+that same tag in `x-ui` in the disposable copy. Compare the image labels and
+`/api/version` before testing.
 
 See [Local checks and the 3.x reference](ci.md) for all CI jobs, offline browser tests and release rehearsals.
 
@@ -70,10 +73,7 @@ See [Local checks and the 3.x reference](ci.md) for all CI jobs, offline browser
 
 | Path | Consumers and dependencies |
 | --- | --- |
-| [Standalone Compose](online.md) | The default `compose.yml` and five `compose.*.yml` files are independent. Two start new panels and four preserve the CA and transport choices of existing installations. The installer, transfer tests and `scripts/distribution/compose_trial.py` depend on these examples. |
-| Source build | `scripts/build.sh` snapshots the checkout via `tests/ci/tree` and combines `docker-compose.yml` with `docker-compose.build.yml`. Set `STEP_UI_IMAGE` for the preview as shown in [image preparation](online.md#prepare-the-local-image). The default `step-ui:local` does not match the examples. |
-| Runtime | The Dockerfile copies `issuer-start.sh`, `init-step-ca.sh` and `prepare-state.sh` from `scripts/` into the UI image. Standalone initialization depends on these files even without a launcher. |
-| [Archived launchers](deployment.md#archived-launcher-reference) | `setup.sh` and `setup.bat` use `scripts/configure.py`, `scripts/preflight.py`, `example.env` and the base file. The CA and HTTPS overlays use `init-step-ca.sh` and `init-tls.sh`. The provisioner example mounts a secret. The kit and launcher tests still exercise these paths. |
-| [Distribution rehearsal](distribution.md) | `scripts/distribution/` builds and verifies kits. The issuer lock pins the CA. `switch-ui.py` and `check-return.py` support switching and recovery checks. Keep the authenticated file lists and CI build context in sync. |
-
-`scripts/image-info.sh` is a removal candidate. The Dockerfile writes build metadata directly and no in-tree caller was found. Check external builders before retiring it. Retiring the launcher overlays would first require replacing their kit, migration and CI consumers. Keep the base file for builds.
+| [Standalone Compose](online.md) | Only `compose.yml` starts the default pair. `samples/` has one external CA example. `migration/3.3.0/` keeps each issuer and transport combination standalone so an upgrade needs one explicit file and no overlays. |
+| Runtime | The Dockerfile copies `issuer-start.sh`, `init-step-ca.sh` and `prepare-state.sh` from `scripts/` into the UI image. |
+| [Archived launchers](deployment.md#archived-launcher-reference) | `scripts/distribution/legacy/` holds kit inputs only. The installer places the launchers, environment template, original base, CA, HTTPS and provisioner overlays beside the delivered scripts directory. Run them only in a complete project. |
+| [Distribution rehearsal](distribution.md) | `installer.py` maps source paths to the original kit layout and authenticates delivered files. The wizard, preflight and switch tools still resolve paths inside that project. Keep the CI context and transfer checks in sync. |

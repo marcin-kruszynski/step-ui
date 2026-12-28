@@ -2,9 +2,13 @@
 # Exercise first boot and recovery using only disposable volumes and the pinned CA image.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+STEP_UI_IMAGE="${STEP_UI_IMAGE:-localhost/step-ui:$(cat VERSION)}"
+export STEP_UI_IMAGE
 work=$(mktemp -d)
 project="step-ui-bootstrap-test-$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
-compose=(docker compose --env-file /dev/null -p "$project" -f docker-compose.yml -f docker-compose.ca.yml)
+legacy=scripts/distribution/legacy
+files=(--env-file /dev/null --project-directory "$PWD" -f "$legacy/docker-compose.yml" -f "$legacy/docker-compose.ca.yml")
+compose=(docker compose -p "$project" "${files[@]}")
 cleanup() {
     "${compose[@]}" down -v >/dev/null
     rm -rf -- "$work"
@@ -117,7 +121,7 @@ grep -q 'CA state is missing for this installation' "$work/loss.log"
 # resource, so it never runs this block.
 if [[ -z "${interrupt_phase:-}" ]]; then
 second="step-ui-escrow-test-$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')"
-compose2=(docker compose --env-file /dev/null -p "$second" -f docker-compose.yml -f docker-compose.ca.yml)
+compose2=(docker compose -p "$second" "${files[@]}")
 drop_volume() {
     docker volume rm "$1" >/dev/null 2>&1 || true
 }

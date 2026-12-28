@@ -11,12 +11,13 @@ docker compose version --short | grep -E '^v?5\.'
 export CA_IMAGE=smallstep/step-ca@$(jq -er --arg a "$(docker version --format "{{.Server.Arch}}")" '.[$a].manifest' scripts/issuer.json)
 mkdir -p "$HOME/bootstrap/tests"
 cp tests/test_bundled_bootstrap.sh "$HOME/bootstrap/tests/"
-cp scripts/init-step-ca.sh "$HOME/bootstrap/"
+cp VERSION scripts/init-step-ca.sh "$HOME/bootstrap/"
 cd "$HOME/bootstrap"
 if [[ ${interrupt_phase:-} == bootstrap ]]; then
   sed -i "2i sleep 45" init-step-ca.sh
 fi
-cat >docker-compose.yml <<'YAML'
+mkdir -p scripts/distribution/legacy
+cat >scripts/distribution/legacy/docker-compose.yml <<'YAML'
 x-safe: &safe
   image: ${CA_IMAGE}
   pull_policy: never
@@ -55,7 +56,7 @@ volumes:
   ca-ui-data: {labels: *owned}
   ca-root-key: {labels: *owned}
 YAML
-echo 'services: {}' > docker-compose.ca.yml
+echo 'services: {}' > scripts/distribution/legacy/docker-compose.ca.yml
 # Replace broad Compose teardown with the common owner sweep and check
 # every concrete volume name before Compose or the deliberate loss step.
 sed -i '

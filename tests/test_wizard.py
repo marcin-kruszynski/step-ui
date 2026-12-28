@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY = ROOT / "scripts/distribution/legacy"
 spec = importlib.util.spec_from_file_location("configure", ROOT / "scripts/configure.py")
 wizard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wizard)
@@ -20,7 +21,7 @@ class WizardTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        (self.root / "example.env").write_bytes((ROOT / "example.env").read_bytes())
+        (self.root / "example.env").write_bytes((LEGACY / "example.env").read_bytes())
         self.path = self.root / ".env"
 
     def run_wizard(self, answers, passwords=(), **flags):
@@ -70,7 +71,7 @@ class WizardTests(unittest.TestCase):
     def config(self, *files):
         args = ["docker", "compose", "--env-file", str(self.path)]
         for file in files:
-            args.extend(["-f", str(ROOT / file)])
+            args.extend(["-f", str(LEGACY / file)])
         return json.loads(subprocess.check_output([*args, "config", "--format", "json"], text=True))
 
     def test_external_secret_survives_compose_and_blank_password_edit(self):
@@ -97,7 +98,7 @@ class WizardTests(unittest.TestCase):
                 "--env-file",
                 str(self.path),
                 "-f",
-                str(ROOT / wizard.BASE),
+                str(LEGACY / wizard.BASE),
                 "config",
                 "--environment",
             ],

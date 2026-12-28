@@ -19,6 +19,7 @@ from online_lab import loopback
 from transport import transfer
 from policy import require, VERSION, PREVIOUS, upgrade
 from release import trial
+from installer import source as installer_source
 
 
 def graph(reg, candidate, product, version):
@@ -415,7 +416,7 @@ def external(project, source, candidate, arch, fp, plain=False):
                     '-out','tls/cert.pem'],check=True,stderr=sp.DEVNULL)
             Path('anchor.pem').write_bytes(Path('tls/cert.pem').read_bytes())
         existing = 'compose.existing.yml' if plain else 'compose.existing.https.yml'
-        template = (ROOT/(existing if source else 'compose.external.yml')).read_text()
+        template = installer_source(existing if source else 'compose.external.yml').read_text()
         with loopback(name) as (reg,base,log):
             for number,product in builds(bool(source)):
                 version = trial(number)['image'].split(':')[-1]
@@ -600,7 +601,7 @@ def exercise(candidate, arch, source=None, plain=False, clean=False):
                 text = release['body'].split('```yaml\n')[1].split('```')[0].replace('localhost/step-ui',base)
                 if source:
                     template = 'compose.bundled-existing.yml' if plain else 'compose.bundled-existing.https.yml'
-                    text = (ROOT/template).read_text().replace(
+                    text = installer_source(template).read_text().replace(
                         'localhost/step-ui:'+VERSION,ref)
                 if number=='2' and not (clean or source):
                     require(text==previous.replace(PREVIOUS,VERSION),'more than version changed')

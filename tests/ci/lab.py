@@ -14,6 +14,7 @@ from pathlib import Path
 from guard import LOCAL_OIDC, POLICY, check_run, check_image, docker, project, require
 
 HERE = Path(__file__).resolve().parent
+LEGACY = HERE.parents[1]/'scripts/distribution/legacy'
 CURRENT = (HERE.parents[1]/'VERSION').read_text().strip()
 NEW = '3.3.0'
 OLD = '3.2.0'
@@ -90,7 +91,7 @@ def lab(prefix, scenario):
         if mixed:
             # Exercise the bundled init-data command on a new lab volume.
             # Historical images subsequently populate it as the service user.
-            command=json.loads(docker('compose','-p',name,'-f',str(HERE.parents[1]/'docker-compose.yml'),'-f',str(HERE.parents[1]/'docker-compose.ca.yml'),
+            command=json.loads(docker('compose','-p',name,'-f',str(LEGACY/'docker-compose.yml'),'-f',str(LEGACY/'docker-compose.ca.yml'),
                                       'config','--format','json'))['services']['init-data']['command']
             require(command[:2]==['sh','-ec'] and command[3]=='init-data','unexpected initializer')
             run('--mount','type=volume,source='+initial[2]+',target=/app/data,volume-nocopy',
@@ -303,7 +304,7 @@ def lab(prefix, scenario):
                         env=dict(PATH=os.environ['PATH'],HOME='/nonexistent',
                                  DOCKER_HOST=os.environ['DOCKER_HOST'],COMPOSE_DISABLE_ENV_FILE='1',
                                  COMPOSE_PROJECT_NAME=name,COMPOSE_FILE=file.name)
-                        launcher=['bash',str(HERE.parents[1]/'setup.sh'),'--']
+                        launcher=['bash',str(LEGACY/'setup.sh'),'--']
                         subprocess.run([*launcher,'config','--quiet'],env=env,capture_output=True,check=True,timeout=30)
                         for args in (['up'],['-p',name,'start']):
                             result=subprocess.run([*launcher,*args],env=env,capture_output=True,timeout=30)

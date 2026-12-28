@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY = ROOT / "scripts/distribution/legacy"
 RETIRED = {"API_AUTH_TOKEN", "API_AUTH_TOKEN_FILE", "NEXT_PUBLIC_API_AUTH_TOKEN", "NEXT_PUBLIC_API_AUTH_TOKEN_FILE"}
 
 
@@ -22,23 +23,23 @@ def render(*overlays, via_setup=False, **settings):
         and key not in RETIRED and key not in {"API_URL", "NEXT_PUBLIC_API_URL", "CORS_ALLOWED_ORIGIN"}
     }
     env.update(settings)
-    command = ([str(ROOT / "setup.sh"), "--https", "--"] if via_setup else
+    command = ([str(LEGACY / "setup.sh"), "--https", "--"] if via_setup else
                ["docker", "compose", "-f", "docker-compose.yml"])
-    command.extend(["-p", "step-ui-config-test", "--env-file", str(ROOT / "example.env")])
+    command.extend(["-p", "step-ui-config-test", "--env-file", str(LEGACY / "example.env")])
     for overlay in overlays:
         command.extend(["-f", overlay])
     output = subprocess.check_output(
         [*command, "config", "--format", "json"],
-        cwd=ROOT.parent if via_setup else ROOT, env=env, text=True, stderr=subprocess.PIPE,
+        cwd=ROOT.parent if via_setup else LEGACY, env=env, text=True, stderr=subprocess.PIPE,
     )
     return json.loads(output)
 
 
 class ComposeTests(unittest.TestCase):
     def test_default_and_legacy_selection(self):
-        def config(*cmd):
+        def config(*cmd, cwd=ROOT):
             return json.loads(subprocess.check_output([*cmd,'config','--format','json'],
-                              cwd=ROOT,env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],
+                              cwd=cwd,env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],
                               COMPOSE_PROJECT_NAME='isolated-config')))['services']
         default = config('docker','compose')
         self.assertEqual(set(default),{'init-ca','step-ca','step-ui'})
@@ -47,14 +48,22 @@ class ComposeTests(unittest.TestCase):
             self.assertEqual(default[service]['image'],'smallstep/step-ca:0.31.0@'+pin)
         self.assertFalse(any('build' in item for item in default.values()))
         self.assertEqual(default['step-ui']['image'],'localhost/step-ui:4.0.1-dev')
-        self.assertEqual(config('bash','setup.sh','--'),config('docker','compose','-f','docker-compose.yml'))
+        self.assertEqual(list(ROOT.glob('*compose*.yml')), [ROOT/'compose.yml'])
+        for service in ('step-ui','step-ca'):
+            port, = default[service]['ports']
+            self.assertEqual(port['host_ip'], '127.0.0.1')
+        self.assertEqual(default['init-ca']['network_mode'], 'none')
+        self.assertEqual(config('bash','setup.sh','--',cwd=LEGACY),
+                         config('docker','compose','-f','docker-compose.yml',cwd=LEGACY))
 
     def test_legacy_overrides_and_explicit_models(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'scripts').mkdir()
-            for name in ('setup.sh','scripts/preflight.py','docker-compose.yml','compose.external.yml'):
-                shutil.copyfile(ROOT/name,root/name)
+            for name in ('setup.sh','docker-compose.yml'):
+                shutil.copyfile(LEGACY/name,root/name)
+            shutil.copyfile(ROOT/'scripts/preflight.py',root/'scripts/preflight.py')
+            shutil.copyfile(ROOT/'samples/compose.external.yml',root/'compose.external.yml')
             env=dict(PATH=os.environ['PATH'],HOME=os.environ['HOME'],COMPOSE_PROJECT_NAME='fixture',
                      CA_URL='https://issuer.invalid:9000',CA_ROOT_FINGERPRINT='1'*64,PROVISIONER_NAME='test')
             def model(*args, launcher=False):
@@ -101,7 +110,7 @@ os.execvp('docker',['docker','compose','config','--format','json'])
             for mode in ("files", "auto", "step-ca"):
                 with self.subTest(kind=kind, mode=mode), tempfile.TemporaryDirectory() as temp:
                     root = Path(temp)
-                    shutil.copyfile(ROOT / f"compose.{kind}.https.yml", root / "compose.yml")
+                    shutil.copyfile(ROOT / "migration/3.3.0" / f"compose.{kind}.https.yml", root / "compose.yml")
                     callback = "https://localhost:9345/api/auth/oidc/callback"
                     old = "docker-compose.yml:docker-compose.https.yml"
                     if kind.startswith("bundled"):

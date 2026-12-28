@@ -13,6 +13,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY = ROOT / "scripts/distribution/legacy"
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash on POSIX")
@@ -23,7 +24,7 @@ class LauncherTests(unittest.TestCase):
         self.root = Path(tmp.name) / "project with spaces"
         self.root.mkdir()
         for name in ("setup.sh", "example.env"):
-            shutil.copy2(ROOT / name, self.root / name)
+            shutil.copy2(LEGACY / name, self.root / name)
         (self.root / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts/preflight.py", self.root / "scripts")
         self.log = self.root / "calls"
@@ -205,7 +206,7 @@ m["switch"]("target",sys.argv[3])
             self.assertFalse(self.log.exists())
 
     def test_windows_tty_selection(self):
-        script = (ROOT / "setup.bat").read_text()
+        script = (LEGACY / "setup.bat").read_text()
         probe, = (line for line in script.splitlines() if "IsOutputRedirected" in line)
         self.assertNotIn(">", probe)
         self.assertIn('if errorlevel 1 set "tty=-T"', script)
@@ -305,7 +306,7 @@ m["switch"]("target",sys.argv[3])
                 self.assertEqual(self.invoke("--",*options,command,code=2),[])
         for command in ("config","version","logs","ps","images","top"):
             self.assertEqual(self.invoke("--",command),[["compose",command]])
-        script=(ROOT/"setup.bat").read_text()
+        script=(LEGACY/"setup.bat").read_text()
         parser=script[script.index(":parse"):script.index(":next")]
         self.assertIn("goto invalid",parser)
         self.assertNotIn('=="--"',parser)

@@ -168,6 +168,7 @@ def anchors(path):
 def references(root):
     """Every package carries the files its own instructions and scripts name."""
     kit, _ = package(root)
+    from installer import source as installer_source
     for folder, _, ca in kit.INSTALLERS:
         delivered = root / folder
         manifest = json.loads((delivered / "files.json").read_text())["files"]
@@ -192,7 +193,7 @@ def references(root):
             if start and rel.startswith("compose."):
                 original = rel.removesuffix(".md")
                 examples.add(original)
-                source = (ROOT / original).read_text()
+                source = installer_source(original).read_text()
                 example = target.read_text()
                 if not ca and "smallstep/step-ca" in source:
                     if (delivered / original).exists() or not rel.endswith(".md"):

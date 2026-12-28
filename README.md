@@ -1,35 +1,48 @@
 # Step UI
 
-Issue TLS certificates for your homelab, track expiry and renew them in one web panel. Docker Compose starts Step UI and a separate **step-ca** certificate authority (CA) and connects them automatically.
+Issue and renew TLS certificates for your homelab. Step UI manages the inventory. A separate **step-ca** signs certificates and connects to the panel automatically.
 
 <a id="quick-start"></a>
 
 ## Quick start with Step CA
 
-**Version 4.0.1-dev is local only.** Use disposable data and a test CA. [Prepare the local image](docs/online.md#prepare-the-local-image) on your Docker host. Copy [compose.yml](compose.yml) into a new private directory with a unique project name. Open a terminal there and run
+**Version 4.0.1-dev is a local preview.** Use only a new, isolated installation with disposable data. Version 4.0.0 was withdrawn. Skip any old `docker pull` instructions.
 
-```sh
-docker compose up -d
-```
+1. **Build and verify the image.** Check the [requirements and image verification steps](docs/online.md#prepare-the-local-image) first. On the Docker host, use a clean shell at the root of a clean Git checkout. Make sure the local image tag is unused.
 
-Check `docker compose ps -a`. Wait for `init-ca` to exit with code 0 and both `step-ca` and `step-ui` to show **healthy**. Create your administrator in a private interactive terminal.
+   ```bash
+   bash scripts/build.sh &&
+   docker image inspect localhost/step-ui:4.0.1-dev --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+   ```
 
-```bash
-docker compose exec step-ui ./main admin create
-```
+   Stop if either command fails or the output differs from `4.0.1-dev` followed by the commit ID from `git rev-parse HEAD`.
 
-Enter a username and a unique password of at least 12 characters at the prompts. On the Docker host, sign in at **http://localhost:3000**. From another computer, [forward the port over SSH](docs/online.md#remote-browser) first. Both services listen on loopback.
+2. **Start the project.** In the same shell, create a private directory with a unique name beside the checkout and copy only [compose.yml](compose.yml).
 
-**Routine updates** require the matching image first. [Back up the stopped project](docs/operations.md#storage-and-backups), change only the version in `x-ui` and run `docker compose up -d` again. Keep the directory, project name, hidden files and volumes. Never use `down -v`.
+   ```sh
+   project=$(mktemp -d ../step-ui-XXXXXXXXXX) &&
+   cp compose.yml "$project/" &&
+   cd "$project" &&
+   docker compose up -d &&
+   docker compose ps -a
+   ```
 
-[Existing 3.3.0 installation](docs/online.md#existing-installations) · [New panel with your own CA](docs/online.md#i-already-have-a-ca)
+   Stay in this directory. Repeat `docker compose ps -a` until `init-ca` exits with code 0 and both `step-ca` and `step-ui` are **healthy**.
 
-![Step UI dashboard in dark mode with eight example homelab certificates, two expiring soon and one already expired.](docs/screenshots/dashboard-dark.png)
+3. **Create your administrator** in a private interactive terminal.
 
-## Guides
+   ```sh
+   docker compose exec step-ui ./main admin create
+   ```
 
-- [Issue your first certificate](docs/panel.md) · [Renew and download](docs/certificates.md) · [Accounts and alerts](docs/administration.md)
-- [Compose and migration](docs/online.md) · [Backups and recovery](docs/operations.md) · [KyleMercer fork](docs/migration.md#migrate-from-kylemercers-fork)
-- [Development and configuration](docs/development.md) · [Changelog](CHANGELOG.md)
+   Enter a username and a unique password of at least 12 characters.
 
-Contributions are welcome via issues and pull requests. Licensed under MIT.
+4. **Sign in** at **http://localhost:3000** on the Docker host. Both ports are local. [Connect from another computer](docs/online.md#remote-browser).
+
+5. <a id="your-first-certificate"></a>**Issue your first certificate.** Open **Issue Certificate** and enter `nas.home.arpa` in **Common Name (CN)**. Choose **CA default** and **PEM bundle**. Select **Issue Certificate**, then **Download Certificate Bundle**. Save the ZIP privately before leaving the page. It contains the private key.
+
+[Install the certificate](docs/panel.md) · [Verify device trust](docs/online.md#device-trust) · [Renew](docs/certificates.md) · [Manage accounts](docs/administration.md)
+
+[Back up](docs/operations.md#storage-and-backups) · [Update](docs/online.md#updates) · [Migrate from 3.3.0](docs/online.md#existing-installations) · [Use your own CA](docs/online.md#i-already-have-a-ca) · [KyleMercer fork](docs/migration.md#migrate-from-kylemercers-fork)
+
+[Development](docs/development.md) · [Changelog](CHANGELOG.md) · MIT license

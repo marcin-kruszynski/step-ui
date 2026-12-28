@@ -118,7 +118,7 @@ roles, CSRF and CORS still apply. CORS cannot block direct API clients.
    Check `API_AUTH_TOKEN`, `API_AUTH_TOKEN_FILE`, `NEXT_PUBLIC_API_AUTH_TOKEN`
    and `NEXT_PUBLIC_API_AUTH_TOKEN_FILE`. Remove the `api_auth_token` secret
    declaration and mounts. If you used `docker-compose.secrets.example.yml`,
-   change your file list to [docker-compose.provisioner.example.yml](../docker-compose.provisioner.example.yml).
+   change your file list to [docker-compose.provisioner.example.yml](../scripts/distribution/legacy/docker-compose.provisioner.example.yml).
    Keep the provisioner password, settings key and other secrets. Stop sending
    the shared Authorization header. One-time terminal downloads and Step CA
    tokens are independent and unchanged.

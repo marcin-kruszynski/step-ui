@@ -11,9 +11,22 @@ def save(path,data):
 
 BUNDLED_EXAMPLES=('compose.yml','compose.bundled-existing.yml','compose.bundled-existing.https.yml')
 
-BASE_FILES=BUNDLED_EXAMPLES+('compose.external.yml','compose.existing.yml','compose.existing.https.yml',
-            'VERSION','example.env','setup.sh','setup.bat','docker-compose.yml',
-            'docker-compose.https.yml','docker-compose.provisioner.example.yml',
+MIGRATIONS=BUNDLED_EXAMPLES[1:]+('compose.existing.yml','compose.existing.https.yml')
+LEGACY=('example.env','setup.sh','setup.bat','docker-compose.yml',
+        'docker-compose.https.yml','docker-compose.provisioner.example.yml')
+
+# Preserve the flat paths used by delivered launchers, manifests and saved file lists.
+ROOT=Path(__file__).resolve().parents[2]
+SOURCES={name:'migration/3.3.0/'+name for name in MIGRATIONS}
+SOURCES['compose.external.yml']='samples/compose.external.yml'
+SOURCES.update({name:'scripts/distribution/legacy/'+name for name in (*LEGACY,'docker-compose.ca.yml')})
+
+
+def source(name):
+    return ROOT / SOURCES.get(name,name)
+
+
+BASE_FILES=('compose.yml','compose.external.yml',*MIGRATIONS,*LEGACY,'VERSION',
             'scripts/preflight.py','scripts/switch-ui.py','scripts/configure.py',
             'scripts/init-tls.sh','scripts/check-return.py','docs/online.md',
             'docs/administration.md','docs/certificates.md','docs/deployment.md',
@@ -58,7 +71,10 @@ def write_installer(dest,a,ref,config,ca,run,*,previous=False,local_pair=False):
         delivered.append(name)
         dst=dest/name
         dst.parent.mkdir(exist_ok=True)
-        s=Path(f).read_text()
+        s=source(f).read_text()
+        if f.startswith('docs/'):
+            for target, path in SOURCES.items():
+                s=s.replace('](../'+path+')','](../'+target+')')
         if f=='VERSION':
             s=version+'\n'
         if local_pair and f=='scripts/switch-ui.py':

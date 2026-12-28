@@ -15,4 +15,7 @@ GIT_SHA=uncommitted
 if [[ $SOURCE_TREE == "$(git rev-parse HEAD^{tree})" ]]; then GIT_SHA=$(git rev-parse HEAD); fi
 export SOURCE_TREE APP_VERSION GIT_SHA
 export BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-docker compose -f "$tmp/src/docker-compose.yml" -f "$tmp/src/docker-compose.build.yml" build "$@" step-ui
+image=${STEP_UI_IMAGE:-localhost/step-ui:$APP_VERSION}
+docker buildx build --load --tag "$image" \
+  --build-arg APP_VERSION --build-arg GIT_SHA --build-arg SOURCE_TREE --build-arg BUILD_DATE \
+  "$@" "$tmp/src"
